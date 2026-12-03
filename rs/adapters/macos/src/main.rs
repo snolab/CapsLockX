@@ -33,6 +33,8 @@ mod observe_cmd;
 #[cfg(target_os = "macos")]
 mod ocr_cmd;
 #[cfg(target_os = "macos")]
+mod otoji_bridge;
+#[cfg(target_os = "macos")]
 mod output;
 #[cfg(target_os = "macos")]
 mod prefs;
@@ -50,6 +52,16 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(|s| s.as_str()) {
+        Some("otoji") => {
+            match otoji_bridge::run(&args[2..]) {
+                Ok(()) => println!("Command delivered to the selected socket; capture and transcription are not confirmed."),
+                Err(error) => {
+                    eprintln!("clx otoji: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some("agent") => {
             agent_cmd::main(&args[2..]);
             return;
@@ -96,6 +108,7 @@ fn main() {
             println!("  clx                         Start CapsLockX (forks to background)");
             println!("  clx -f                      Start in foreground (blocks shell)");
             println!("  clx plugin <cmd> [args]     Run a plugin; perform the effects it prints");
+            println!("  clx otoji --socket <path> <command>  Send one command to an existing otoji instance");
             println!("  clx agent --tree            Dump accessibility tree of frontmost app");
             println!("  clx agent --exec            Execute CLX commands from stdin");
             println!("  clx agent --prompt \"task\"    Run LLM agent to perform a task");

@@ -1,0 +1,64 @@
+Additive bridge alternative — local review only, 2026-12-03
+
+Base: snolab/CapsLockX main 73f8193f9c9d4b2b67a2b9032e9f77b4345674cc
+Additive review branch; the bridge changes only the CLI and adds a transport.
+Files: rs/adapters/macos/src/main.rs and new otoji_bridge.rs.
+
+Proposed interface:
+  clx otoji --socket <absolute-path> <command>
+Commands: on, off, toggle, ptt-start, ptt-end, settings, sys-on, sys-off.
+This is an explicit opt-in CLI, not a replacement hotkey or default voice backend.
+It selects an already-running instance by its socket, with no app discovery,
+auto-launch, config migration, hooks, capture, typing or process control in CLX.
+It sends one nonblocking ASCII datagram, without newline or automatic retry.
+Delivery is reported as delivery only, not readiness or transcription success.
+Otoji executes the selected command; on/ptt-start/sys-on can initiate capture
+in that instance, so these commands were NOT run against a real tray.
+
+The new subcommand returns before daemon initialization, dedup and legacy
+startup process-stop paths. Nothing invokes build.sh or a running CLX daemon.
+The existing build script auto-restarts and existing startup can stop listeners;
+that is incompatible with this static-only session. Full build/relaunch is
+therefore intentionally unperformed under the explicit current no-launch rule.
+
+Feature coverage by preservation (source unchanged from base, not runtime proof):
+  CLX+V/default voice backend       retained; bridge does not intercept V
+  Focused cursor dictation          retained in legacy implementation
+  Mic/system tracks                retained in legacy implementation
+  OCR PTT context/clx-ocr           retained
+  Existing STT/TTS providers        retained, dependencies not removed
+  clx-media                        retained
+  Brainstorm/agent speech           retained; no playback test permitted
+  CLX+M transcript-to-agent handoff retained
+  Existing voice settings          retained; no migration writes
+
+Standalone otoji171/172/173 additions have their own static scopes. They do not
+prove full CLX parity, nor retire any legacy capability. CLX159 destructive
+removals remain held. No preservation/bridge conflict was found; no new owner
+decision is required to review this additive implementation. Old dependency
+weight remains because removing it would remove the retained implementations.
+
+Checks: the unchanged effective pre-commit hook (bunx lint-staged/rustfmt)
+was executed through sh because its file is non-executable; it passed.
+The module compiles independently with rustc; git diff --check passes;
+two independently executed Rust tests cover explicit endpoint/command parsing,
+single datagram to an owned fake socket, no duplicate send, and missing socket
+failure, plus stale-endpoint failure without unlinking it.
+The normal cargo check --locked --offline -p capslockx-macos --bin capslockx
+was attempted and stopped in the existing openssl-sys dependency: this machine
+has no OpenSSL/pkg-config. No dependency/config changes were made to evade it.
+No app, mic, native AX/CG, actual tray or full adapter build executed.
+No claim of running-app integration, packaging, release readiness or macOS
+permission persistence. Original main/mac-spaces dirty work is unchanged.
+
+Followup after review: optional explicit hotkey routing could delegate to the
+same one-shot transport, but must retain legacy default and define stop/mode
+ownership. It is deliberately outside this smallest CLI alternative.
+
+Normal shipping triggers, inspected without invoking them: PRs to main run
+Rust/CodeQL/coverage checks; merging to main runs the matching push checks.
+Publishing npm/Rust/Chocolatey assets uses v* tag pushes. macOS packaging also
+has workflow_dispatch (an optional release tag controls release uploads).
+release-schedule selects beta daily and prod weekly, with CI/release holds;
+manual dispatch defaults to a dry run. This change modifies none of these.
+Opening this PR does not authorize merging, tags, publishing or dispatches.
