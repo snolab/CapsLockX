@@ -1,6 +1,6 @@
 [package]
 name = "capslockx-windows"
-version = "2.2.0-beta.1"
+version = "2.2.0-beta.2"
 edition = "2021"
 description = "CapsLockX Windows adapter – WH_KEYBOARD_LL hook + SendInput + Tauri tray"
 license = "GPL-3.0"
