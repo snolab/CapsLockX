@@ -273,7 +273,14 @@ jobs:
       # otoji submodule's release artifacts are wired in.
       - name: Build full variant
         working-directory: rs
-        run: cargo build -p capslockx-macos --release --bin capslockx --features full
+        # sherpa-rs-sys's build.rs fs::copy()s the onnxruntime/sherpa dylibs
+        # into target/release/deps and panics when a copy restored by
+        # rust-cache is already there (read-only), which failed
+        # v2.2.0-beta.0 and beta.1. Drop them so the build script recopies.
+        run: |
+          rm -f target/release/deps/libonnxruntime*.dylib target/release/deps/libsherpa*.dylib \
+                target/release/libonnxruntime*.dylib target/release/libsherpa*.dylib
+          cargo build -p capslockx-macos --release --bin capslockx --features full
 
       - name: Bundle dylibs + sign full
         # The full binary links @rpath/libonnxruntime.*.dylib and
