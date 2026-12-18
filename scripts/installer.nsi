@@ -37,8 +37,7 @@ Section "Install"
 
   ; Copy files
   File "clx.exe"
-  File "clx-prefs-slint.exe"
-  File "clx-prompt-slint.exe"
+  ; The Slint prefs/prompt windows are linked into clx.exe (97e5f914).
   ; sherpa-rs runtime DLLs — only present when the `stt` feature is
   ; enabled (currently disabled on Windows because whisper-rs doesn't
   ; compile there). /nonfatal lets the installer build succeed when
