@@ -1,6 +1,6 @@
 [package]
 name    = "capslockx-browser"
-version = "2.2.0-beta.0"
+version = "2.2.0-beta.1"
 edition = "2021"
 
 # Produces a .wasm shared library consumed by wasm-bindgen / wasm-pack.
