@@ -445,7 +445,8 @@ fn main() {
         } else {
             eprintln!("[CLX] requesting elevation …");
         }
-        relaunch_elevated();
+        let args: String = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+        relaunch_elevated(&args);
         return;
     }
 
@@ -846,7 +847,9 @@ pub fn is_elevated() -> bool {
     }
 }
 
-fn relaunch_elevated() {
+/// ShellExecute `runas` on our own exe. Returns false if the launch failed
+/// (e.g. the user declined the UAC prompt).
+pub fn relaunch_elevated(args: &str) -> bool {
     use windows::core::w;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -857,7 +860,6 @@ fn relaunch_elevated() {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let args: String = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     let args_w: Vec<u16> = args.encode_utf16().chain(std::iter::once(0)).collect();
     let dir = std::env::current_dir().unwrap_or_default();
     let dir_w: Vec<u16> = dir
@@ -868,7 +870,7 @@ fn relaunch_elevated() {
 
     unsafe {
         use windows::core::PCWSTR;
-        ShellExecuteW(
+        let h = ShellExecuteW(
             None,
             w!("runas"),
             PCWSTR(exe_w.as_ptr()),
@@ -876,5 +878,6 @@ fn relaunch_elevated() {
             PCWSTR(dir_w.as_ptr()),
             SW_SHOWNORMAL,
         );
+        h.0 as isize > 32
     }
 }

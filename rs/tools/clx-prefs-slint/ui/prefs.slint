@@ -127,6 +127,9 @@ export component PrefsWindow inherits Window {
     in-out property <bool> autostart;
     in property <bool> autostart-supported: true;
     in property <string> autostart-hint;
+    // Run as administrator (config.json `request_admin`, AHK T_AskRunAsAdmin).
+    in-out property <bool> request-admin;
+    in property <string> admin-hint;
     // About
     in property <string> version-text: "CapsLockX";
     in property <string> about-source;
@@ -136,6 +139,7 @@ export component PrefsWindow inherits Window {
 
     callback changed();
     callback autostart-toggled(bool);
+    callback admin-toggled(bool);
     callback open-url(string);
     callback open-config-folder();
 
@@ -187,6 +191,17 @@ export component PrefsWindow inherits Window {
                     }
                     Text {
                         text: root.autostart-hint;
+                        font-size: 11px;
+                        opacity: 0.6;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "Run as administrator (needed to control elevated apps)";
+                        checked <=> root.request-admin;
+                        toggled => { root.admin-toggled(self.checked); }
+                    }
+                    Text {
+                        text: root.admin-hint;
                         font-size: 11px;
                         opacity: 0.6;
                         wrap: word-wrap;

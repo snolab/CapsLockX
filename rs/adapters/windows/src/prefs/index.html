@@ -139,6 +139,11 @@
       <label for="autostart">Launch CapsLockX at login</label>
     </div>
     <p id="autostart_hint" style="font-size:12px;opacity:.6;margin:4px 0 0"></p>
+    <div class="cb-row">
+      <input type="checkbox" id="request_admin">
+      <label for="request_admin">Run as administrator (needed for hotkeys/mouse in elevated apps)</label>
+    </div>
+    <p id="admin_hint" style="font-size:12px;opacity:.6;margin:4px 0 0"></p>
   </section>
 
   <section>
@@ -218,6 +223,7 @@
         use_insert:      document.getElementById('use_insert').checked,
         use_scroll_lock: document.getElementById('use_scroll_lock').checked,
         use_ralt:        document.getElementById('use_ralt').checked,
+        request_admin:   document.getElementById('request_admin').checked,
         window_arrange_side_by_side: document.getElementById('window_arrange_side_by_side').value === 'true',
         cursor_speed:    parseFloat(document.getElementById('cursor_speed').value),
         mouse_speed:     parseFloat(document.getElementById('mouse_speed').value),
@@ -233,6 +239,7 @@
       document.getElementById('use_insert').checked      = cfg.use_insert;
       document.getElementById('use_scroll_lock').checked = cfg.use_scroll_lock;
       document.getElementById('use_ralt').checked        = cfg.use_ralt;
+      document.getElementById('request_admin').checked   = !!cfg.request_admin;
       setSlider('cursor_speed', cfg.cursor_speed);
       setSlider('mouse_speed',  cfg.mouse_speed);
       setSlider('scroll_speed', cfg.scroll_speed);
@@ -288,6 +295,31 @@
     invoke('get_config')
       .then(cfg => { populateForm(cfg); status.textContent = ''; })
       .catch(err => { status.textContent = 'Failed to load: ' + err; status.className = 'error'; });
+
+    // ── Run as administrator (AHK T_AskRunAsAdmin parity) ────────────────
+    // Saved via set_config like any field; turning it on while not elevated
+    // also restarts clx elevated right away (UAC), as the AHK version does.
+    const adminBox  = document.getElementById('request_admin');
+    const adminHint = document.getElementById('admin_hint');
+    function refreshAdminHint() {
+      invoke('is_elevated').then(el => {
+        adminHint.textContent = el ? 'Currently running as administrator.'
+          : (adminBox.checked ? 'Not elevated yet — restart CapsLockX or accept the UAC prompt.'
+                              : 'Currently running without admin rights.');
+      }).catch(() => {});
+    }
+    refreshAdminHint();
+    adminBox.addEventListener('change', () => {
+      refreshAdminHint();
+      if (!adminBox.checked) return;
+      invoke('is_elevated').then(el => {
+        if (el) return;
+        // let the debounced save land before the new instance reads config
+        setTimeout(() => invoke('restart_elevated').then(ok => {
+          if (!ok) adminHint.textContent = 'UAC declined — will request admin on next launch.';
+        }), 600);
+      });
+    });
 
     // ── Launch at login ───────────────────────────────────────────────────
     const autostartBox = document.getElementById('autostart');

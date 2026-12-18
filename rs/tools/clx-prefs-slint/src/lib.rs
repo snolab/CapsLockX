@@ -158,6 +158,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Run as administrator — AHK's T_AskRunAsAdmin. Persisted as
+    // `request_admin` (clx elevates itself at startup when set); turning it on
+    // while not elevated also restarts clx elevated right away via UAC.
+    win.set_request_admin(cfg_bool(&cfg.borrow(), "request_admin", false));
+    win.set_admin_hint(admin_hint(win.get_request_admin(), None).into());
+    {
+        let cfg = cfg.clone();
+        let win_weak = win.as_weak();
+        win.on_admin_toggled(move |want| {
+            {
+                let mut c = cfg.borrow_mut();
+                c["request_admin"] = json!(want);
+                save_config(&c);
+            }
+            let mut launched = None;
+            if want && !is_elevated() {
+                launched = Some(relaunch_elevated(&clx_exe_path()));
+            }
+            if let Some(w) = win_weak.upgrade() {
+                w.set_admin_hint(admin_hint(want, launched).into());
+            }
+        });
+    }
+
     // Auto-apply on any change: fold the UI state back into the (preserved)
     // config object and write + signal.
     {
@@ -219,6 +243,73 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     win.run()?;
     Ok(())
+}
+
+fn admin_hint(want: bool, launched: Option<bool>) -> String {
+    match (is_elevated(), want, launched) {
+        (_, true, Some(false)) => "UAC declined — admin will be requested on next launch.".into(),
+        (_, true, Some(true)) => "Restarting CapsLockX as administrator…".into(),
+        (true, _, _) => "Currently running as administrator.".into(),
+        (false, true, _) => "Not elevated yet — takes effect on next launch.".into(),
+        (false, false, _) => "Currently running without admin rights.".into(),
+    }
+}
+
+/// Whether this process (and so the clx that spawned it) is elevated.
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        ok.is_ok() && e.TokenIsElevated != 0
+    }
+}
+#[cfg(not(windows))]
+fn is_elevated() -> bool {
+    false
+}
+
+/// Start `exe` elevated (UAC). The new clx kills the running one on startup,
+/// which also closes this window via `exit_with_parent`. False if declined.
+#[cfg(windows)]
+fn relaunch_elevated(exe: &std::path::Path) -> bool {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let exe_h = HSTRING::from(exe.as_os_str());
+    let dir_h = HSTRING::from(exe.parent().map(|p| p.as_os_str()).unwrap_or_default());
+    unsafe {
+        let h = ShellExecuteW(
+            None,
+            w!("runas"),
+            &exe_h,
+            PCWSTR::null(),
+            &dir_h,
+            SW_SHOWNORMAL,
+        );
+        h.0 as isize > 32
+    }
+}
+#[cfg(not(windows))]
+fn relaunch_elevated(_exe: &std::path::Path) -> bool {
+    false
 }
 
 /// Official repo, for the About section's "Releases…" button.

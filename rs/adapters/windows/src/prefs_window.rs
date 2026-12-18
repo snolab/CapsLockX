@@ -36,6 +36,20 @@ fn set_config(cfg: FullConfig) {
 }
 
 #[tauri::command]
+fn is_elevated() -> bool {
+    // The prefs window is spawned by clx and inherits its token, so this is
+    // also whether the running clx is elevated.
+    crate::is_elevated()
+}
+
+/// Launch a fresh elevated clx (UAC prompt). The new instance kills the
+/// current one on startup, which also closes this window via exit_with_parent.
+#[tauri::command]
+fn restart_elevated() -> bool {
+    crate::relaunch_elevated("")
+}
+
+#[tauri::command]
 fn is_setup_mode() -> bool {
     SETUP_MODE.load(Ordering::Relaxed)
 }
@@ -268,6 +282,8 @@ pub fn run() {
             get_config,
             set_config,
             is_setup_mode,
+            is_elevated,
+            restart_elevated,
             get_version,
             get_autostart,
             set_autostart,
