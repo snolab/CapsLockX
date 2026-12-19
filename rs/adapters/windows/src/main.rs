@@ -10,6 +10,7 @@ mod commands;
 mod config_store;
 mod cursor_visibility;
 mod hook;
+mod hook_health;
 mod output;
 mod overlay;
 mod prefs_window;
@@ -18,6 +19,7 @@ mod raw_input;
 mod release_state;
 mod self_update;
 mod shm;
+mod std_guard;
 mod typed_text;
 mod vd_api;
 mod vk;
@@ -432,6 +434,9 @@ fn main() {
     // If we hit a previous instance we can't terminate (it's elevated and
     // we're not), re-launch self elevated and let the elevated child retry.
     // This mirrors the AHK version's behavior of UAC-prompting on demand.
+    // Daemon only (CLI subcommands above print synchronously and exit): a
+    // closed or full stdout/stderr pipe must never panic or block a print.
+    std_guard::install();
     let needs_elevation_for_kill = shm::SharedState::kill_previous();
     hook::debug_log("[main] stage: previous instance handled");
 

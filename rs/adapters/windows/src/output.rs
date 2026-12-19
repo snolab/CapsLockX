@@ -29,9 +29,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
     SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
-    LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
+    SetWindowPos, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST,
+    HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, WS_EX_LAYERED,
+    WS_EX_TOPMOST,
 };
 
 use windows::core::{w, PCWSTR};
@@ -806,7 +807,7 @@ impl Platform for WinPlatform {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             );
         }
     }
@@ -824,7 +825,7 @@ impl Platform for WinPlatform {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
             }
         }
@@ -843,7 +844,7 @@ impl Platform for WinPlatform {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
             } else {
                 set_layered_alpha(hwnd, 200);
@@ -854,7 +855,7 @@ impl Platform for WinPlatform {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 );
             }
         }
@@ -916,7 +917,9 @@ fn enum_callback_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if exstyle & WS_EX_TOOLWINDOW_RAW != 0 {
             return BOOL(1);
         }
-        if GetWindowTextLengthW(hwnd) == 0 {
+        // GetWindowTextLengthW sends WM_GETTEXTLENGTH and blocks on a hung
+        // window; a hung window cannot be driven anyway.
+        if IsHungAppWindow(hwnd).as_bool() || GetWindowTextLengthW(hwnd) == 0 {
             return BOOL(1);
         }
         // Windows CLX cannot drive are dropped here rather than skipped by each
@@ -972,6 +975,9 @@ fn escape_foreground_window() {
             return;
         }
 
+        // Async: the window being escaped is often hung, and a synchronous
+        // SetWindowPos/ShowWindow waits on its thread forever.
+        let hung = IsHungAppWindow(stuck).as_bool();
         let _ = SetWindowPos(
             stuck,
             HWND_BOTTOM,
@@ -979,7 +985,7 @@ fn escape_foreground_window() {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
 
         // Prefer a real window to return to; fall back to the shell.
@@ -994,7 +1000,9 @@ fn escape_foreground_window() {
         if let Some(target) = target {
             let our_thread = GetCurrentThreadId();
             let their_thread = GetWindowThreadProcessId(stuck, None);
-            let attached = their_thread != 0
+            // Attaching to a hung thread's input queue can freeze ours with it.
+            let attached = !hung
+                && their_thread != 0
                 && their_thread != our_thread
                 && AttachThreadInput(our_thread, their_thread, BOOL(1)).as_bool();
 
@@ -1013,7 +1021,7 @@ fn escape_foreground_window() {
             crate::hook::crash_log_sync(
                 "[escape] foreground refused to move — minimizing the window instead",
             );
-            let _ = ShowWindow(stuck, SW_MINIMIZE);
+            let _ = ShowWindowAsync(stuck, SW_MINIMIZE);
         }
     }
 }
@@ -1344,8 +1352,15 @@ pub fn dump_window_list() {
 
 /// Everything `enum_callback_inner` would consider, *before* it starts rejecting.
 extern "system" fn enum_all_captioned(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // Panic firewall, like enum_callback: unwinding out of an extern "system"
+    // callback aborts the process.
+    std::panic::catch_unwind(|| enum_all_captioned_inner(hwnd, lparam)).unwrap_or(BOOL(0))
+}
+
+fn enum_all_captioned_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool()
+            || IsHungAppWindow(hwnd).as_bool()
             || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION_RAW == 0
             || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW_RAW != 0
             || GetWindowTextLengthW(hwnd) == 0
@@ -1503,7 +1518,7 @@ fn get_work_rect(hwnd: HWND) -> (i32, i32, i32, i32) {
 
 fn fast_resize(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
     unsafe {
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         let _ = SetWindowPos(
             hwnd,
             HWND(std::ptr::null_mut()),

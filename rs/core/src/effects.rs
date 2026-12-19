@@ -516,7 +516,11 @@ mod tests {
     fn comments_and_blanks_do_nothing() {
         assert_eq!(parse("# note"), Effect::Comment);
         assert_eq!(parse("   "), Effect::Comment);
-        assert!(run("# just a comment\n\n").calls.lock().unwrap().is_empty());
+        assert!(run("# just a comment\n\n")
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
     }
 
     #[test]
@@ -601,7 +605,7 @@ mod tests {
     #[test]
     fn a_stream_performs_in_order_and_survives_a_bad_line() {
         let p = run("k enter\nnonsense verb\nk \"hi\"\n");
-        let calls = p.calls.lock().unwrap();
+        let calls = p.calls.lock().unwrap_or_else(|e| e.into_inner());
         // The bad line is skipped; the good ones on either side still happen.
         assert!(calls
             .iter()
@@ -616,14 +620,14 @@ mod tests {
     fn a_plugin_needs_no_more_than_this() {
         // What otoji would emit: CLX types the words and knows nothing else.
         let p = run("# partial\nk \"hello world\"\n");
-        let calls = p.calls.lock().unwrap();
+        let calls = p.calls.lock().unwrap_or_else(|e| e.into_inner());
         assert!(calls
             .iter()
             .any(|c| matches!(c, Call::TypeText(t) if t == "hello world")));
     }
 
     fn typed_and_erased(p: &MockPlatform) -> (String, usize) {
-        let calls = p.calls.lock().unwrap();
+        let calls = p.calls.lock().unwrap_or_else(|e| e.into_inner());
         let mut text = String::new();
         let mut erased = 0;
         for c in calls.iter() {
@@ -668,9 +672,12 @@ mod tests {
         let p = MockPlatform::new();
         let mut r = Runner::new();
         r.perform(&parse("k \"same\""), &p);
-        let before = p.calls.lock().unwrap().len();
+        let before = p.calls.lock().unwrap_or_else(|e| e.into_inner()).len();
         r.perform(&parse("retype \"same\""), &p);
-        assert_eq!(p.calls.lock().unwrap().len(), before);
+        assert_eq!(
+            p.calls.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            before
+        );
     }
 
     #[test]

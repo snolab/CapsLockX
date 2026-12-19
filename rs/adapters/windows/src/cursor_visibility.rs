@@ -97,7 +97,7 @@ pub fn nudge() {
                     mouseData: 0,
                     dwFlags: MOUSEEVENTF_MOVE,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: crate::output::CLX_EXTRA_INFO,
                 },
             },
         };

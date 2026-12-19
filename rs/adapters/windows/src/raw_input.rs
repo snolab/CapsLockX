@@ -37,10 +37,8 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// Every physical keyboard event seen here, make and break alike.
 ///
-/// This exists as an independent witness that the input path is live. Raw input
-/// only receives what no hook suppressed, so in normal operation each event
-/// counted here was also offered to `WH_KEYBOARD_LL` — see
-/// `hook::check_hook_alive`, which compares the two.
+/// Raw input can advance without our hook running (e.g. across integrity levels).
+/// The supervisor uses it only to request a tagged liveness probe.
 static KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 pub fn key_event_count() -> u64 {
@@ -101,6 +99,19 @@ unsafe fn input_desktop_available(ours: &[u16]) -> bool {
     let name = desktop_name(HANDLE(desktop.0));
     let _ = CloseDesktop(desktop);
     name.as_deref() == Some(ours)
+}
+
+/// Probe only on this thread's active input desktop (not lock/UAC screens).
+pub fn on_input_desktop() -> bool {
+    unsafe {
+        let Ok(desktop) = GetThreadDesktop(GetCurrentThreadId()) else {
+            return false;
+        };
+        let Some(name) = desktop_name(HANDLE(desktop.0)) else {
+            return false;
+        };
+        input_desktop_available(&name)
+    }
 }
 
 unsafe fn run() -> Result<()> {

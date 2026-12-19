@@ -19,7 +19,12 @@ pub struct MouseModule {
 
 impl MouseModule {
     pub fn new(platform: Arc<dyn Platform>, state: Arc<ClxState>) -> Self {
-        let speed = state.config.read().unwrap().speed.clone();
+        let speed = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .speed
+            .clone();
         let left_btn = Arc::new(AtomicBool::new(false));
         let right_btn = Arc::new(AtomicBool::new(false));
         let middle_btn = Arc::new(AtomicBool::new(false));

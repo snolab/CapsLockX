@@ -14,7 +14,12 @@ pub struct EditModule {
 
 impl EditModule {
     pub fn new(platform: Arc<dyn Platform>, state: Arc<ClxState>) -> Self {
-        let speed = state.config.read().unwrap().speed.clone();
+        let speed = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .speed
+            .clone();
         let (p, s) = (Arc::clone(&platform), Arc::clone(&state));
         let cursor = AccModel2D::new(
             Arc::new(move |dx, dy, phase| cursor_action(&*p, &s, dx, dy, phase)),

@@ -24,17 +24,27 @@ struct Press {
 
 pub struct ReleaseState {
     pressed: [Option<Press>; KEY_SLOTS],
+    /// Bumped on every hook event. The ticker acts on its decisions *after*
+    /// dropping the lock (so the hook never waits on engine work); if this has
+    /// moved in between, a newer key event may have superseded the decision.
+    seq: u64,
 }
 
 impl ReleaseState {
     pub const fn new() -> Self {
         Self {
             pressed: [None; KEY_SLOTS],
+            seq: 0,
         }
     }
 
     pub fn hook_event(&mut self, slot: usize, vk: u32, down: bool, time: u32) {
         self.pressed[slot] = down.then_some(Press { vk, time });
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// Both timestamps are Win32 message times (wrapping milliseconds).

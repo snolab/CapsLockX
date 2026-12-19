@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use std::sync::OnceLock;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, ToUnicodeEx,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -100,7 +100,10 @@ pub fn observe(vk: u16, scan: u32) {
         const VK_MENU: i32 = 0x12;
         const VK_CAPITAL: i32 = 0x14;
         let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
-        let toggled = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x0001 != 0 };
+        // Toggle state is GetKeyState's low bit; GetAsyncKeyState's low bit is
+        // the unreliable "pressed since last call" flag. Valid on the hook
+        // thread, which an LL hook keeps key-state-synced.
+        let toggled = |vk: i32| unsafe { GetKeyState(vk) as u16 & 0x0001 != 0 };
 
         let hwnd = unsafe { GetForegroundWindow() }.0 as isize;
         let _ = tx.send(Typed {
@@ -196,7 +199,13 @@ fn character_for(event: &Typed) -> Option<char> {
         if event.caps {
             state[0x14] = 0x01; // VK_CAPITAL, a toggle rather than a hold
         }
-        let layout = GetKeyboardLayout(0);
+        // The foreground window's layout, not this worker thread's.
+        let layout = GetKeyboardLayout(
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                windows::Win32::Foundation::HWND(event.hwnd as *mut _),
+                None,
+            ),
+        );
         let mut buf = [0u16; 8];
         // Flag 4 = do not change the kernel's dead-key state: this is an
         // observation, and it must not disturb the composition the user is in the

@@ -16,7 +16,12 @@ pub struct WindowManagerModule {
 
 impl WindowManagerModule {
     pub fn new(platform: Arc<dyn Platform>, state: Arc<ClxState>) -> Self {
-        let speed = state.config.read().unwrap().speed.clone();
+        let speed = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .speed
+            .clone();
         let p = Arc::clone(&platform);
         let cycle = AccModel2D::new(
             Arc::new(move |dx, _dy, phase| {
@@ -126,7 +131,7 @@ impl WindowManagerModule {
             KeyCode::C => {
                 if mods.alt {
                     {
-                        let mut cfg = self.state.config.write().unwrap();
+                        let mut cfg = self.state.config.write().unwrap_or_else(|e| e.into_inner());
                         cfg.window_arrange_side_by_side = !cfg.window_arrange_side_by_side;
                     }
                     self.platform.arrange_preference_changed();

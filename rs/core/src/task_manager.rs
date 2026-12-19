@@ -44,7 +44,7 @@ impl TaskManager {
 }
 
 fn manager() -> std::sync::MutexGuard<'static, Option<TaskManager>> {
-    let mut guard = TASKS.lock().unwrap();
+    let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(TaskManager::new());
     }
@@ -67,7 +67,7 @@ where
         .name(format!("clx-task-{}", name))
         .spawn(move || {
             let result = func();
-            *output_clone.lock().unwrap() = result;
+            *output_clone.lock().unwrap_or_else(|e| e.into_inner()) = result;
             let _ = done_tx.send(());
         })
         .expect("spawn task thread");
@@ -78,7 +78,7 @@ where
         Ok(()) => {
             // Completed in time.
             let _ = handle.join();
-            let result = output.lock().unwrap().clone();
+            let result = output.lock().unwrap_or_else(|e| e.into_inner()).clone();
             ToolResult::Inline(result)
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -161,7 +161,7 @@ pub fn task_status(id: u32) -> String {
                     return format!("Task #{} '{}': failed ({})", id, task.name, e)
                 }
             };
-            let output_len = task.output.lock().unwrap().len();
+            let output_len = task.output.lock().unwrap_or_else(|e| e.into_inner()).len();
             format!(
                 "Task #{} '{}': {} ({} chars output)",
                 id, task.name, status, output_len
@@ -177,7 +177,7 @@ pub fn task_output(id: u32, start_char: usize, max_chars: usize) -> String {
     let mgr = mgr.as_ref().unwrap();
     match mgr.tasks.get(&id) {
         Some(task) => {
-            let output = task.output.lock().unwrap();
+            let output = task.output.lock().unwrap_or_else(|e| e.into_inner());
             let chars: Vec<char> = output.chars().collect();
             let end = (start_char + max_chars).min(chars.len());
             let start = start_char.min(chars.len());
@@ -224,7 +224,7 @@ pub fn task_list() -> String {
             TaskStatus::Killed => "killed",
             TaskStatus::Failed(_) => "failed",
         };
-        let output_len = task.output.lock().unwrap().len();
+        let output_len = task.output.lock().unwrap_or_else(|e| e.into_inner()).len();
         lines.push(format!(
             "  #{}: '{}' [{}] ({} chars)",
             id, task.name, status, output_len

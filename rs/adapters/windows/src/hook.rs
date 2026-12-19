@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 /// Windows WH_KEYBOARD_LL hook – bridges Win32 key events to ClxEngine.
 use std::sync::{Arc, Mutex, OnceLock};
@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
+    GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
     KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
 };
 
@@ -21,8 +21,7 @@ use capslockx_core::{ClxConfig, ClxEngine, CoreResponse};
 static HOOK_RAW: AtomicUsize = AtomicUsize::new(0);
 
 /// How many times the hook callback has run. Compared against
-/// `raw_input::key_event_count()` by `check_hook_alive` to notice that Windows
-/// has quietly removed our hook.
+/// `raw_input::key_event_count()` to request a liveness probe when delivery stalls.
 static HOOK_CALLS: AtomicU64 = AtomicU64::new(0);
 
 // ── Engine (initialised once via init_engine before hook installs) ────────────
@@ -149,7 +148,9 @@ static HOOK_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// alongside it. A thread whose only job is to own the hook and pump its
 /// messages can be abandoned and replaced; the UI thread cannot.
 pub fn install_hook() {
+    HOOK_GENERATION.store(1, Ordering::SeqCst);
     spawn_hook_thread(1);
+    spawn_hook_supervisor();
 
     // Test affordance: drop our own hook after N ms, exactly as Windows does
     // when a callback overruns `LowLevelHooksTimeout`. The watchdog should then
@@ -167,6 +168,7 @@ pub fn install_hook() {
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                     crash_log_sync("[hook] TEST: dropping the hook on purpose");
                     uninstall_hook();
+                    TEST_PROBE_REQUESTED.store(true, Ordering::Release);
                 })
                 .ok();
         }
@@ -189,8 +191,6 @@ pub fn install_hook() {
             use std::sync::atomic::AtomicU64;
             static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
             static LAST_LOG: AtomicU64 = AtomicU64::new(0);
-            /// ~6 ms per tick, so every 42nd tick is roughly four times a second.
-            static NEXT_HOOK_CHECK: AtomicU64 = AtomicU64::new(0);
 
             // Request 1ms timer resolution from Windows.
             unsafe {
@@ -209,17 +209,6 @@ pub fn install_hook() {
                         reconcile_releases(engine);
                     }
                     engine.tick();
-                }
-
-                // Hook liveness, checked from here because this thread is the
-                // one that survives. It ran on the UI thread's timer until a
-                // blocked hook callback took that thread down and the watchdog
-                // with it — the ticker kept logging 156 FPS throughout, for
-                // fifteen minutes, while clx was deaf and nothing noticed.
-                // Four times a second is plenty; the hot part of the check is
-                // two atomic loads.
-                if NEXT_HOOK_CHECK.fetch_add(1, Ordering::Relaxed) % 42 == 0 {
-                    check_hook_alive();
                 }
 
                 // FPS logging — every 2 seconds.
@@ -262,7 +251,7 @@ unsafe extern "system" fn nudge_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _
 ///
 /// Deliberately *not* an in-place reinstall on the calling thread. A low-level
 /// hook must be owned by a thread that pumps messages, and the caller here is the
-/// ticker, which does not. More importantly, the failure this recovers from
+/// supervisor, which does not. More importantly, the failure this recovers from
 /// includes "the hook thread is blocked inside a callback and will never return",
 /// which no amount of work on that thread can fix. So a new generation takes
 /// over; the old thread retires if it is merely idle, and is abandoned if it is
@@ -284,102 +273,183 @@ fn replace_hook_thread() {
     spawn_hook_thread(next);
 }
 
-/// Notice that the hook has stopped being called, and replace it.
-///
-/// Windows removes a low-level keyboard hook **without telling anyone** when its
-/// callback exceeds `LowLevelHooksTimeout` (300 ms by default), and nothing used
-/// to put it back: clx went silently deaf until restarted. Seen twice, from both
-/// directions — a hook callback that blocked in `SendInput` and never returned,
-/// and Narrator adding slow UI Automation work to the input path.
-///
-/// Runs on the ticker thread. That is not incidental: the first version of this
-/// ran on the UI thread's `SetTimer`, and when a blocked callback took the UI
-/// thread down it took the watchdog with it, so the check never fired in the one
-/// case it existed for.
-///
-/// Raw input is the witness. It only receives events that no hook suppressed, so
-/// in normal operation everything it sees was also offered to our hook. Raw
-/// events piling up while the hook's call count sits still therefore means we
-/// are no longer in the chain. Note what this cannot false-positive on: keys clx
-/// suppresses reach neither counter, so holding a CLX trigger looks like silence
-/// on both sides rather than like a dead hook.
-///
-/// Replacing has a second benefit. The chain runs most-recently-installed first,
-/// so a hook installed after ours — Narrator's, for one — sits ahead of us and
-/// can swallow a key before we ever see it. A fresh hook goes back to the front.
-fn check_hook_alive() {
-    /// Physical events that must accumulate with a motionless hook before we
-    /// act. Four is two whole keystrokes (make + break), enough that a single
-    /// straggler racing the counters cannot trip it.
-    const STALE_BUDGET: u64 = 4;
+// A non-character key-up carries no typed text and cannot leave a key held.
+// Live hooks consume it before engine dispatch or calling the next hook.
+const PROBE_TAG: usize = 0x434C5850;
+static PROBE_ACKS: AtomicU64 = AtomicU64::new(0);
+static TEST_PROBE_REQUESTED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static THREAD_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
-    // Nothing to judge until a hook has been installed at all.
-    if HOOK_GENERATION.load(Ordering::SeqCst) == 0 {
-        return;
+/// Some(true): delivered and acknowledged; Some(false): delivered but unanswered.
+/// None: no trustworthy evidence (UIPI, locked desktop, shutdown).
+fn probe_hook() -> Option<bool> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_NONAME,
+    };
+    if crate::SHUTDOWN.load(Ordering::Relaxed)
+        || !crate::raw_input::on_input_desktop()
+        || foreground_outranks_us()
+    {
+        return None;
     }
-
-    static LAST_RAW: AtomicU64 = AtomicU64::new(0);
-    static LAST_HOOK: AtomicU64 = AtomicU64::new(0);
-    static STALE_RAW: AtomicU64 = AtomicU64::new(0);
-
-    let raw = crate::raw_input::key_event_count();
-    let hook = HOOK_CALLS.load(Ordering::Relaxed);
-    let raw_delta = raw.saturating_sub(LAST_RAW.swap(raw, Ordering::Relaxed));
-    let hook_delta = hook.saturating_sub(LAST_HOOK.swap(hook, Ordering::Relaxed));
-
-    // Any callback at all means we are still in the chain.
-    if hook_delta > 0 {
-        STALE_RAW.store(0, Ordering::Relaxed);
-        return;
+    let before = PROBE_ACKS.load(Ordering::Acquire);
+    let event = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_NONAME,
+                dwFlags: KEYEVENTF_KEYUP,
+                dwExtraInfo: PROBE_TAG,
+                ..Default::default()
+            },
+        },
+    };
+    // Never run SendInput on the hook, UI, ticker, or normal output worker.
+    // A slow foreign hook must not strand those threads behind our diagnostic.
+    if unsafe { SendInput(&[event], std::mem::size_of::<INPUT>() as i32) } != 1 {
+        return None;
     }
-
-    // Accumulated rather than required within one 250 ms window: a few
-    // keystrokes spread over a couple of seconds still add up to a verdict.
-    let stale = STALE_RAW.fetch_add(raw_delta, Ordering::Relaxed) + raw_delta;
-    if stale < STALE_BUDGET {
-        return;
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    if !crate::raw_input::on_input_desktop() || foreground_outranks_us() {
+        return None;
     }
-    STALE_RAW.store(0, Ordering::Relaxed);
+    Some(PROBE_ACKS.load(Ordering::Acquire) != before)
+}
 
-    // crash_log_sync, not debug_log: this is durable and rare, and someone
-    // reading a report of "clx went deaf" days later needs to find it.
-    crash_log_sync(&format!(
-        "[hook] {stale} physical key event(s) with no callback — hook gen {} looks \
-         gone or wedged{}",
-        HOOK_GENERATION.load(Ordering::SeqCst),
-        if REPLACE_ON_SUSPICION {
-            "; starting a replacement"
-        } else {
-            " (replacement disabled — observing only)"
+/// True when the foreground window belongs to a process we may not reach:
+/// elevated while we are not. UIPI then hides that window's keystrokes from our
+/// LL hook (raw input still counts them) and silently drops our SendInput probe
+/// while SendInput still reports success. Both look exactly like a dead hook,
+/// which made the supervisor replace a healthy hook every 10 s for as long as,
+/// say, an admin terminal had focus. Unknown (cannot open the process) counts
+/// as outranking: the probe is then inconclusive, never a replacement.
+fn foreground_outranks_us() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+    if *SELF_ELEVATED.get_or_init(crate::is_elevated) {
+        return false;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
         }
-    ));
-    if REPLACE_ON_SUSPICION {
-        replace_hook_thread();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true;
+        };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(process);
+        if !opened {
+            return true;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        !ok || elevation.TokenIsElevated != 0
     }
 }
 
-/// Whether a suspected-dead hook is actually replaced.
-///
-/// **Off.** Turning it on shipped a worse bug than the one it fixed: the counter
-/// comparison false-positives, and it did so every few minutes, replacing a
-/// perfectly live hook again and again — nineteen generations in one session. Each
-/// replacement is a global keyboard hook being torn down and reinstalled, which
-/// the user feels as a one-second input freeze, and each abandoned thread stayed
-/// parked in `GetMessageW` and never woke to notice it had been superseded, so the
-/// process climbed to 29 threads.
-///
-/// The inference is wrong, not merely twitchy. Raw input receives keyboard events
-/// that our hook is legitimately never called for — a higher-integrity foreground
-/// window is the obvious case, and a game taking raw input is another. "Raw
-/// advanced while the hook did not" therefore does not mean the hook is dead, and
-/// the comment claiming this could not false-positive only considered *suppressed*
-/// keys, which reach neither counter.
-///
-/// Detection stays on, because the log is genuinely useful, and the counters do
-/// still notice something real. What has to change before this flips back on is
-/// the evidence: confirm with a positive liveness probe — inject a tagged event
-/// and see whether the callback fires — rather than inferring death from silence.
-const REPLACE_ON_SUSPICION: bool = false;
+/// Raw/hook counter divergence used to replace healthy hooks and leak threads.
+/// Confirm with two positive injection attempts instead, and rate-limit attempts.
+/// This worker is independent of engine locks, the ticker, and the UI pump.
+fn spawn_hook_supervisor() {
+    std::thread::Builder::new()
+        .name("clx-hook-supervisor".into())
+        .spawn(|| {
+            use std::time::{Duration, Instant};
+            let mut health = crate::hook_health::HookHealth::default();
+            let mut next_probe = Instant::now();
+            // Consecutive replacements whose successor also went silent. A hook
+            // that keeps "dying" right after a verified install is not dead: some
+            // condition we cannot see is hiding it. Back off rather than churn
+            // (each swap drops keys mid-press), up to 10 minutes between tries.
+            let mut churn: u32 = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if crate::SHUTDOWN.load(Ordering::Relaxed) {
+                    break;
+                }
+                if HOOK_GENERATION.load(Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                let raw = crate::raw_input::key_event_count();
+                let calls = HOOK_CALLS.load(Ordering::Relaxed);
+                if foreground_outranks_us() {
+                    // Keys typed into an elevated window never reach our hook;
+                    // absorb them so they don't read as a stall afterwards.
+                    health.needs_probe(raw, calls.wrapping_add(1));
+                    health.needs_probe(raw, calls);
+                    continue;
+                }
+                let suspicious = health.needs_probe(raw, calls);
+                let test_requested = TEST_PROBE_REQUESTED.swap(false, Ordering::AcqRel);
+                if (!suspicious && !test_requested) || Instant::now() < next_probe {
+                    continue;
+                }
+                next_probe = Instant::now() + Duration::from_secs(10);
+                let first = probe_hook();
+                let second = if first == Some(false) {
+                    probe_hook()
+                } else {
+                    None
+                };
+                if crate::SHUTDOWN.load(Ordering::Relaxed) {
+                    break;
+                }
+                if crate::hook_health::confirmed_missing([first, second]) {
+                    crash_log_sync(&format!(
+                        "[hook] gen {}: two delivered probes unanswered; replacing",
+                        HOOK_GENERATION.load(Ordering::SeqCst)
+                    ));
+                    replace_hook_thread();
+                    // Verify the replacement, so a successful install isn't mistaken
+                    // for restored callback delivery. Do not spawn endlessly on failure.
+                    std::thread::sleep(Duration::from_millis(250));
+                    crash_log_sync(&format!("[hook] replacement probe: {:?}", probe_hook()));
+                    churn = churn.saturating_add(1);
+                    let wait = Duration::from_secs((10u64 << churn.min(6)).min(600));
+                    next_probe = Instant::now() + wait;
+                    if churn > 1 {
+                        crash_log_sync(&format!(
+                            "[hook] {churn} replacements in a row; next check in {}s",
+                            wait.as_secs()
+                        ));
+                    }
+                } else {
+                    if first == Some(true) {
+                        churn = 0;
+                    }
+                    crash_log_sync(&format!(
+                        "[hook] raw-input suspicion not confirmed: {:?}, {:?}; keeping hook",
+                        first, second
+                    ));
+                }
+            }
+        })
+        .expect("failed to spawn hook supervisor");
+}
 
 /// Own the hook on a thread of its own, and pump the messages that keep it
 /// serviced.
@@ -392,6 +462,7 @@ fn spawn_hook_thread(generation: u64) {
     let spawned = std::thread::Builder::new()
         .name(format!("clx-hook-{generation}"))
         .spawn(move || unsafe {
+            THREAD_GENERATION.set(generation);
             let hmod = GetModuleHandleW(None).unwrap_or_default();
             let hhook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), hmod, 0) {
                 Ok(hhook) => hhook,
@@ -400,9 +471,28 @@ fn spawn_hook_thread(generation: u64) {
                     return;
                 }
             };
+            // Never write HOOK_GENERATION here: the supervisor owns it. A slow
+            // install that finished after a newer generation was ordered would
+            // otherwise roll it back and strand the newer hook's handle.
+            if HOOK_GENERATION.load(Ordering::SeqCst) != generation {
+                let _ = UnhookWindowsHookEx(hhook);
+                return;
+            }
             HOOK_RAW.store(hhook.0 as usize, Ordering::SeqCst);
-            HOOK_GENERATION.store(generation, Ordering::SeqCst);
-            debug_log(&format!("[hook] gen {generation} installed and pumping"));
+            if HOOK_GENERATION.load(Ordering::SeqCst) != generation {
+                let _ = HOOK_RAW.compare_exchange(
+                    hhook.0 as usize,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+                let _ = UnhookWindowsHookEx(hhook);
+                return;
+            }
+            crash_log_sync(&format!("[hook] gen {generation} installed and pumping"));
+            // GetMessage must wake even without keyboard input, otherwise old
+            // generations stay parked forever after being unhooked.
+            let retire_timer = SetTimer(None, 0, 250, None);
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -410,12 +500,22 @@ fn spawn_hook_thread(generation: u64) {
                     break;
                 }
                 if HOOK_GENERATION.load(Ordering::SeqCst) != generation {
-                    debug_log(&format!("[hook] gen {generation} superseded — retiring"));
+                    crash_log_sync(&format!("[hook] gen {generation} superseded — retiring"));
                     break;
                 }
                 DispatchMessageW(&msg);
             }
-            let _ = UnhookWindowsHookEx(hhook);
+            if retire_timer != 0 {
+                let _ = KillTimer(None, retire_timer);
+            }
+            // The supervisor may already have unhooked this handle and stored a
+            // newer one; only unhook what is still ours.
+            if HOOK_RAW
+                .compare_exchange(hhook.0 as usize, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let _ = UnhookWindowsHookEx(hhook);
+            }
         })
         .is_ok();
     if !spawned {
@@ -452,15 +552,20 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
 }
 
 unsafe fn keyboard_proc_inner(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-    // Counted before anything can return early: this is "was the hook called",
-    // not "did the hook act". A relaxed increment costs nothing on this path.
-    HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
-
     if n_code < 0 {
         return call_next(n_code, w_param, l_param);
     }
 
+    if THREAD_GENERATION.get() != HOOK_GENERATION.load(Ordering::SeqCst) {
+        return call_next(n_code, w_param, l_param);
+    }
+    // Superseded callbacks must not mask failure of the active generation.
+    HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
     let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+    if kb.flags.0 & LLKHF_INJECTED != 0 && kb.dwExtraInfo == PROBE_TAG {
+        PROBE_ACKS.fetch_add(1, Ordering::Release);
+        return LRESULT(1);
+    }
 
     let flags = kb.flags.0;
 
@@ -508,15 +613,34 @@ unsafe fn keyboard_proc_inner(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> 
     }
 
     let engine = ENGINE.get().expect("init_engine not called");
-    let resp = {
-        let mut input = INPUT_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) =
-            crate::release_state::key_slot(kb.scanCode, flags & 0x01 != 0, kb.vkCode)
-        {
-            input.hook_event(slot, kb.vkCode, pressed, kb.time);
+    // Bookkeeping only under INPUT_STATE, never the engine call: a callback
+    // stuck inside the engine while holding it would wedge every replacement
+    // hook generation too. And never wait long for it — the ticker only holds it
+    // for plain bookkeeping, so a short bounded spin is enough; past that, skip
+    // the bookkeeping (reconcile then simply can't recover this key) rather than
+    // stall all system keyboard input.
+    if let Some(slot) = crate::release_state::key_slot(kb.scanCode, flags & 0x01 != 0, kb.vkCode) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5);
+        loop {
+            match INPUT_STATE.try_lock() {
+                Ok(mut input) => {
+                    input.hook_event(slot, kb.vkCode, pressed, kb.time);
+                    break;
+                }
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    e.into_inner().hook_event(slot, kb.vkCode, pressed, kb.time);
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
         }
-        engine.on_key_event(code, pressed)
-    };
+    }
+    let resp = engine.on_key_event(code, pressed);
     if debug_enabled() {
         debug_log(&format!(
             "[hook] -> {:?} mode={}",
@@ -561,20 +685,41 @@ fn reconcile_releases(engine: &ClxEngine) {
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return,
     };
+    // Decide under the lock, act after dropping it: emergency_stop and
+    // release_missed_key inject input and may log, and the hook must never wait
+    // behind that.
     let cancelled = crate::raw_input::take_cancel();
     if cancelled {
         input.clear();
+    }
+    let mut missed = Vec::new();
+    crate::raw_input::drain_releases(|slot, time| {
+        if let Some(vk) = input.take_release(slot, time) {
+            missed.push(vk);
+        }
+    });
+    let seq = input.seq();
+    drop(input);
+    if cancelled {
         engine.emergency_stop();
     }
     let mut recovered = Vec::new();
-    crate::raw_input::drain_releases(|slot, time| {
-        if let Some(vk) = input.take_release(slot, time) {
-            if engine.release_missed_key(vk_to_keycode(vk)) {
-                recovered.push(vk);
+    if !missed.is_empty() {
+        // A key event since the decision may be a fresh press of the same key;
+        // releasing it now would cancel a hold the user just started.
+        let unchanged = match INPUT_STATE.try_lock() {
+            Ok(i) => i.seq() == seq,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().seq() == seq,
+            Err(std::sync::TryLockError::WouldBlock) => false,
+        };
+        if unchanged {
+            for vk in missed {
+                if engine.release_missed_key(vk_to_keycode(vk)) {
+                    recovered.push(vk);
+                }
             }
         }
-    });
-    drop(input); // Never make the hook wait for diagnostic disk I/O.
+    }
     if cancelled || !recovered.is_empty() {
         publish_mode(engine);
     }
@@ -752,6 +897,7 @@ pub fn crash_log_sync(msg: &str) {
 
 #[inline(always)]
 unsafe fn call_next(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-    let raw = HOOK_RAW.load(Ordering::Relaxed) as *mut _;
-    CallNextHookEx(HHOOK(raw), n_code, w_param, l_param)
+    // The handle argument is ignored since NT; passing whichever generation's
+    // handle happens to be stored would only invite confusion.
+    CallNextHookEx(None, n_code, w_param, l_param)
 }

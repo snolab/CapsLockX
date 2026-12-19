@@ -328,6 +328,13 @@ pub fn init() {
 static STEPS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAX_STEPS_IN_FLIGHT: usize = 2;
 
+struct StepGuard;
+impl Drop for StepGuard {
+    fn drop(&mut self) {
+        STEPS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn post(req: Req) {
     let is_step = matches!(req, Req::Step(_) | Req::StepFocus(_));
     if is_step {
@@ -441,13 +448,18 @@ impl Worker {
     fn handle(&mut self, req: Req) {
         match req {
             Req::Switch(idx) => self.switch(idx),
+            // Guard, not a trailing fetch_sub: a panic inside step() is caught
+            // upstream, and a skipped decrement would cap the counter for good,
+            // silently dropping every later Step.
             Req::Step(dir) => {
+                let _g = StepGuard;
                 self.step(dir, false);
-                STEPS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }
             Req::StepFocus(dir) => {
-                let moved = self.step(dir, true);
-                STEPS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                let moved = {
+                    let _g = StepGuard;
+                    self.step(dir, true)
+                };
                 if moved {
                     focus_edge_window(dir);
                 }
@@ -494,6 +506,13 @@ impl Worker {
         // (a brief flash of the target desktop, then back). So wait until the
         // OS reports the target desktop as current before showing the window.
         // SW_SHOW, not SW_RESTORE: RESTORE would un-maximize the window.
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(HWND(raw)) }.as_bool()
+        {
+            // ShowWindow on a hung window blocks this worker, and with it every
+            // later desktop switch.
+            log("[vd_api] move_window: target is hung — skipping");
+            return;
+        }
         log(&format!(
             "[vd_api] move_window({}) via hide/switch/show fallback",
             idx

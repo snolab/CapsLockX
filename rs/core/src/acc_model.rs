@@ -225,13 +225,17 @@ impl AccModel2D {
     /// Install the runaway watchdog. Called once per model, by the module that
     /// owns it, with a closure that knows which physical keys drive it.
     pub fn set_watchdog(&self, f: Arc<WatchdogFn>) {
-        *self.watchdog.lock().unwrap() = Some(f);
+        *self.watchdog.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Bound time without per-key down evidence. Non-repeating deliberate holds
     /// also reach this ceiling; a new press starts again.
     pub fn set_max_active(&self, duration: std::time::Duration) {
-        self.inner.0.lock().unwrap().max_active = duration;
+        self.inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .max_active = duration;
     }
 
     /// Cap how many step units one activation may emit.
@@ -262,7 +266,7 @@ impl AccModel2D {
     /// resumes a genuine hold seamlessly. Stopping would have required a release
     /// and a new press — and a lost key-up means no release is coming.
     pub fn set_max_steps(&self, steps: u32) {
-        let mut st = self.inner.0.lock().unwrap();
+        let mut st = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         st.max_steps = Some(steps);
         st.steps_left = Some(steps);
     }
@@ -270,7 +274,7 @@ impl AccModel2D {
     /// Extend only an already-held direction (left, right, up, down = 0..4).
     /// A late repeat cannot restart a model that already reached its ceiling.
     pub fn refresh_direction(&self, direction: usize) {
-        let mut st = self.inner.0.lock().unwrap();
+        let mut st = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(evidence) = st.evidence.get_mut(direction) {
             if evidence.is_some() {
                 *evidence = Some(Instant::now());
@@ -286,7 +290,11 @@ impl AccModel2D {
     /// On native this is called automatically by the background thread.
     /// On WASM the adapter calls this from a JS `setInterval(fn, 16)`.
     pub fn tick_once(&self) {
-        let wd = self.watchdog.lock().unwrap().clone();
+        let wd = self
+            .watchdog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         tick_step(&self.inner, &*self.action, wd.as_deref());
     }
 
@@ -296,7 +304,7 @@ impl AccModel2D {
         direction: usize,
     ) {
         let (lock, cvar) = inner.as_ref();
-        let mut st = lock.lock().unwrap();
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         if field(&mut st).is_none() {
             *field(&mut st) = Some(Instant::now());
             st.evidence[direction] = Some(Instant::now());
@@ -318,7 +326,7 @@ impl AccModel2D {
         direction: usize,
     ) {
         let (lock, _) = inner.as_ref();
-        let mut st = lock.lock().unwrap();
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         *field(&mut st) = None;
         st.evidence[direction] = None;
     }
@@ -350,7 +358,7 @@ impl AccModel2D {
 
     pub fn set_ratios(&self, h: f64, v: f64, max: f64) {
         let (lock, _) = self.inner.as_ref();
-        let mut st = lock.lock().unwrap();
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         st.h_accel_ratio = h;
         st.v_accel_ratio = if v == 0.0 { h } else { v };
         st.max_speed = max;
@@ -358,7 +366,7 @@ impl AccModel2D {
 
     pub fn stop(&self) {
         let (lock, _) = self.inner.as_ref();
-        lock.lock().unwrap().reset();
+        lock.lock().unwrap_or_else(|e| e.into_inner()).reset();
     }
 }
 
@@ -451,7 +459,12 @@ mod step_cap_tests {
             emitted.load(Ordering::Relaxed)
         );
         assert!(
-            model.inner.0.lock().unwrap().active,
+            model
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active,
             "must still be running"
         );
     }
@@ -483,19 +496,55 @@ mod ceiling_tests {
         short.set_max_active(std::time::Duration::from_secs(2));
         for model in [&short, &default] {
             model.press_right();
-            model.inner.0.lock().unwrap().evidence[1] =
-                Some(Instant::now() - std::time::Duration::from_secs(3));
+            model
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .evidence[1] = Some(Instant::now() - std::time::Duration::from_secs(3));
             model.tick_once();
         }
-        assert!(!short.inner.0.lock().unwrap().active);
-        assert!(default.inner.0.lock().unwrap().active);
+        assert!(
+            !short
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
+        assert!(
+            default
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
         short.press_right();
         short.tick_once();
-        assert!(short.inner.0.lock().unwrap().active);
-        default.inner.0.lock().unwrap().evidence[1] =
-            Some(Instant::now() - std::time::Duration::from_secs(21));
+        assert!(
+            short
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
+        default
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evidence[1] = Some(Instant::now() - std::time::Duration::from_secs(21));
         default.tick_once();
-        assert!(!default.inner.0.lock().unwrap().active);
+        assert!(
+            !default
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
         short.stop();
     }
 
@@ -505,18 +554,34 @@ mod ceiling_tests {
         let model = AccModel2D::new(Arc::new(|_, _, _| {}), 30.0, 30.0, 250.0);
         model.set_max_active(std::time::Duration::from_secs(2));
         model.press_right();
-        let original = model.inner.0.lock().unwrap().right_down;
-        model.inner.0.lock().unwrap().evidence[1] =
-            Some(Instant::now() - std::time::Duration::from_secs(3));
+        let original = model
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .right_down;
+        model
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evidence[1] = Some(Instant::now() - std::time::Duration::from_secs(3));
         model.refresh_direction(1);
         model.tick_once();
-        let st = model.inner.0.lock().unwrap();
+        let st = model.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         assert!(st.active);
         assert_eq!(st.right_down, original);
         drop(st);
         model.stop();
         model.refresh_direction(1);
-        assert!(!model.inner.0.lock().unwrap().active);
+        assert!(
+            !model
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
     }
 
     #[test]
@@ -526,11 +591,22 @@ mod ceiling_tests {
         model.set_max_active(std::time::Duration::from_secs(2));
         model.press_right();
         model.press_down();
-        model.inner.0.lock().unwrap().evidence[1] =
-            Some(Instant::now() - std::time::Duration::from_secs(3));
+        model
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evidence[1] = Some(Instant::now() - std::time::Duration::from_secs(3));
         model.refresh_direction(3);
         model.tick_once();
-        assert!(!model.inner.0.lock().unwrap().active);
+        assert!(
+            !model
+                .inner
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+        );
     }
 }
 
@@ -546,7 +622,7 @@ fn tick_step(
     let now = Instant::now();
     let (lock, _cvar) = inner.as_ref();
 
-    let mut st = lock.lock().unwrap();
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
     if !st.active {
         return false;
     }
@@ -578,11 +654,11 @@ fn tick_step(
         let alive = wd();
         if !alive {
             let (lock2, _) = inner.as_ref();
-            lock2.lock().unwrap().reset();
+            lock2.lock().unwrap_or_else(|e| e.into_inner()).reset();
             action(0, 0, "STOP");
             return false;
         }
-        st = lock.lock().unwrap();
+        st = lock.lock().unwrap_or_else(|e| e.into_inner());
         if !st.active {
             return false;
         }
@@ -713,7 +789,7 @@ fn tick_step(
     }
 
     if h_vel == 0.0 && v_vel == 0.0 && h_out == 0 && v_out == 0 && !any_key {
-        lock.lock().unwrap().active = false;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).active = false;
         action(0, 0, "STOP");
         return false;
     }
@@ -740,7 +816,7 @@ fn ticker_thread(
     loop {
         // Wait until activated
         {
-            let mut st = lock.lock().unwrap();
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !st.active {
                 st = cvar.wait(st).unwrap();
             }
@@ -784,7 +860,7 @@ fn ticker_thread(
                 TICK_COUNT.store(0, Ordering::Relaxed);
             }
 
-            let wd = watchdog.lock().unwrap().clone();
+            let wd = watchdog.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !tick_step(&inner, &*action, wd.as_deref()) {
                 break;
             }

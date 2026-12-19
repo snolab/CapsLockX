@@ -261,7 +261,7 @@ impl ClxState {
 
     #[inline]
     pub fn is_trigger_key(&self, key: KeyCode) -> bool {
-        let cfg = self.config.read().unwrap();
+        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
         (cfg.use_capslock && key == KeyCode::CapsLock)
             || (cfg.use_space && key == KeyCode::Space)
             || (cfg.use_insert && key == KeyCode::Insert)

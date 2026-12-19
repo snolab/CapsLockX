@@ -182,7 +182,7 @@ pub struct Modules {
 
 impl Modules {
     pub fn new(platform: Arc<dyn Platform>, state: Arc<ClxState>) -> Self {
-        let cfg = state.config.read().unwrap();
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         let (best_key, best_model) = cfg.best_llm_key_and_model();
         // Brainstorm is local-first (Ollama by default); voice/STT keep the
         // cloud-priority key above.

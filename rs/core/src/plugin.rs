@@ -154,7 +154,7 @@ mod tests {
         // A second run must type fresh rather than revise the first one's text.
         let mut r = Runner::new();
         r.perform(&Effect::Retype("second".into()), &p);
-        let calls = p.calls.lock().unwrap();
+        let calls = p.calls.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             !calls.iter().any(
                 |c| matches!(c, Call::KeyDown(k) if *k == crate::key_code::KeyCode::Backspace)

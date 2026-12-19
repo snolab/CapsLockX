@@ -91,7 +91,7 @@ impl RdpEscape {
                 // gesture. Disarm, and drop the pending first tap so the
                 // shortcut's own modifier releases cannot complete one.
                 self.armed.store(false, Ordering::Relaxed);
-                *self.last_release.lock().unwrap() = None;
+                *self.last_release.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             return false;
         }
@@ -102,11 +102,11 @@ impl RdpEscape {
         // AHK's `A_PriorKey` guard: the last key pressed must itself be part
         // of the chord. Belt-and-braces with the key-down branch above.
         if !in_chord(prior) {
-            *self.last_release.lock().unwrap() = None;
+            *self.last_release.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return false;
         }
 
-        let mut last = self.last_release.lock().unwrap();
+        let mut last = self.last_release.lock().unwrap_or_else(|e| e.into_inner());
         match *last {
             Some(t) if t.elapsed() < DOUBLE_TAP_WINDOW => {
                 // Clear rather than roll forward, so a third tap needs a

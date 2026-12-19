@@ -39,8 +39,10 @@ pub struct SharedState {
     ptr: *mut u8,
 }
 
-// Safety: the pointer targets a shared memory region written only via volatile
-// writes from the hook callback (always on the same thread).
+// Safety: the pointer targets a page-aligned shared mapping. Fields written
+// after construction (mode, ahk_pid) are written through AtomicU32 — both the
+// hook thread and the ticker publish the mode, so plain writes would race.
+// Offsets 4 and 0x10 are 4-byte aligned, as AtomicU32 requires.
 unsafe impl Send for SharedState {}
 unsafe impl Sync for SharedState {}
 
@@ -363,14 +365,16 @@ impl SharedState {
     #[inline]
     pub fn write_mode(&self, mode: u32) {
         unsafe {
-            ptr::write_volatile(self.ptr.add(4) as *mut u32, mode);
+            (*(self.ptr.add(4) as *const std::sync::atomic::AtomicU32))
+                .store(mode, std::sync::atomic::Ordering::Release);
         }
     }
 
     /// Store the AHK child PID (offset 0x10) so a future instance can kill it.
     pub fn write_ahk_pid(&self, pid: u32) {
         unsafe {
-            ptr::write_volatile(self.ptr.add(0x10) as *mut u32, pid);
+            (*(self.ptr.add(0x10) as *const std::sync::atomic::AtomicU32))
+                .store(pid, std::sync::atomic::Ordering::Release);
         }
     }
 }

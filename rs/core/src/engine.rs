@@ -81,7 +81,7 @@ impl ClxEngine {
     pub fn on_key_event(&self, code: KeyCode, pressed: bool) -> CoreResponse {
         // ── 1. Maintain held-key set; detect auto-repeat ──────────────────────
         let is_repeat = {
-            let mut held = self.held_keys.lock().unwrap();
+            let mut held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
             if pressed {
                 !held.insert(code) // false if newly inserted → not a repeat
             } else {
@@ -96,16 +96,16 @@ impl ClxEngine {
         // a modifier pressed between the two triggers would otherwise ruin.
         if self.state.is_trigger_key(code) {
             let chord = {
-                let held = self.held_keys.lock().unwrap();
+                let held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
                 held.contains(&KeyCode::CapsLock) && held.contains(&KeyCode::Space)
             };
             self.state.set_chord_active(chord);
         }
 
         // ── 2. Track prior key ────────────────────────────────────────────────
-        let prior = *self.prior_key.lock().unwrap();
+        let prior = *self.prior_key.lock().unwrap_or_else(|e| e.into_inner());
         if pressed && !is_repeat {
-            *self.prior_key.lock().unwrap() = code;
+            *self.prior_key.lock().unwrap_or_else(|e| e.into_inner()) = code;
         }
 
         // ── 3a. Shift handling (selection: CLX+Shift+HJKL/YUIO) ───────────────
@@ -176,7 +176,7 @@ impl ClxEngine {
         // app (AHK's `~` prefix). See `modules::rdp_escape` for why a
         // modifier-only gesture is the one that can get out of `mstsc`.
         {
-            let held = self.held_keys.lock().unwrap();
+            let held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
             let fired = self
                 .rdp_escape
                 .on_key_event(code, pressed, is_repeat, prior, &held);
@@ -221,7 +221,10 @@ impl ClxEngine {
     /// Used by macOS adapter to sync modifier flags from CGEvent onto held_keys,
     /// since FlagsChanged up can arrive before the key-down event in fast combos.
     pub fn ensure_held(&self, code: KeyCode) {
-        self.held_keys.lock().unwrap().insert(code);
+        self.held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(code);
     }
 
     /// Reconcile a release observed independently when the primary hook missed it.
@@ -231,7 +234,12 @@ impl ClxEngine {
     /// It *does* synthesize a bare trigger tap, because the press was suppressed
     /// even though the release was not — see the note at the swap below.
     pub fn release_missed_key(&self, code: KeyCode) -> bool {
-        if !self.held_keys.lock().unwrap().remove(&code) {
+        if !self
+            .held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&code)
+        {
             return false;
         }
         if self.state.is_trigger_key(code) {
@@ -257,7 +265,7 @@ impl ClxEngine {
             // Whoever wins the token owes the user the character.
             let won = !self.trigger_timeout_fired.swap(true, Ordering::SeqCst);
             let from_locked = self.entered_from_locked.swap(false, Ordering::Relaxed);
-            *self.trigger_key.lock().unwrap() = None;
+            *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.fn_acted.store(false, Ordering::Relaxed);
             self.chord_pending.store(false, Ordering::Relaxed);
             self.state.set_chord_active(false);
@@ -291,8 +299,11 @@ impl ClxEngine {
     /// Called when CGEventTap is disabled (secure input / password fields) so
     /// AccModel doesn't keep running with phantom held keys.
     pub fn emergency_stop(&self) {
-        self.held_keys.lock().unwrap().clear();
-        *self.trigger_key.lock().unwrap() = None;
+        self.held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.trigger_timeout_fired.store(true, Ordering::SeqCst);
         self.fn_acted.store(false, Ordering::Relaxed);
         self.state.set_shift_held(false);
@@ -328,13 +339,17 @@ impl ClxEngine {
     }
 
     pub fn get_config(&self) -> ClxConfig {
-        self.state.config.read().unwrap().clone()
+        self.state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn update_config(&self, new_cfg: ClxConfig) {
         let speed = new_cfg.speed.clone();
         // Write canonical state first so readers always see consistent config.
-        *self.state.config.write().unwrap() = new_cfg.clone();
+        *self.state.config.write().unwrap_or_else(|e| e.into_inner()) = new_cfg.clone();
         self.modules.apply_config(&new_cfg);
         self.modules.apply_speeds(&speed);
     }
@@ -347,7 +362,7 @@ impl ClxEngine {
         // modifier between the two triggers overwrites `prior` and would drop
         // the chord into the Space-bypass path (Alt+Space, window menu).
         let other_trigger_held = {
-            let held = self.held_keys.lock().unwrap();
+            let held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
             (code == KeyCode::CapsLock && held.contains(&KeyCode::Space))
                 || (code == KeyCode::Space && held.contains(&KeyCode::CapsLock))
         };
@@ -381,7 +396,7 @@ impl ClxEngine {
         //
         // Check held_keys directly (not just prior) for reliability — the prior
         // key can be overwritten by intervening FlagsChanged or other events.
-        let held = self.held_keys.lock().unwrap();
+        let held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
         let modifier_held = held.iter().any(|k| k.is_modifier());
         let non_modifier_held = held.iter().any(|k| !k.is_modifier() && *k != code);
         drop(held);
@@ -413,12 +428,13 @@ impl ClxEngine {
             let held_keys = Arc::clone(&self.held_keys);
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let still_held = *trigger_key.lock().unwrap() == Some(KeyCode::Space);
+                let still_held =
+                    *trigger_key.lock().unwrap_or_else(|e| e.into_inner()) == Some(KeyCode::Space);
                 let acted = fn_acted.load(Ordering::Relaxed);
                 // Don't fire timeout if a modifier is held — user intends
                 // Space as a trigger for combos like Ctrl+Space+E.
                 let modifier_held = {
-                    let hk = held_keys.lock().unwrap();
+                    let hk = held_keys.lock().unwrap_or_else(|e| e.into_inner());
                     hk.iter().any(|k| k.is_modifier())
                 };
                 if still_held && !acted && !modifier_held {
@@ -449,11 +465,17 @@ impl ClxEngine {
                             std::thread::sleep(std::time::Duration::from_millis(repeat_ms));
 
                             // 1. the engine's own view of the trigger
-                            if *trigger_key.lock().unwrap() != Some(KeyCode::Space) {
+                            if *trigger_key.lock().unwrap_or_else(|e| e.into_inner())
+                                != Some(KeyCode::Space)
+                            {
                                 break;
                             }
                             // 2. Space left the held set
-                            if !held_keys.lock().unwrap().contains(&KeyCode::Space) {
+                            if !held_keys
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&KeyCode::Space)
+                            {
                                 break;
                             }
                             // 3. a combo fired, so the user did not mean spaces
@@ -487,7 +509,7 @@ impl ClxEngine {
     // ── CLX_Up ────────────────────────────────────────────────────────────────
 
     fn clx_up(&self, code: KeyCode) {
-        let trigger = *self.trigger_key.lock().unwrap();
+        let trigger = *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner());
         let fn_acted = self.fn_acted.load(Ordering::Relaxed);
 
         self.state.exit_fn_mode();
@@ -496,7 +518,7 @@ impl ClxEngine {
         // A partial release does not close the group — both triggers must be
         // up — which is also why the outcome cannot depend on release order.
         let both_triggers_up = {
-            let held = self.held_keys.lock().unwrap();
+            let held = self.held_keys.lock().unwrap_or_else(|e| e.into_inner());
             !held.contains(&KeyCode::CapsLock) && !held.contains(&KeyCode::Space)
         };
         if self.chord_pending.load(Ordering::Relaxed) && both_triggers_up {
@@ -507,7 +529,7 @@ impl ClxEngine {
             } else {
                 self.state.enter_clx_mode();
             }
-            *self.trigger_key.lock().unwrap() = None;
+            *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.fn_acted.store(false, Ordering::Relaxed);
             return;
         }
@@ -544,7 +566,7 @@ impl ClxEngine {
         if both_triggers_up {
             self.entered_from_locked.store(false, Ordering::Relaxed);
         }
-        *self.trigger_key.lock().unwrap() = None;
+        *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.fn_acted.store(false, Ordering::Relaxed);
     }
 
@@ -553,7 +575,7 @@ impl ClxEngine {
     /// Replace the user's bindings. Called by the adapter at startup, and again
     /// whenever the file changes.
     pub fn set_bindings(&self, bindings: crate::bindings::Bindings) {
-        *self.bindings.write().unwrap() = bindings;
+        *self.bindings.write().unwrap_or_else(|e| e.into_inner()) = bindings;
     }
 
     /// Run whatever is bound to `code` under the trigger currently held.
@@ -563,7 +585,7 @@ impl ClxEngine {
         use crate::bindings::{Action, Trigger};
 
         // Which trigger is down decides whether `space+p` or `capslock+p` applies.
-        let held = match *self.trigger_key.lock().unwrap() {
+        let held = match *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) {
             Some(KeyCode::Space) => Trigger::Space,
             Some(KeyCode::CapsLock) => Trigger::CapsLock,
             // Locked CLX mode has no trigger held; a bare binding still applies.
@@ -571,7 +593,7 @@ impl ClxEngine {
         };
 
         let action = {
-            let bindings = self.bindings.read().unwrap();
+            let bindings = self.bindings.read().unwrap_or_else(|e| e.into_inner());
             match bindings.lookup(code, held) {
                 Some(action) => action.clone(),
                 None => return false,
@@ -617,13 +639,13 @@ impl ClxEngine {
     }
 
     fn store_trigger(&self, code: KeyCode) {
-        *self.trigger_key.lock().unwrap() = Some(code);
+        *self.trigger_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
         self.fn_acted.store(false, Ordering::Relaxed);
         self.trigger_timeout_fired.store(false, Ordering::Relaxed);
     }
 
     fn compute_mods(&self) -> Modifiers {
-        Modifiers::from_held(&self.held_keys.lock().unwrap())
+        Modifiers::from_held(&self.held_keys.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -657,7 +679,11 @@ mod tests {
         assert_eq!(platform.count(|c| matches!(c, Call::CycleWindows(_))), 0);
         assert!(platform.count(|c| matches!(c, Call::MouseMove(_, _))) > 0);
         assert!(engine.state.is_clx_locked());
-        assert!(engine.held_keys.lock().unwrap().contains(&KeyCode::W));
+        assert!(engine
+            .held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&KeyCode::W));
         engine.emergency_stop();
     }
 
@@ -672,7 +698,10 @@ mod tests {
         engine.tick();
         assert!(platform.calls().is_empty());
         assert!(engine.release_missed_key(KeyCode::Z));
-        assert_eq!(*engine.trigger_key.lock().unwrap(), None);
+        assert_eq!(
+            *engine.trigger_key.lock().unwrap_or_else(|e| e.into_inner()),
+            None
+        );
     }
 
     #[test]
@@ -685,7 +714,11 @@ mod tests {
         assert!(engine.state.is_clx_active());
         assert!(engine.release_missed_key(KeyCode::Space));
         assert!(!engine.state.is_clx_active());
-        assert!(engine.held_keys.lock().unwrap().is_empty());
+        assert!(engine
+            .held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
         assert!(platform.calls().is_empty());
     }
 
