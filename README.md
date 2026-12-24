@@ -180,7 +180,7 @@ sudo target/release/capslockx-linux        # uinput needs root or input group
 cd rs && cargo build -p capslockx-windows --release
 ```
 
-Binary: `rs/target/release/clx-rust.exe`.
+Binary: `rs/target/release/clx.exe`.
 
 ---
 
