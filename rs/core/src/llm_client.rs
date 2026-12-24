@@ -130,11 +130,8 @@ fn discover_best_model(provider: &LlmProvider, api_key: &str) -> Option<String> 
 
 #[cfg(not(target_arch = "wasm32"))]
 fn discover_gemini(api_key: &str) -> Option<String> {
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
-        api_key
-    );
-    let resp = ureq::get(&url).call().ok()?;
+    let url = "https://generativelanguage.googleapis.com/v1beta/models";
+    let resp = ureq::get(url).set("x-goog-api-key", api_key).call().ok()?;
     let body: serde_json::Value = serde_json::from_str(&resp.into_string().ok()?).ok()?;
     let models = body["models"].as_array()?;
 
@@ -413,11 +410,12 @@ fn stream_gemini(
     }
 
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-        config.model, config.api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
+        config.model
     );
 
     let resp = ureq::post(&url)
+        .set("x-goog-api-key", &config.api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .map_err(|e| format!("Gemini request: {}", e))?;
@@ -832,17 +830,16 @@ mod tests {
         assert_eq!(base, "http://localhost:11434");
     }
 
+    /// HTTP errors print the URL, so the key must not be in it.
     #[test]
-    fn gemini_url_construction_includes_model_and_key() {
-        let model = "gemini-2.5-flash";
-        let key = "AIzaTEST";
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-            model, key
-        );
-        assert!(url.contains("gemini-2.5-flash:streamGenerateContent"));
-        assert!(url.contains("alt=sse"));
-        assert!(url.contains("key=AIzaTEST"));
+    #[cfg(feature = "ai")]
+    #[ignore = "network"]
+    fn a_failed_gemini_request_does_not_show_the_key() {
+        let cfg = LlmConfig::from_key_and_model("AIzaTEST", "gemini-2.5-flash");
+        let error = stream_chat(&cfg, &[msg("user", "hi")], &mut |_| {}).unwrap_err();
+        eprintln!("{error}");
+        assert!(error.contains("status code 400"), "{error}");
+        assert!(!error.contains("AIzaTEST"), "{error}");
     }
 
     #[test]
