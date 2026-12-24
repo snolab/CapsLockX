@@ -86,10 +86,13 @@ pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
 /// Whether `? ocr` may capture. Asks a fresh process, because a running one
 /// keeps seeing the answer it started with.
 pub fn may_capture() -> bool {
-    helper().is_some_and(|mut command| {
-        command.arg("--check");
-        run(command, Duration::from_secs(3)).is_ok()
-    })
+    match helper() {
+        Some(mut command) => {
+            command.arg("--check");
+            run(command, Duration::from_secs(3)).is_ok()
+        }
+        None => crate::permission::may_capture_since_start(),
+    }
 }
 
 fn helper() -> Option<Command> {
