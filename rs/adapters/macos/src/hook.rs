@@ -205,6 +205,33 @@ fn event_mask(types: &[CGEventType]) -> CGEventMask {
         .fold(0u64, |mask, &t| mask | (1u64 << t as u64))
 }
 
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> bool;
+}
+
+/// Ends a held combo when a password field takes the focus.
+///
+/// macOS then hides key events from the tap without disabling it, so the
+/// release of, say, Space+N never arrives and Tab would repeat on and on. The
+/// thread sleeps unless a combo is held; the callback wakes it.
+static SECURE_INPUT_WATCH: Lazy<std::thread::Thread> = Lazy::new(|| {
+    std::thread::Builder::new()
+        .name("clx-secure-input".into())
+        .spawn(|| loop {
+            if !ENGINE.is_holding() {
+                std::thread::park();
+            } else if unsafe { IsSecureEventInputEnabled() } && ENGINE.input_hidden() {
+                eprintln!("[CLX] password field focused: released the held keys");
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+        })
+        .expect("spawn clx-secure-input")
+        .thread()
+        .clone()
+});
+
 /// Global tap reference so the callback can re-enable it after secure input.
 static TAP_REF: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
 
@@ -292,7 +319,11 @@ unsafe extern "C" fn raw_callback(
     // catch_unwind prevents panics from unwinding across the FFI boundary
     // (which is instant abort). Instead, log and pass the event through.
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_event(etype, &cg_event)
+        let result = handle_event(etype, &cg_event);
+        if ENGINE.is_holding() {
+            SECURE_INPUT_WATCH.unpark();
+        }
+        result
     }));
 
     let elapsed = t0.elapsed();
