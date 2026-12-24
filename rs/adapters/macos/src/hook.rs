@@ -117,10 +117,10 @@ pub(crate) static ENGINE: Lazy<Arc<ClxEngine>> = Lazy::new(|| {
     let config = saved.into_clx_config();
     let (best_key, _) = config.best_llm_key_and_model();
     eprintln!(
-        "[CLX] config loaded: stt={}, correction={}, llm_key={}...",
+        "[CLX] config loaded: stt={}, correction={}, llm_key={}",
         config.stt_engine,
         config.stt_correction,
-        &best_key[..best_key.len().min(10)]
+        if best_key.is_empty() { "none" } else { "set" }
     );
     ClxEngine::with_config(platform, config)
 });

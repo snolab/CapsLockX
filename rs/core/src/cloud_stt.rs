@@ -35,12 +35,11 @@ pub fn transcribe_gemini(samples: &[f32], api_key: &str) -> Result<String, Strin
         }
     });
 
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        api_key
-    );
+    let url =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
 
-    let resp = ureq::post(&url)
+    let resp = ureq::post(url)
+        .set("x-goog-api-key", api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .map_err(|e| format!("Gemini STT request: {}", e))?;
