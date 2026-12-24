@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Set up CapsLockX</title>
+<style>
+  :root { --base:#1e1e2e; --box:#313244; --dim:#a6adc8; --text:#cdd6f4; --blue:#89b4fa; --green:#a6e3a1; --on:#1e1e2e; }
+  @media (prefers-color-scheme: light) {
+    :root { --base:#eff1f5; --box:#dce0e8; --dim:#5c5f77; --text:#4c4f69; --blue:#1e66f5; --green:#2f7d1f; --on:#fff; }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--base); color: var(--text); font: 14px/1.45 -apple-system, sans-serif; padding: 24px; user-select: none; }
+  h1 { font-size: 19px; margin-bottom: 4px; }
+  p { color: var(--dim); font-size: 13px; }
+  section { background: var(--box); border-radius: 10px; padding: 14px 16px; margin-top: 14px; }
+  h2 { font-size: 14px; margin-bottom: 2px; }
+  .state { float: right; color: var(--green); font-weight: 600; }
+  button { font: inherit; border: 0; border-radius: 7px; padding: 6px 14px; margin-top: 10px; background: var(--blue); color: var(--on); }
+  button.quiet { background: none; color: var(--dim); }
+  label { display: block; margin-top: 12px; }
+  footer { text-align: right; margin-top: 12px; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+  <h1>Set up CapsLockX</h1>
+  <p>macOS asks you to allow two things. You can change both later in System Settings.</p>
+
+  <section>
+    <span class="state" id="control_ok" hidden>✓ Allowed</span>
+    <h2>1. Accessibility</h2>
+    <p>Needed for every shortcut: it lets CapsLockX see and press keys and move the pointer.</p>
+    <button id="control">Allow Accessibility…</button>
+  </section>
+
+  <section>
+    <span class="state" id="screen_ok" hidden>✓ Allowed</span>
+    <h2>2. Screen Recording <span style="font-weight:400">(optional)</span></h2>
+    <p>Only for features that look at the screen: the AI agent, and reading text for scripts.</p>
+    <button id="screen">Allow Screen Recording…</button>
+    <label><input type="checkbox" id="reading"> Let clx-do read the screen</label>
+    <p>Any program running as you can then read the front window through CapsLockX. Leave it off if you do not write scripts.</p>
+  </section>
+
+  <footer>
+    <span id="hint" style="float:left;color:var(--dim);font-size:13px;padding-top:16px"></span>
+    <button id="done"></button>
+  </footer>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const send = message => webkit.messageHandlers.clx.postMessage(JSON.stringify(message));
+  // Called from Rust with {control, screen, reading} whenever one changes.
+  window.setupState = state => {
+    $('control_ok').hidden = !state.control;
+    $('control').hidden = state.control;
+    $('screen_ok').hidden = !state.screen;
+    $('screen').hidden = state.screen;
+    $('screen').disabled = !state.control;
+    $('screen').style.opacity = state.control ? 1 : 0.4;
+    $('reading').checked = state.reading;
+    $('done').textContent = state.control ? 'Done' : 'Not now';
+    $('done').className = state.control ? '' : 'quiet';
+    $('hint').textContent = state.control ? 'Try it: hold Space and press H J K L.' : '';
+  };
+  $('control').onclick = () => send({ cmd: 'setup_control' });
+  $('screen').onclick = () => send({ cmd: 'setup_screen' });
+  $('reading').onchange = event => send({ cmd: 'setup_reading', on: event.target.checked });
+  $('done').onclick = () => send({ cmd: 'setup_done' });
+  send({ cmd: 'setup_ready' });
+</script>
+</body>
+</html>

@@ -378,6 +378,11 @@
   </section>
 
   <section>
+    <h2>Permissions</h2>
+    <button type="button" id="open_setup">Open the setup guide…</button>
+  </section>
+
+  <section>
     <h2>Wake Word</h2>
     <div style="color:var(--overlay1);font-size:11px;padding:0 0 8px;">
       Always-on keyword detection. When the wake phrase is heard, CLX enables
@@ -584,6 +589,7 @@
     document.getElementById('screen_recording_ask').addEventListener('click', function() {
       postCmd('request_screen_recording');
     });
+    document.getElementById('open_setup').addEventListener('click', function() { postCmd('open_setup'); });
     window.addEventListener('focus', function() { postCmd('screen_recording_status'); });
     document.getElementById('clx_do_read').addEventListener('change', function() {
       postCmd('screen_recording_status');

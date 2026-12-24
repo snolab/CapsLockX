@@ -236,6 +236,10 @@ unsafe extern "C" fn handle_script_message(
         "open_otoji_settings" => {
             open_otoji_settings();
         }
+        "open_setup" => {
+            crate::setup::open();
+        }
+        _ if crate::setup::handle(cmd, &parsed) => {}
         _ => {
             eprintln!("[CLX] prefs: unknown command: {}", cmd);
         }
@@ -299,9 +303,13 @@ fn find_otoji_tray_pid() -> Option<i32> {
         .and_then(|s| s.trim().parse::<i32>().ok())
 }
 
-/// Evaluate JavaScript on the webview (must be called from main thread or dispatched).
+/// Evaluate JavaScript on the preferences page. Main thread.
 unsafe fn eval_js(js: &str) {
-    let webview = WEBVIEW_REF.load(Ordering::Acquire);
+    eval_js_in(WEBVIEW_REF.load(Ordering::Acquire), js);
+}
+
+/// Evaluate JavaScript in a web view. Main thread.
+pub unsafe fn eval_js_in(webview: *mut c_void, js: &str) {
     if webview.is_null() {
         eprintln!("[CLX] prefs: eval_js called but webview is null");
         return;
@@ -601,129 +609,156 @@ pub fn open_preferences() {
 
         eprintln!("[CLX] prefs: creating new preferences window");
 
-        // Ensure the message handler class is registered.
-        ensure_handler_class();
-
-        // 1. Create WKWebViewConfiguration
-        let wk_config_cls = cls(b"WKWebViewConfiguration\0");
-        if wk_config_cls.is_null() {
-            eprintln!("[CLX] prefs: WKWebViewConfiguration class not found (WebKit not linked?)");
+        let Some((window, webview)) =
+            web_window(PREFS_HTML, "CapsLockX Preferences", 560.0, 640.0, true)
+        else {
             return;
-        }
-        let wk_config = msg0(msg0(wk_config_cls, sel(b"alloc\0")), sel(b"init\0"));
-        if wk_config.is_null() {
-            eprintln!("[CLX] prefs: failed to create WKWebViewConfiguration");
-            return;
-        }
-
-        // 2. Get userContentController
-        let ucc = msg0(wk_config, sel(b"userContentController\0"));
-        if ucc.is_null() {
-            eprintln!("[CLX] prefs: failed to get userContentController");
-            return;
-        }
-
-        // 3. Create message handler instance
-        let handler_cls = cls(HANDLER_CLASS_NAME);
-        if handler_cls.is_null() {
-            eprintln!("[CLX] prefs: CLXScriptMessageHandler class not found after registration");
-            return;
-        }
-        let handler = msg0(msg0(handler_cls, sel(b"alloc\0")), sel(b"init\0"));
-        if handler.is_null() {
-            eprintln!("[CLX] prefs: failed to create message handler instance");
-            return;
-        }
-
-        // 4. [ucc addScriptMessageHandler:handler name:@"clx"]
-        let name = nsstring("clx");
-        let sel_add = sel(b"addScriptMessageHandler:name:\0");
-        let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(ucc, sel_add, handler, name);
-
-        // 5. Create WKWebView with frame and configuration
-        let rect = NSRect {
-            x: 0.0,
-            y: 0.0,
-            w: 560.0,
-            h: 640.0,
         };
-        let wk_view_cls = cls(b"WKWebView\0");
-        if wk_view_cls.is_null() {
-            eprintln!("[CLX] prefs: WKWebView class not found");
-            return;
-        }
-        let wk_alloc = msg0(wk_view_cls, sel(b"alloc\0"));
-        let sel_init_frame = sel(b"initWithFrame:configuration:\0");
-        let webview: *mut c_void = {
-            let f: extern "C" fn(*mut c_void, *mut c_void, NSRect, *mut c_void) -> *mut c_void =
-                std::mem::transmute(objc_msgSend as *const ());
-            f(wk_alloc, sel_init_frame, rect, wk_config)
-        };
-        if webview.is_null() {
-            eprintln!("[CLX] prefs: failed to create WKWebView");
-            return;
-        }
-
         WEBVIEW_REF.store(webview, Ordering::Release);
-        eprintln!("[CLX] prefs: WKWebView created");
-
-        // 6. Load HTML string
-        let html_ns = nsstring(PREFS_HTML);
-        let sel_load = sel(b"loadHTMLString:baseURL:\0");
-        let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(webview, sel_load, html_ns, ptr::null_mut());
-
-        // 7. Create NSWindow
-        // NSWindowStyleMaskTitled = 1, Closable = 2, Miniaturizable = 4, Resizable = 8
-        let style_mask: u64 = 1 | 2 | 4 | 8;
-        let backing: u64 = 2; // NSBackingStoreBuffered
-        let window_cls = cls(b"NSWindow\0");
-        let window_alloc = msg0(window_cls, sel(b"alloc\0"));
-        let sel_init_window = sel(b"initWithContentRect:styleMask:backing:defer:\0");
-        let window: *mut c_void = {
-            let f: extern "C" fn(*mut c_void, *mut c_void, NSRect, u64, u64, bool) -> *mut c_void =
-                std::mem::transmute(objc_msgSend as *const ());
-            f(
-                window_alloc,
-                sel_init_window,
-                rect,
-                style_mask,
-                backing,
-                false,
-            )
-        };
-        if window.is_null() {
-            eprintln!("[CLX] prefs: failed to create NSWindow");
-            return;
-        }
-
-        // 8. Configure window
-        let title = nsstring("CapsLockX Preferences");
-        msg1(window, sel(b"setTitle:\0"), title);
-        msg1(window, sel(b"setContentView:\0"), webview);
-        msg0(window, sel(b"center\0"));
-
-        // setReleasedWhenClosed:NO — prevent deallocation when user clicks close
-        let f_set_bool: extern "C" fn(*mut c_void, *mut c_void, bool) =
-            std::mem::transmute(objc_msgSend as *const ());
-        f_set_bool(window, sel(b"setReleasedWhenClosed:\0"), false);
-
-        // Retain the window
-        msg0(window, sel(b"retain\0"));
         PREFS_WINDOW.store(window, Ordering::Release);
-
-        // 9. Show window
-        msg1(window, sel(b"makeKeyAndOrderFront:\0"), ptr::null_mut());
-
-        // Activate our app so the window is visible
-        let nsapp = msg0(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
-        let f_activate: extern "C" fn(*mut c_void, *mut c_void, i64) -> bool =
-            std::mem::transmute(objc_msgSend as *const ());
-        f_activate(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
+        show_window(window);
 
         eprintln!("[CLX] prefs: preferences window opened successfully");
+    }
+}
+
+/// A hidden window with a page in it, which talks to `handle_script_message`.
+/// Returns the window and its web view. Main thread.
+pub unsafe fn web_window(
+    html: &str,
+    title: &str,
+    width: f64,
+    height: f64,
+    closable: bool,
+) -> Option<(*mut c_void, *mut c_void)> {
+    // Ensure the message handler class is registered.
+    ensure_handler_class();
+
+    // 1. Create WKWebViewConfiguration
+    let wk_config_cls = cls(b"WKWebViewConfiguration\0");
+    if wk_config_cls.is_null() {
+        eprintln!("[CLX] prefs: WKWebViewConfiguration class not found (WebKit not linked?)");
+        return None;
+    }
+    let wk_config = msg0(msg0(wk_config_cls, sel(b"alloc\0")), sel(b"init\0"));
+    if wk_config.is_null() {
+        eprintln!("[CLX] prefs: failed to create WKWebViewConfiguration");
+        return None;
+    }
+
+    // 2. Get userContentController
+    let ucc = msg0(wk_config, sel(b"userContentController\0"));
+    if ucc.is_null() {
+        eprintln!("[CLX] prefs: failed to get userContentController");
+        return None;
+    }
+
+    // 3. Create message handler instance
+    let handler_cls = cls(HANDLER_CLASS_NAME);
+    if handler_cls.is_null() {
+        eprintln!("[CLX] prefs: CLXScriptMessageHandler class not found after registration");
+        return None;
+    }
+    let handler = msg0(msg0(handler_cls, sel(b"alloc\0")), sel(b"init\0"));
+    if handler.is_null() {
+        eprintln!("[CLX] prefs: failed to create message handler instance");
+        return None;
+    }
+
+    // 4. [ucc addScriptMessageHandler:handler name:@"clx"]
+    let name = nsstring("clx");
+    let sel_add = sel(b"addScriptMessageHandler:name:\0");
+    let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(ucc, sel_add, handler, name);
+
+    // 5. Create WKWebView with frame and configuration
+    let rect = NSRect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: height,
+    };
+    let wk_view_cls = cls(b"WKWebView\0");
+    if wk_view_cls.is_null() {
+        eprintln!("[CLX] prefs: WKWebView class not found");
+        return None;
+    }
+    let wk_alloc = msg0(wk_view_cls, sel(b"alloc\0"));
+    let sel_init_frame = sel(b"initWithFrame:configuration:\0");
+    let webview: *mut c_void = {
+        let f: extern "C" fn(*mut c_void, *mut c_void, NSRect, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        f(wk_alloc, sel_init_frame, rect, wk_config)
+    };
+    if webview.is_null() {
+        eprintln!("[CLX] prefs: failed to create WKWebView");
+        return None;
+    }
+
+    eprintln!("[CLX] prefs: WKWebView created");
+
+    // 6. Load HTML string
+    let html_ns = nsstring(html);
+    let sel_load = sel(b"loadHTMLString:baseURL:\0");
+    let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(webview, sel_load, html_ns, ptr::null_mut());
+
+    // 7. Create NSWindow
+    // NSWindowStyleMaskTitled = 1, Closable = 2, Miniaturizable = 4, Resizable = 8
+    let style_mask: u64 = if closable { 1 | 2 | 4 | 8 } else { 1 };
+    let backing: u64 = 2; // NSBackingStoreBuffered
+    let window_cls = cls(b"NSWindow\0");
+    let window_alloc = msg0(window_cls, sel(b"alloc\0"));
+    let sel_init_window = sel(b"initWithContentRect:styleMask:backing:defer:\0");
+    let window: *mut c_void = {
+        let f: extern "C" fn(*mut c_void, *mut c_void, NSRect, u64, u64, bool) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        f(
+            window_alloc,
+            sel_init_window,
+            rect,
+            style_mask,
+            backing,
+            false,
+        )
+    };
+    if window.is_null() {
+        eprintln!("[CLX] prefs: failed to create NSWindow");
+        return None;
+    }
+
+    // 8. Configure window
+    let title = nsstring(title);
+    msg1(window, sel(b"setTitle:\0"), title);
+    msg1(window, sel(b"setContentView:\0"), webview);
+    msg0(window, sel(b"center\0"));
+
+    // setReleasedWhenClosed:NO — prevent deallocation when user clicks close
+    let f_set_bool: extern "C" fn(*mut c_void, *mut c_void, bool) =
+        std::mem::transmute(objc_msgSend as *const ());
+    f_set_bool(window, sel(b"setReleasedWhenClosed:\0"), false);
+
+    // Retain the window
+    msg0(window, sel(b"retain\0"));
+    Some((window, webview))
+}
+
+/// Bring a window to the front, and clx with it.
+pub unsafe fn show_window(window: *mut c_void) {
+    if window.is_null() {
+        return;
+    }
+    msg1(window, sel(b"makeKeyAndOrderFront:\0"), ptr::null_mut());
+    let nsapp = msg0(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
+    let f_activate: extern "C" fn(*mut c_void, *mut c_void, i64) -> bool =
+        std::mem::transmute(objc_msgSend as *const ());
+    f_activate(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
+}
+
+pub unsafe fn hide_window(window: *mut c_void) {
+    if !window.is_null() {
+        msg1(window, sel(b"orderOut:\0"), ptr::null_mut());
     }
 }

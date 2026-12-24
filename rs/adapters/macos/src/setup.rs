@@ -1,0 +1,167 @@
+//! The window that takes a new user through the permissions, once.
+//!
+//! It opens on the first start, and later from the preferences. The guide next
+//! to System Settings is `permission.rs`; this decides when to start it and
+//! shows how far the user has come.
+
+use crate::{config_store, permission, prefs, screen_read};
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::time::Duration;
+
+static HTML: &str = include_str!("setup.html");
+static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static WEBVIEW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// The window is showing, and a thread keeps it up to date.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq)]
+struct State {
+    control: bool,
+    screen: bool,
+    reading: bool,
+}
+
+/// Exists once the user has finished with the window. Not a setting: the
+/// preferences page writes the settings whole and would drop it.
+fn marker() -> PathBuf {
+    config_store::config_path().with_file_name("setup-done")
+}
+
+fn is_first_start(done: bool, has_settings: bool, may_control: bool) -> bool {
+    // Someone who updates has settings and the permission; leave them alone.
+    !done && !(has_settings && may_control)
+}
+
+/// On the first start, open the window. Returns whether it did. Main thread.
+pub fn on_start(may_control: bool) -> bool {
+    let has_settings = config_store::config_path().exists();
+    if !is_first_start(marker().exists(), has_settings, may_control) {
+        return false;
+    }
+    // Permissions would go to whatever started clx, so the steps cannot work.
+    if !permission::is_own_app() {
+        return false;
+    }
+    open()
+}
+
+/// Show the window. Main thread. Returns whether it is showing.
+pub fn open() -> bool {
+    if WINDOW.load(Ordering::Acquire).is_null() {
+        let Some((window, webview)) =
+            (unsafe { prefs::web_window(HTML, "Set up CapsLockX", 480.0, 540.0, false) })
+        else {
+            return false;
+        };
+        WINDOW.store(window, Ordering::Release);
+        WEBVIEW.store(webview, Ordering::Release);
+    }
+    to_front();
+    if !OPEN.swap(true, Ordering::SeqCst) {
+        eprintln!("[CLX] setup: opened");
+        std::thread::spawn(watch);
+    }
+    true
+}
+
+fn to_front() {
+    unsafe { prefs::show_window(WINDOW.load(Ordering::Acquire)) };
+}
+
+/// Follow the permissions while the window is open: nothing announces them.
+fn watch() {
+    let mut shown = None;
+    while OPEN.load(Ordering::SeqCst) {
+        let state = State {
+            control: permission::may_control(),
+            // Starts a process each time, so stop once the answer is yes.
+            screen: shown.is_some_and(|s: State| s.screen) || screen_read::may_capture(),
+            reading: config_store::clx_do_read(),
+        };
+        if shown != Some(state) {
+            // System Settings covers the window; come back when a step is done.
+            let step_done = shown.is_some_and(|before| {
+                (state.control && !before.control) || (state.screen && !before.screen)
+            });
+            shown = Some(state);
+            permission::on_main(move |_| {
+                push(state);
+                if step_done && OPEN.load(Ordering::SeqCst) {
+                    to_front();
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn push(state: State) {
+    let state = serde_json::json!({
+        "control": state.control, "screen": state.screen, "reading": state.reading,
+    });
+    unsafe {
+        prefs::eval_js_in(
+            WEBVIEW.load(Ordering::Acquire),
+            &format!("window.setupState && window.setupState({state})"),
+        );
+    }
+}
+
+/// A message from the page. Main thread. Returns whether it was one of ours.
+pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
+    if cmd.starts_with("setup_") {
+        eprintln!("[CLX] setup: page sent {cmd}");
+    }
+    match cmd {
+        // The page has loaded, perhaps after the first state was sent.
+        "setup_ready" => {
+            std::thread::spawn(|| {
+                let state = State {
+                    control: permission::may_control(),
+                    screen: screen_read::may_capture(),
+                    reading: config_store::clx_do_read(),
+                };
+                permission::on_main(move |_| push(state));
+            });
+        }
+        "setup_control" => permission::ask_accessibility(),
+        "setup_screen" => {
+            std::thread::spawn(|| {
+                eprintln!("[CLX] setup: {}", permission::request_screen_recording());
+            });
+        }
+        "setup_reading" => {
+            let mut settings = config_store::load();
+            settings.clx_do_read = message["on"].as_bool().unwrap_or(false);
+            config_store::save(&settings);
+        }
+        "setup_done" => {
+            OPEN.store(false, Ordering::SeqCst);
+            let marker = marker();
+            let _ = marker.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(&marker, "") {
+                eprintln!("[CLX] setup: cannot remember that it is done: {e}");
+            }
+            unsafe { prefs::hide_window(WINDOW.load(Ordering::Acquire)) };
+            eprintln!("[CLX] setup: done");
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_user_is_guided() {
+        assert!(is_first_start(false, false, false), "new");
+        assert!(is_first_start(false, false, true), "allowed, no settings");
+        assert!(is_first_start(false, true, false), "never got through");
+        assert!(!is_first_start(false, true, true), "updating");
+        assert!(!is_first_start(true, false, false), "already said not now");
+    }
+}

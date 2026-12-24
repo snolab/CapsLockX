@@ -105,7 +105,9 @@ guard proc.terminationStatus == 0,
 let req = VNRecognizeTextRequest()
 req.recognitionLevel = .accurate
 let supported = (try? req.supportedRecognitionLanguages()) ?? []
-let wanted = ["en-US", "ja-JP", "zh-Hans"]
+// The first language decides: with English first, Vision reads no Chinese or
+// Japanese at all, while with Chinese first it still reads the others.
+let wanted = ["zh-Hans", "zh-Hant", "ja-JP", "en-US"]
 req.recognitionLanguages = wanted.filter { supported.contains($0) }
 req.usesLanguageCorrection = true
 

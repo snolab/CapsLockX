@@ -27,17 +27,43 @@ extern "C" {
 }
 
 /// Block until clx may use Accessibility, helping the user allow it. For the
-/// main thread, before the event tap: events are pumped here so that the guide
-/// and the tray work meanwhile.
+/// main thread, before the event tap: events are pumped here so that the guide,
+/// the setup window and the tray work meanwhile.
 pub fn wait_for_accessibility() {
+    let setup = crate::setup::on_start(may_control());
     if may_control() {
         return;
     }
+    // `run` has not been called yet, and until this is done other programs,
+    // VoiceOver among them, see no windows of ours.
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).finishLaunching();
+    }
     eprintln!("[CLX] ERROR: Missing Accessibility permission.");
     eprintln!("[CLX]   System Settings → Privacy & Security → Accessibility");
-    let pane = Pane::control_apps(os_version());
+    // The setup window has a button for it.
+    if !setup {
+        ask_accessibility();
+    }
+    eprintln!("[CLX] Allow it there and CLX continues by itself (no restart needed).");
     let mtm = MainThreadMarker::new();
-    match (launched_by(), app(), mtm) {
+    while !may_control() {
+        match mtm {
+            Some(mtm) => pump(mtm, 0.5),
+            None => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    }
+    close_guide();
+    eprintln!("[CLX] Accessibility permission granted — continuing.");
+}
+
+/// Open the Accessibility list, with the guide next to it. Main thread.
+pub fn ask_accessibility() {
+    if may_control() {
+        return;
+    }
+    let pane = Pane::control_apps(os_version());
+    match (launched_by(), app(), MainThreadMarker::new()) {
         (None, Some(app), Some(mtm)) => {
             forget("Accessibility", &app.id);
             // From macOS 27.3 this shows no dialog; it puts clx in the list the
@@ -64,20 +90,20 @@ pub fn wait_for_accessibility() {
         }
     }
     settings::open(pane);
-
-    eprintln!("[CLX] Allow it there and CLX continues by itself (no restart needed).");
-    while !may_control() {
-        match mtm {
-            Some(mtm) => pump(mtm, 0.5),
-            None => std::thread::sleep(std::time::Duration::from_millis(500)),
-        }
-    }
-    close_guide();
-    eprintln!("[CLX] Accessibility permission granted — continuing.");
 }
 
-fn may_control() -> bool {
+/// Whether macOS gives permissions to clx itself, as an app.
+pub fn is_own_app() -> bool {
+    app().is_some() && launched_by().is_none()
+}
+
+pub fn may_control() -> bool {
     trust::is_trusted(false, Some(trust::ALL_APPLICATIONS))
+}
+
+/// Whether clx itself may record the screen, as of when it started.
+pub fn may_capture_since_start() -> bool {
+    matches!(probe::screen_recording(), Grant::Granted)
 }
 
 /// Handle events for up to `seconds`, as `NSApplication run` will do later.
