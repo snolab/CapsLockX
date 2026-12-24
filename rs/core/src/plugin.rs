@@ -60,12 +60,12 @@ pub fn run(command: &str, args: &[String], platform: &dyn Platform) -> Outcome {
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            runner.perform(&effects::parse(&line), platform);
+            let _ = runner.perform(&effects::parse(&line), platform);
         }
     }
 
     // Whatever happened, close the run. See the note above.
-    runner.perform(&Effect::Commit, platform);
+    let _ = runner.perform(&Effect::Commit, platform);
 
     match child.wait() {
         Ok(status) => Outcome::Exited(status.code().unwrap_or(-1)),
@@ -153,7 +153,7 @@ mod tests {
         let (_, p) = echo(&[r#"k "draft""#]);
         // A second run must type fresh rather than revise the first one's text.
         let mut r = Runner::new();
-        r.perform(&Effect::Retype("second".into()), &p);
+        let _ = r.perform(&Effect::Retype("second".into()), &p);
         let calls = p.calls.lock().unwrap();
         assert!(
             !calls.iter().any(

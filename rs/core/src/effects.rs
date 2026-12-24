@@ -3,7 +3,8 @@
 //! One line, one effect. This is the action half of a `.clx` binding
 //! (`lab/clx-lang`), the thing `clx agent --exec` runs, and the contract a
 //! plugin speaks on stdout (`lab/plugins`). All three want the same executor,
-//! which is why it lives here rather than in an adapter.
+//! which is why it lives here rather than in an adapter. `clx-do` sends the same
+//! lines to a running clx over a local socket; see [`crate::control`].
 //!
 //! ```text
 //! k enter              tap a key
@@ -12,6 +13,7 @@
 //! retype "hello!"      revise what was just typed, in place
 //! commit               end the revisable run
 //! m +40 -10            move the pointer, relative
+//! m 400 300            move the pointer to a screen point
 //! click                click where the pointer is
 //! click r x2           right button, twice
 //! scroll down 3        wheel
@@ -32,10 +34,10 @@
 //!
 //! Deliberately smaller than the `.clx` draft. The draft's pointer grammar has
 //! absolute coordinates, percentages, window-relative positions and
-//! `@element` targets; `Platform` today offers relative movement and nothing
-//! else, so those parse to [`Effect::Unsupported`] with the reason attached
-//! rather than silently doing something wrong. Widening this means widening
-//! `Platform` first.
+//! `@element` targets; `Platform` offers relative movement and absolute screen
+//! points, so percentages, window origins and elements parse to
+//! [`Effect::Unsupported`] with the reason attached rather than silently doing
+//! something wrong. Widening this means widening `Platform` first.
 
 use std::time::Duration;
 
@@ -62,6 +64,10 @@ pub enum Effect {
     Commit,
     /// `m +40 -10` — move the pointer by a delta.
     MouseMove { dx: i32, dy: i32 },
+    /// `m 400 300` — move the pointer to a point in screen coordinates
+    /// (logical points on macOS, pixels elsewhere; origin top-left of the
+    /// primary display).
+    MouseTo { x: i32, y: i32 },
     /// `click`, `click r x2` — press and release at the current position.
     Click { button: MouseButton, times: u32 },
     /// `scroll down 3` — positive `dy` scrolls down, `dx` right.
@@ -99,6 +105,11 @@ fn key_by_name(name: &str) -> Option<KeyCode> {
         "pagedown" | "pgdn" => KeyCode::PageDown,
         "capslock" => KeyCode::CapsLock,
         "insert" | "ins" => KeyCode::Insert,
+        // A modifier tapped on its own, as opposed to the `s-` prefix.
+        "shift" => KeyCode::LShift,
+        "ctrl" => KeyCode::LCtrl,
+        "alt" => KeyCode::LAlt,
+        "win" | "cmd" => KeyCode::LWin,
         _ => {
             if let Some(n) = lower.strip_prefix('f') {
                 if let Ok(n) = n.parse::<u8>() {
@@ -181,8 +192,7 @@ fn parse_duration(s: &str) -> Option<Duration> {
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(Duration::from_secs_f64);
+            .and_then(|v| Duration::try_from_secs_f64(v).ok());
     }
     None
 }
@@ -246,11 +256,17 @@ pub fn parse(line: &str) -> Effect {
 
         "m" | "hover" => {
             let args: Vec<&str> = rest.split_whitespace().collect();
-            // Only `cur`-relative movement exists today. Absolute pixels,
-            // percentages, `win`/`screen` origins and `@element` targets all
-            // need pointer-position and geometry APIs that `Platform` does not
-            // have — see the "Where the language is ahead of the engine" note
-            // in lab/clx-lang.
+            // `cur`-relative movement and absolute screen points. Percentages,
+            // `win`/`screen` origins and `@element` targets need geometry APIs
+            // that `Platform` does not have — see the "Where the language is
+            // ahead of the engine" note in lab/clx-lang.
+            if let [x, y] = args.as_slice() {
+                if !x.starts_with(['+', '-']) && !y.starts_with(['+', '-']) {
+                    if let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) {
+                        return Effect::MouseTo { x, y };
+                    }
+                }
+            }
             let deltas = match args.as_slice() {
                 ["cur", dx, dy] => Some((dx, dy)),
                 [dx, dy] if dx.starts_with(['+', '-']) && dy.starts_with(['+', '-']) => {
@@ -261,7 +277,7 @@ pub fn parse(line: &str) -> Effect {
             match deltas.and_then(|(dx, dy)| Some((parse_delta(dx)?, parse_delta(dy)?))) {
                 Some((dx, dy)) => Effect::MouseMove { dx, dy },
                 None => unsupported(
-                    "only relative movement is available; Platform has no absolute pointer API",
+                    "only `m +dx -dy` and `m x y` are available; no percentages, origins or elements",
                 ),
             }
         }
@@ -291,7 +307,7 @@ pub fn parse(line: &str) -> Effect {
                         if n.ends_with("px") {
                             v
                         } else {
-                            v * PIXELS_PER_SCROLL_LINE
+                            v.saturating_mul(PIXELS_PER_SCROLL_LINE)
                         },
                     ),
                     Err(_) => return Effect::Unknown(line.to_string()),
@@ -350,7 +366,7 @@ impl Runner {
     ///
     /// `Wait` blocks the calling thread, so drive this somewhere that can
     /// afford to block: never the keyboard hook.
-    pub fn perform(&mut self, effect: &Effect, platform: &dyn Platform) {
+    pub fn perform(&mut self, effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
         match effect {
             Effect::Type(text) => {
                 platform.type_text(text);
@@ -358,8 +374,9 @@ impl Runner {
             }
             Effect::Retype(text) => self.revise(text, platform),
             Effect::Commit => self.typed.clear(),
-            other => perform(other, platform),
+            other => return perform(other, platform),
         }
+        Ok(())
     }
 
     /// Backspace the differing suffix, type the new one.
@@ -403,12 +420,21 @@ impl Runner {
 ///
 /// `Wait` blocks the calling thread, so run a stream somewhere that can afford
 /// to: never the keyboard hook.
-pub fn perform(effect: &Effect, platform: &dyn Platform) {
+///
+/// Returns why an effect did not happen — not understood, or not available on
+/// this platform — so a caller that can answer back (the control socket) can
+/// say so. The reason never contains the line's payload; see [`redact`].
+pub fn perform(effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
     match effect {
         Effect::Key { key, mods } => platform.key_tap_with_mods(*key, mods, 1),
         Effect::Type(text) | Effect::Retype(text) => platform.type_text(text),
         Effect::Commit => {}
-        Effect::MouseMove { dx, dy } => platform.mouse_move(*dx, *dy),
+        Effect::MouseMove { dx, dy } => platform.mouse_move_by(*dx, *dy),
+        Effect::MouseTo { x, y } => {
+            if !platform.mouse_move_to(*x, *y) {
+                return Err("absolute pointer movement is not available on this platform".into());
+            }
+        }
         Effect::Click { button, times } => {
             for _ in 0..*times {
                 platform.mouse_button(*button, true);
@@ -435,12 +461,17 @@ pub fn perform(effect: &Effect, platform: &dyn Platform) {
         // The verb is what makes the message useful; the payload is what makes it
         // dangerous. Print the first word and the length, never the content.
         Effect::Unsupported { line, reason } => {
-            eprintln!("[CLX] effect not available: {}  ({reason})", redact(line));
+            let msg = format!("effect not available: {}  ({reason})", redact(line));
+            eprintln!("[CLX] {msg}");
+            return Err(msg);
         }
         Effect::Unknown(line) => {
-            eprintln!("[CLX] unrecognised effect: {}", redact(line));
+            let msg = format!("unrecognised effect: {}", redact(line));
+            eprintln!("[CLX] {msg}");
+            return Err(msg);
         }
     }
+    Ok(())
 }
 
 /// Parse and perform every line of a stream.
@@ -452,7 +483,7 @@ pub fn perform_stream(reader: impl std::io::BufRead, platform: &dyn Platform) {
     let mut runner = Runner::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        runner.perform(&parse(&line), platform);
+        let _ = runner.perform(&parse(&line), platform);
     }
 }
 
@@ -497,6 +528,17 @@ mod tests {
     }
 
     #[test]
+    fn a_modifier_can_be_tapped_alone() {
+        assert_eq!(
+            parse("k shift"),
+            Effect::Key {
+                key: KeyCode::LShift,
+                mods: vec![]
+            }
+        );
+    }
+
+    #[test]
     fn strings_are_typed_not_tapped() {
         assert_eq!(parse(r#"k "hi""#), Effect::Type("hi".into()));
         assert_eq!(parse(r#"k "a\nb""#), Effect::Type("a\nb".into()));
@@ -524,15 +566,39 @@ mod tests {
         assert_eq!(parse("w 200ms"), Effect::Wait(Duration::from_millis(200)));
         assert_eq!(parse("w 2s"), Effect::Wait(Duration::from_secs(2)));
         assert!(matches!(parse("w 5"), Effect::Unknown(_)));
+        // Too long to represent, which used to panic.
+        assert!(matches!(parse("w 1e300s"), Effect::Unknown(_)));
+        assert!(matches!(parse("w -1s"), Effect::Unknown(_)));
     }
 
     #[test]
-    fn relative_movement_works_absolute_is_refused() {
+    fn relative_and_absolute_movement() {
         assert_eq!(parse("m +40 -10"), Effect::MouseMove { dx: 40, dy: -10 });
         assert_eq!(parse("m cur +5 +5"), Effect::MouseMove { dx: 5, dy: 5 });
-        // Absolute coordinates are in the language but not in Platform, and
-        // must say so rather than move somewhere arbitrary.
-        assert!(matches!(parse("m 400 300"), Effect::Unsupported { .. }));
+        assert_eq!(parse("m 400 300"), Effect::MouseTo { x: 400, y: 300 });
+        // Mixed forms and percentages are in the language but not in
+        // Platform, and must say so rather than move somewhere arbitrary.
+        assert!(matches!(parse("m 400 -3"), Effect::Unsupported { .. }));
+        assert!(matches!(parse("m 50% 50%"), Effect::Unsupported { .. }));
+    }
+
+    #[test]
+    fn absolute_movement_reports_a_platform_without_it() {
+        /// The trait's defaults, as on Linux.
+        struct RelativeOnly;
+        impl Platform for RelativeOnly {
+            fn key_down(&self, _: KeyCode) {}
+            fn key_up(&self, _: KeyCode) {}
+            fn mouse_move(&self, _: i32, _: i32) {}
+            fn scroll_v(&self, _: i32) {}
+            fn scroll_h(&self, _: i32) {}
+            fn mouse_button(&self, _: MouseButton, _: bool) {}
+        }
+        let p = RelativeOnly;
+        assert!(perform(&parse("m 10 20"), &p).is_err());
+        assert!(perform(&parse("nonsense"), &p).is_err());
+        assert!(perform(&parse("m +1 +1"), &p).is_ok());
+        assert!(perform(&parse("m 10 20"), &MockPlatform::new()).is_ok());
     }
 
     #[test]
@@ -656,9 +722,9 @@ mod tests {
     fn retype_after_commit_starts_fresh() {
         let p = MockPlatform::new();
         let mut r = Runner::new();
-        r.perform(&parse("k \"abc\""), &p);
-        r.perform(&parse("commit"), &p);
-        r.perform(&parse("retype \"xyz\""), &p);
+        let _ = r.perform(&parse("k \"abc\""), &p);
+        let _ = r.perform(&parse("commit"), &p);
+        let _ = r.perform(&parse("retype \"xyz\""), &p);
         let (_, erased) = typed_and_erased(&p);
         assert_eq!(erased, 0, "a committed run must not be backspaced over");
     }
@@ -667,9 +733,9 @@ mod tests {
     fn an_identical_revision_does_nothing() {
         let p = MockPlatform::new();
         let mut r = Runner::new();
-        r.perform(&parse("k \"same\""), &p);
+        let _ = r.perform(&parse("k \"same\""), &p);
         let before = p.calls.lock().unwrap().len();
-        r.perform(&parse("retype \"same\""), &p);
+        let _ = r.perform(&parse("retype \"same\""), &p);
         assert_eq!(p.calls.lock().unwrap().len(), before);
     }
 
@@ -677,8 +743,8 @@ mod tests {
     fn a_wild_revision_refuses_to_backspace_through_the_document() {
         let p = MockPlatform::new();
         let mut r = Runner::new();
-        r.perform(&Effect::Type("x".repeat(MAX_REVISION_ERASE + 50)), &p);
-        r.perform(&Effect::Retype("completely different".into()), &p);
+        let _ = r.perform(&Effect::Type("x".repeat(MAX_REVISION_ERASE + 50)), &p);
+        let _ = r.perform(&Effect::Retype("completely different".into()), &p);
         let (_, erased) = typed_and_erased(&p);
         assert_eq!(erased, 0, "should type fresh rather than erase that much");
     }

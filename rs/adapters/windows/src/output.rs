@@ -5,7 +5,9 @@
 /// Window management: Win32 window enumeration + manipulation APIs.
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -26,12 +28,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindowLongW,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
-    SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
-    LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
+    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsWindowVisible, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE,
+    WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 use windows::core::{w, PCWSTR};
@@ -574,6 +577,16 @@ impl Platform for WinPlatform {
 
     fn mouse_move(&self, dx: i32, dy: i32) {
         send(&[mouse_inp(dx, dy, 0, MOUSEEVENTF_MOVE.0)]);
+    }
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        // Synchronous, exact, and clamped to the desktop by the OS. SendInput's
+        // absolute mode would round through a 0..65535 grid.
+        unsafe { SetCursorPos(x, y) }.is_ok()
+    }
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        Some((at.x, at.y))
     }
     fn scroll_v(&self, delta: i32) {
         // Core sends delta in pixels. Windows MOUSEEVENTF_WHEEL uses

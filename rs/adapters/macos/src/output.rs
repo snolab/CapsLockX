@@ -1265,6 +1265,17 @@ fn visible_work_area_for_display(target_display_id: u32) -> (f64, f64, f64, f64)
 
 pub struct MacPlatform;
 
+/// The event flag a modifier key sets while held; none for any other key.
+fn modifier_flag(key: KeyCode) -> CGEventFlags {
+    match key {
+        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => CGEventFlags::CGEventFlagShift,
+        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
+        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
+        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
+        _ => CGEventFlags::CGEventFlagNull,
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> Self {
         // Pre-spawn clx-prompt daemon so the Tauri WebView is warm before first Space+B.
@@ -1316,6 +1327,19 @@ impl MacPlatform {
             let source = Self::source();
             if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
                 event.set_flags(real_flags);
+                Self::tag(&event);
+                event.post(CGEventTapLocation::HID);
+            }
+        }
+    }
+
+    /// Tap a modifier by itself. Apps and input methods see only the flags
+    /// change, so the press must carry the modifier's own flag and the release
+    /// must drop it. Rime, for one, switches modes on a lone Shift.
+    fn tap_modifier(cg_key: u16, held: CGEventFlags, own: CGEventFlags) {
+        for (down, flags) in [(true, held | own), (false, held)] {
+            if let Ok(event) = CGEvent::new_keyboard_event(Self::source(), cg_key, down) {
+                event.set_flags(flags);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
@@ -1459,21 +1483,15 @@ impl Platform for MacPlatform {
     /// Tap a key with multiple modifiers — all flags set on the CGEvent itself.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
         if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            let mut flags = CGEventFlags::CGEventFlagNull;
-            for m in mods {
-                flags = flags
-                    | match m {
-                        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => {
-                            CGEventFlags::CGEventFlagShift
-                        }
-                        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
-                        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
-                        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
-                        _ => CGEventFlags::CGEventFlagNull,
-                    };
-            }
+            let held = mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
+                flags | modifier_flag(*m)
+            });
             for _ in 0..n.clamp(0, 128) {
-                Self::tap_with_flags(cg_key, flags);
+                if key.is_modifier() {
+                    Self::tap_modifier(cg_key, held, modifier_flag(key));
+                } else {
+                    Self::tap_with_flags(cg_key, held);
+                }
             }
         }
     }
@@ -1504,11 +1522,16 @@ impl Platform for MacPlatform {
                         utf16.as_ptr(),
                     );
                 }
+                // Without explicit flags the event inherits the session's modifier
+                // state, which can still hold the Cmd of a combo posted just before:
+                // the text then arrives as a shortcut and is lost.
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
             // Key up
             if let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, false) {
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
@@ -1572,6 +1595,51 @@ impl Platform for MacPlatform {
                 event.post(CGEventTapLocation::HID);
             }
         }
+    }
+
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        let (min_x, min_y, max_x, max_y) = screen_bounds();
+        let target = CGPoint::new(
+            (x as f64).clamp(min_x, (max_x - 1.0).max(min_x)),
+            (y as f64).clamp(min_y, (max_y - 1.0).max(min_y)),
+        );
+        let Ok(event) = CGEvent::new_mouse_event(
+            Self::source(),
+            CGEventType::MouseMoved,
+            target,
+            CGMouseButton::Left,
+        ) else {
+            return false;
+        };
+        Self::tag(&event);
+        event.post(CGEventTapLocation::HID);
+
+        // Posting is asynchronous, and `mouse_button` clicks wherever the
+        // window server says the pointer is. Wait for it to arrive, or a click
+        // straight after this lands on the old spot. The bound covers a target
+        // in a gap between displays, which the pointer never reaches.
+        let deadline = Instant::now() + std::time::Duration::from_millis(8);
+        let target = (target.x as i32, target.y as i32);
+        while self.cursor_pos() != Some(target) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        true
+    }
+
+    fn mouse_move_by(&self, dx: i32, dy: i32) {
+        // `mouse_move` starts from where the window server says the pointer
+        // is, which lags a move posted a moment ago.
+        match self.cursor_pos() {
+            Some((x, y)) => {
+                self.mouse_move_to(x.saturating_add(dx), y.saturating_add(dy));
+            }
+            None => self.mouse_move(dx, dy),
+        }
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let loc = CGEvent::new(Self::source()).ok()?.location();
+        Some((loc.x.floor() as i32, loc.y.floor() as i32))
     }
 
     fn scroll_v(&self, delta: i32) {
