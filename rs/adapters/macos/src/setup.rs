@@ -29,22 +29,42 @@ fn marker() -> PathBuf {
     config_store::config_path().with_file_name("setup-done")
 }
 
-fn is_first_start(done: bool, has_settings: bool, may_control: bool) -> bool {
-    // Someone who updates has settings and the permission; leave them alone.
-    !done && !(has_settings && may_control)
+/// Exists from the first showing until the user has finished. macOS reopens clx
+/// when Screen Recording is allowed, which is in the middle of the steps.
+fn started_marker() -> PathBuf {
+    config_store::config_path().with_file_name("setup-started")
 }
 
-/// On the first start, open the window. Returns whether it did. Main thread.
+fn write_marker(marker: PathBuf) {
+    let _ = marker.parent().map(std::fs::create_dir_all);
+    if let Err(e) = std::fs::write(&marker, "") {
+        eprintln!("[CLX] setup: cannot write {}: {e}", marker.display());
+    }
+}
+
+fn should_show(done: bool, started: bool, has_settings: bool, may_control: bool) -> bool {
+    // Someone who updates has settings and the permission; leave them alone.
+    // Someone in the middle of the steps can have both as well.
+    !done && (started || !(has_settings && may_control))
+}
+
+/// On the first start, and until the user has finished, open the window.
+/// Returns whether it did. Main thread.
 pub fn on_start(may_control: bool) -> bool {
     let has_settings = config_store::config_path().exists();
-    if !is_first_start(marker().exists(), has_settings, may_control) {
+    let started = started_marker().exists();
+    if !should_show(marker().exists(), started, has_settings, may_control) {
         return false;
     }
     // Permissions would go to whatever started clx, so the steps cannot work.
     if !permission::is_own_app() {
         return false;
     }
-    open()
+    let showing = open();
+    if showing {
+        write_marker(started_marker());
+    }
+    showing
 }
 
 /// Show the window. Main thread. Returns whether it is showing.
@@ -139,11 +159,8 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
         }
         "setup_done" => {
             OPEN.store(false, Ordering::SeqCst);
-            let marker = marker();
-            let _ = marker.parent().map(std::fs::create_dir_all);
-            if let Err(e) = std::fs::write(&marker, "") {
-                eprintln!("[CLX] setup: cannot remember that it is done: {e}");
-            }
+            write_marker(marker());
+            let _ = std::fs::remove_file(started_marker());
             unsafe { prefs::hide_window(WINDOW.load(Ordering::Acquire)) };
             eprintln!("[CLX] setup: done");
         }
@@ -158,10 +175,17 @@ mod tests {
 
     #[test]
     fn only_a_new_user_is_guided() {
-        assert!(is_first_start(false, false, false), "new");
-        assert!(is_first_start(false, false, true), "allowed, no settings");
-        assert!(is_first_start(false, true, false), "never got through");
-        assert!(!is_first_start(false, true, true), "updating");
-        assert!(!is_first_start(true, false, false), "already said not now");
+        assert!(should_show(false, false, false, false), "new");
+        assert!(should_show(false, false, false, true), "no settings");
+        assert!(should_show(false, false, true, false), "never got through");
+        assert!(!should_show(false, false, true, true), "updating");
+        assert!(!should_show(true, false, false, false), "said not now");
+    }
+
+    #[test]
+    fn comes_back_when_macos_reopens_clx_during_the_steps() {
+        // Accessibility allowed, and the reading checkbox has saved settings.
+        assert!(should_show(false, true, true, true));
+        assert!(!should_show(true, true, true, true), "finished");
     }
 }
