@@ -6,10 +6,11 @@
 
 use crate::{Conn, Endpoint};
 use std::collections::hash_map::RandomState;
-use std::fs;
+use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::path::Path;
 
 pub(crate) type Stream = TcpStream;
 
@@ -58,10 +59,8 @@ impl Listener {
         let mut staging = path.clone().into_os_string();
         staging.push(format!(".{}", std::process::id()));
         // Renamed into place so a client never reads half a token.
-        fs::write(
-            &staging,
-            format!("{} {token}\n", listener.local_addr()?.port()),
-        )?;
+        let line = format!("{} {token}\n", listener.local_addr()?.port());
+        create_private(staging.as_ref())?.write_all(line.as_bytes())?;
         fs::rename(&staging, path)?;
         Ok(Self { listener, token })
     }
@@ -75,6 +74,20 @@ impl Listener {
     pub(crate) fn token(&self) -> Option<&str> {
         Some(&self.token)
     }
+}
+
+/// A new file for the token. When clx is elevated, only administrators may
+/// read it; not knowing whether it is, or failing to restrict it, is an error.
+fn create_private(path: &Path) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    #[cfg(windows)]
+    if crate::windows::is_elevated()? {
+        return crate::windows::create_admin_only(path);
+    }
+    File::create_new(path)
 }
 
 /// 128 bits. `RandomState` is keyed from the OS random source; std has no

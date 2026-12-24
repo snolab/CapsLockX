@@ -85,6 +85,12 @@ pub fn cli(prog: &str, args: &[String]) -> i32 {
     };
     let stream = match transport::connect(&endpoint) {
         Ok(stream) => stream,
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
+            eprintln!(
+                "{prog}: clx runs as administrator — run this from an administrator terminal"
+            );
+            return FAILED;
+        }
         Err(e) => {
             eprintln!("{prog}: clx is not running, or predates `clx-do` — start it with `clx`");
             eprintln!("{prog}: {}: {e}", endpoint.path.display());

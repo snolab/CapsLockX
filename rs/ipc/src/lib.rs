@@ -17,7 +17,7 @@
 //! | Platform | Transport | Who may connect |
 //! |---|---|---|
 //! | Unix | Unix socket, `nc -U` works | the user: directory is 0700, socket 0600 |
-//! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file |
+//! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file: the user, or only administrators when clx is elevated |
 
 mod client;
 mod endpoint;
@@ -26,6 +26,8 @@ mod server;
 mod tcp;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 pub use client::{cli, cli_run};
 pub use endpoint::Endpoint;

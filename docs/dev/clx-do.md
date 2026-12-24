@@ -57,6 +57,10 @@ printf '? ping\n' | nc -U ~/.capslockx/clx.sock
 ## Who can use it
 
 Any process running as you. It can then type and click with the permissions clx
-holds, without having been granted Accessibility itself. On Windows, a clx
-running as administrator accepts lines from your non-elevated processes too.
-Other users cannot connect.
+holds, without having been granted Accessibility itself. Other
+users cannot connect.
+
+On Windows, a clx running as administrator accepts lines only from programs
+that also run as administrator, because it can type into administrator windows.
+clx's autostart runs it as administrator, so use `clx-do` from an administrator
+terminal there. Like UAC itself, this is not a hard security boundary.
