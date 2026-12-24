@@ -20,6 +20,22 @@ static PREFS_HTML: &str = include_str!("prefs_html.html");
 static PREFS_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static WEBVIEW_REF: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
+/// Tell the page whether `? ocr` may capture the screen, first asking macOS for
+/// the permission if `ask`. Off the main thread: that one runs the event tap,
+/// and a wait here would be a wait for every key.
+pub fn report_screen_recording(ask: bool) {
+    std::thread::spawn(move || {
+        let granted = crate::screen_read::may_capture();
+        let next = (ask && !granted).then(crate::permission::request_screen_recording);
+        let state = serde_json::json!({ "granted": granted, "next": next });
+        crate::permission::on_main(move |_| {
+            if !WEBVIEW_REF.load(Ordering::Acquire).is_null() {
+                unsafe { eval_js(&format!("window.handleScreenRecording({state})")) };
+            }
+        });
+    });
+}
+
 /// Serialize hotkey saves with preferences UI work on the main queue. Read the
 /// latest engine value there, so rapid toggles cannot persist out of order.
 pub fn save_arrange_preference() {
@@ -193,7 +209,11 @@ unsafe extern "C" fn handle_script_message(
             if let Some(cfg_val) = parsed.get("cfg") {
                 match serde_json::from_value::<config_store::FullConfig>(cfg_val.clone()) {
                     Ok(full) => {
+                        let newly_reading = full.clx_do_read && !config_store::clx_do_read();
                         config_store::save(&full);
+                        if newly_reading {
+                            report_screen_recording(true);
+                        }
                         crate::output::set_cycle_order(&full.window_cycle_order);
                         crate::output::set_arrange_order(&full.window_arrange_order);
                         crate::hook::reapply_translate_env(&full);
@@ -208,6 +228,8 @@ unsafe extern "C" fn handle_script_message(
                 }
             }
         }
+        "screen_recording_status" => report_screen_recording(false),
+        "request_screen_recording" => report_screen_recording(true),
         "close" => {
             close_preferences();
         }

@@ -146,6 +146,16 @@ pub trait Platform: Send + Sync + 'static {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         None
     }
+    /// Texts in the front window, or in a region (x, y, width, height), as
+    /// one JSON object.
+    fn read_ocr(&self, _region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+        Err("reading the screen is not available on this platform".into())
+    }
+    /// Controls and texts of the front window, from accessibility, as one JSON
+    /// object.
+    fn read_tree(&self) -> Result<String, String> {
+        Err("reading the screen is not available on this platform".into())
+    }
     fn scroll_v(&self, delta: i32);
     fn scroll_h(&self, delta: i32);
     fn mouse_button(&self, button: MouseButton, pressed: bool);

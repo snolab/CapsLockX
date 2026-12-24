@@ -7,6 +7,8 @@
 //! |---|---|
 //! | `? ping` | `capslockx <version>` |
 //! | `? pos` | `x y` |
+//! | `? tree` | JSON: controls and texts of the front window |
+//! | `? ocr`, `? ocr x y w h` | JSON: texts seen in the front window, or a region |
 //!
 //! Anything that can connect can type and click as the user, with whatever
 //! permissions clx was granted. Who can connect is `clx_ipc`'s job.
@@ -147,13 +149,22 @@ impl Session {
     }
 
     fn query(&self, query: &str) -> Result<String, String> {
-        match query {
-            "ping" => Ok(format!("capslockx {}", env!("CARGO_PKG_VERSION"))),
-            "pos" => match self.platform.cursor_pos() {
+        let words: Vec<&str> = query.split_whitespace().collect();
+        match words[..] {
+            ["ping"] => Ok(format!("capslockx {}", env!("CARGO_PKG_VERSION"))),
+            ["pos"] => match self.platform.cursor_pos() {
                 Some((x, y)) => Ok(format!("{x} {y}")),
                 None => Err("pointer position is not available on this platform".into()),
             },
-            _ => Err("unknown query; try `? ping` or `? pos`".into()),
+            ["tree"] => self.platform.read_tree(),
+            ["ocr"] => self.platform.read_ocr(None),
+            ["ocr", x, y, w, h] => match [x, y, w, h].map(str::parse::<i32>) {
+                [Ok(x), Ok(y), Ok(w), Ok(h)] if w > 0 && h > 0 => {
+                    self.platform.read_ocr(Some((x, y, w, h)))
+                }
+                _ => Err("a region is `? ocr x y width height`, in whole points".into()),
+            },
+            _ => Err("unknown query; try `? ping`, `? pos`, `? tree` or `? ocr`".into()),
         }
     }
 }
@@ -197,6 +208,20 @@ mod tests {
         assert!(s.handle("? screen").is_err());
         assert!(s.handle("frobnicate").is_err());
         assert!(platform.calls().contains(&Call::MouseMoveTo(400, 300)));
+    }
+
+    #[test]
+    fn reading_the_screen() {
+        let (_, mut s, _) = pair();
+        assert_eq!(s.handle("? tree"), Ok(Some("tree".into())));
+        assert_eq!(s.handle("? ocr"), Ok(Some("ocr None".into())));
+        assert_eq!(
+            s.handle("? ocr -5 0  30 40"),
+            Ok(Some("ocr Some((-5, 0, 30, 40))".into()))
+        );
+        for bad in ["? ocr 1 2 3", "? ocr 1 2 0 4", "? ocr a b c d", "? tree x"] {
+            assert!(s.handle(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

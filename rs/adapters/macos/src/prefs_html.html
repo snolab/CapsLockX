@@ -365,6 +365,19 @@
   </section>
 
   <section>
+    <h2>Scripting</h2>
+    <label><input type="checkbox" id="clx_do_read"> Let clx-do read the screen</label>
+    <div style="color:var(--overlay1);font-size:11px;padding:6px 0 0;">
+      Allows <code>clx-do '? tree'</code> and <code>clx-do '? ocr'</code>.
+      Any program running as you can then read the front window through CapsLockX.
+    </div>
+    <div id="screen_recording" style="font-size:12px;padding:8px 0 0;display:none;">
+      <span id="screen_recording_state"></span>
+      <button type="button" id="screen_recording_ask">Allow Screen Recording…</button>
+    </div>
+  </section>
+
+  <section>
     <h2>Wake Word</h2>
     <div style="color:var(--overlay1);font-size:11px;padding:0 0 8px;">
       Always-on keyword detection. When the wake phrase is heard, CLX enables
@@ -427,6 +440,7 @@
         window_cycle_order:  document.getElementById('window_cycle_order').value,
         window_arrange_order: document.getElementById('window_arrange_order').value,
         window_arrange_side_by_side: document.getElementById('window_arrange_side_by_side').value === 'true',
+        clx_do_read: document.getElementById('clx_do_read').checked,
         // Wake word
         wake_word_enabled:       document.getElementById('wake_word_enabled').checked,
         wake_word_model_dir:     document.getElementById('wake_word_model_dir').value,
@@ -455,6 +469,7 @@
       if (cfg.window_cycle_order) document.getElementById('window_cycle_order').value = cfg.window_cycle_order;
       if (cfg.window_arrange_order) document.getElementById('window_arrange_order').value = cfg.window_arrange_order;
       document.getElementById('window_arrange_side_by_side').value = String(!!cfg.window_arrange_side_by_side);
+      document.getElementById('clx_do_read').checked = cfg.clx_do_read || false;
       // Wake word
       document.getElementById('wake_word_enabled').checked = cfg.wake_word_enabled || false;
       document.getElementById('wake_word_model_dir').value = cfg.wake_word_model_dir || '';
@@ -539,6 +554,7 @@
       try {
         var cfg = JSON.parse(json);
         populateForm(cfg);
+        postCmd('screen_recording_status');
         status.textContent = '';
         status.className = '';
       } catch(e) {
@@ -552,6 +568,26 @@
       status.className = 'saved';
       setTimeout(function() { status.textContent = ''; status.className = ''; }, 2000);
     };
+
+    function postCmd(cmd) {
+      webkit.messageHandlers.clx.postMessage(JSON.stringify({cmd: cmd}));
+    }
+    // Screen Recording, which only `? ocr` needs.
+    window.handleScreenRecording = function(state) {
+      document.getElementById('screen_recording').style.display =
+        document.getElementById('clx_do_read').checked ? '' : 'none';
+      document.getElementById('screen_recording_state').textContent = state.granted
+        ? 'Screen Recording: allowed \u2713'
+        : 'Screen Recording: not allowed. ' + (state.next ? 'To allow it, ' + state.next + '.' : '? ocr needs it; ? tree does not.');
+      document.getElementById('screen_recording_ask').style.display = state.granted ? 'none' : '';
+    };
+    document.getElementById('screen_recording_ask').addEventListener('click', function() {
+      postCmd('request_screen_recording');
+    });
+    window.addEventListener('focus', function() { postCmd('screen_recording_status'); });
+    document.getElementById('clx_do_read').addEventListener('change', function() {
+      postCmd('screen_recording_status');
+    });
 
     // Cmd+W closes the prefs window (WKWebView doesn't get NSMenu shortcuts).
     document.addEventListener('keydown', function(e) {

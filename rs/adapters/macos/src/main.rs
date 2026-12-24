@@ -37,6 +37,10 @@ mod output;
 #[cfg(target_os = "macos")]
 mod prefs;
 #[cfg(target_os = "macos")]
+mod permission;
+#[cfg(target_os = "macos")]
+mod screen_read;
+#[cfg(target_os = "macos")]
 mod system_audio;
 #[cfg(target_os = "macos")]
 mod tray;

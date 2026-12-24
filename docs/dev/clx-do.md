@@ -27,10 +27,34 @@ A failed line does not stop the ones after it.
 ## Lines
 
 The effect language is documented in `rs/core/src/effects.rs`. The control
-socket adds two queries: `? ping` (daemon version) and `? pos` (pointer).
+socket adds queries:
+
+| Query | Answer |
+|---|---|
+| `? ping` | daemon version |
+| `? pos` | pointer, `x y` |
+| `? tree` | controls and texts of the front window, as JSON |
+| `? ocr` | texts seen in the front window, as JSON |
+| `? ocr x y w h` | texts seen in a screen region |
 
 Linux can move the pointer relatively only, so `m 400 300` and `? pos` answer
 with an error there.
+
+## Reading the screen
+
+`? tree` and `? ocr` are off until you tick **Let clx-do read the screen** in
+the preferences, and work on macOS only. Each item has `text`, a frame `x y w h`
+and its centre `cx cy`, which `m` takes as is:
+
+```sh
+clx-do '? ocr' | jq -r '.items[] | select(.text == "Save") | "m \(.cx) \(.cy)", "click"' | clx-do
+```
+
+`? tree` uses the Accessibility permission clx already has and is exact, but
+some apps, many Electron ones among them, expose little. It lists password
+fields without their contents, and stops after 2 seconds or 5000 elements with
+`"truncated": true`. `? ocr` sees whatever is visible, takes longer, and needs
+Screen Recording for clx.
 
 ## Two clients at once
 
@@ -57,8 +81,8 @@ printf '? ping\n' | nc -U ~/.capslockx/clx.sock
 ## Who can use it
 
 Any process running as you. It can then type and click with the permissions clx
-holds, without having been granted Accessibility itself. Other
-users cannot connect.
+holds, without having been granted Accessibility itself. With screen reading on,
+it can read the front window too. Other users cannot connect.
 
 On Windows, a clx running as administrator accepts lines only from programs
 that also run as administrator, because it can type into administrator windows.
