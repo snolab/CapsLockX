@@ -262,6 +262,19 @@ fn sort_windows_by_order(windows: &mut Vec<WindowEntry>, order: &str) {
 /// Get the CGWindowID of the frontmost (topmost layer-0) window.
 /// Returns 0 if unable to determine.
 fn frontmost_window_id() -> u32 {
+    frontmost_window_number("kCGWindowNumber") as u32
+}
+
+/// The process that owns the frontmost window.
+pub(crate) fn frontmost_window_pid() -> Option<i32> {
+    match frontmost_window_number("kCGWindowOwnerPID") {
+        0 => None,
+        pid => Some(pid as i32),
+    }
+}
+
+/// A numeric property of the frontmost window, 0 if unable to determine.
+fn frontmost_window_number(key: &str) -> i64 {
     unsafe {
         extern "C" {
             fn CFArrayGetCount(arr: CFArrayRef) -> isize;
@@ -285,9 +298,9 @@ fn frontmost_window_id() -> u32 {
 
         let count = CFArrayGetCount(list_ref);
         let key_layer = CFString::new("kCGWindowLayer");
-        let key_wid = CFString::new("kCGWindowNumber");
+        let key_wid = CFString::new(key);
 
-        let mut result: u32 = 0;
+        let mut result: i64 = 0;
         for i in 0..count {
             let dict = CFArrayGetValueAtIndex(list_ref, i);
             if dict.is_null() {
@@ -304,7 +317,7 @@ fn frontmost_window_id() -> u32 {
                 if !wid_ref.is_null() {
                     let mut wid: i64 = 0;
                     CFNumberGetValue(wid_ref, 4, &mut wid as *mut _ as *mut _);
-                    result = wid as u32;
+                    result = wid;
                 }
                 break; // First layer-0 window = frontmost
             }
@@ -1640,6 +1653,14 @@ impl Platform for MacPlatform {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         let loc = CGEvent::new(Self::source()).ok()?.location();
         Some((loc.x.floor() as i32, loc.y.floor() as i32))
+    }
+
+    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+        crate::screen_read::ocr(region)
+    }
+
+    fn read_tree(&self) -> Result<String, String> {
+        crate::screen_read::tree()
     }
 
     fn scroll_v(&self, delta: i32) {

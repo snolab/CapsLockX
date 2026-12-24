@@ -11,6 +11,13 @@ if [ "${1:-}" = "--portable" ]; then
 fi
 cargo build -p capslockx-macos --release --bin capslockx $FEATURES_FLAG
 
+# Each checkout is an app of its own to macOS. Sharing the release identifier
+# would mix up their permissions, and System Settings ignores an app dragged
+# into a list when another copy has the same identifier.
+CHECKOUT="$(basename "$ROOT" | tr -c 'A-Za-z0-9\n' '-')"
+DEV_ID="com.snomiao.capslockx.dev.$CHECKOUT"
+DEV_NAME="CapsLockX Dev ($CHECKOUT)"
+
 # The control client (`clx-do 'k c-c'`). It injects nothing itself, so it needs
 # no permission and no stable signature.
 cargo build -p clx-ipc --release --bin clx-do
@@ -22,7 +29,7 @@ OCR_SRC="$ROOT/rs/adapters/macos/src/bin/clx-ocr.swift"
 OCR_BIN="$ROOT/clx-ocr"
 if [ -f "$OCR_SRC" ] && { [ ! -x "$OCR_BIN" ] || [ "$OCR_SRC" -nt "$OCR_BIN" ]; }; then
     swiftc -O -o "$OCR_BIN" "$OCR_SRC"
-    codesign -s - --force --identifier "com.snomiao.capslockx.ocr" "$OCR_BIN"
+    "$ROOT/scripts/dev-sign.sh" "$OCR_BIN" "$DEV_ID.ocr"
     echo "[build] clx-ocr compiled + signed"
 fi
 
@@ -33,7 +40,7 @@ fi
     echo "[build] warning: could not fetch ONNX Runtime dylib (voice VAD may not load)" >&2
 
 # Only update the binary if the cargo output is newer than the signed clx.
-# This preserves the codesign CDHash (and Accessibility permission) across rebuilds
+# This preserves an ad hoc signature (and its Accessibility permission) across rebuilds
 # that don't change the binary.
 CARGO_BIN="target/release/capslockx"
 CLX_BIN="$ROOT/clx"
@@ -45,7 +52,7 @@ if [ ! -f "$CLX_BIN" ] || ! cmp -s "$CARGO_BIN" "$CLX_BIN" 2>/dev/null; then
     install_name_tool -delete_rpath "$ROOT/rs/target/release" "$CLX_BIN" 2>/dev/null || true
     install_name_tool -add_rpath "$ROOT/rs/target/release" "$CLX_BIN"
     # Codesign AFTER install_name_tool (it invalidates any prior signature).
-    codesign -s - --force --identifier "com.snomiao.capslockx" "$CLX_BIN"
+    "$ROOT/scripts/dev-sign.sh" "$CLX_BIN" "$DEV_ID"
     echo "[build] done — clx signed with rpath (NEW binary)"
 else
     echo "[build] done — binary unchanged, signature preserved"
@@ -81,9 +88,9 @@ cat > "$DEV_APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>CapsLockX</string>
-    <key>CFBundleDisplayName</key><string>CapsLockX</string>
-    <key>CFBundleIdentifier</key><string>com.snomiao.capslockx</string>
+    <key>CFBundleName</key><string>$DEV_NAME</string>
+    <key>CFBundleDisplayName</key><string>$DEV_NAME</string>
+    <key>CFBundleIdentifier</key><string>$DEV_ID</string>
     <key>CFBundleExecutable</key><string>clx</string>
     <key>CFBundleIconFile</key><string>CapsLockX.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -99,10 +106,12 @@ PLIST
 # Resources are sealed — otherwise `codesign --verify` reports "code has no
 # resources but signature indicates they must be present" / "Info.plist not
 # bound", TCC sees a broken app identity, and the Accessibility grant won't
-# attach to the CapsLockX entry. The stable --identifier keeps that grant
-# persistent across rebuilds (same rule as the raw clx binary).
+# attach to the CapsLockX entry. The grant survives a rebuild only when signed
+# with the certificate from scripts/setup-dev-signing.sh.
 cp "$CLX_BIN" "$DEV_APP/Contents/MacOS/clx"
-codesign -s - --force --identifier "com.snomiao.capslockx" "$DEV_APP" >/dev/null 2>&1
+# clx looks for the OCR helper beside itself.
+[ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$DEV_APP/Contents/MacOS/clx-ocr"
+"$ROOT/scripts/dev-sign.sh" "$DEV_APP" "$DEV_ID"
 if codesign --verify --strict "$DEV_APP" 2>/dev/null; then
     echo "[build] dev app bundle refreshed + signed: $DEV_APP"
 else

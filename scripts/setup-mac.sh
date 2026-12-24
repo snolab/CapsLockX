@@ -49,7 +49,7 @@ if [ "$SIGNING" -eq 1 ]; then
     # The signing helper's temporary private key stays in the project temp dir.
     mkdir -p "$ROOT/tmp"
     TMPDIR="$ROOT/tmp/" "$ROOT/scripts/setup-dev-signing.sh"
-elif ! security find-certificate -c "${CLX_SIGN_IDENTITY:-CapsLockX Dev Signing}" >/dev/null 2>&1; then
+elif ! security find-certificate -c "${CLX_SIGN_IDENTITY:-CapsLockX Dev}" >/dev/null 2>&1; then
     echo "[setup] No development signing certificate; build.sh will use ad-hoc signing."
     echo "[setup] Run ./scripts/setup-mac.sh --signing to set up a stable local identity."
 fi

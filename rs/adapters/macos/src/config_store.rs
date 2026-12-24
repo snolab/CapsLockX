@@ -135,6 +135,10 @@ pub struct FullConfig {
     pub note_translate_enabled: bool,
     #[serde(default)]
     pub note_translate_target: String,
+
+    /// Let `clx-do` read the front window (`? tree`, `? ocr`).
+    #[serde(default)]
+    pub clx_do_read: bool,
 }
 
 fn default_wake_word_threshold() -> f32 {
@@ -276,6 +280,7 @@ impl Default for FullConfig {
             wake_word_hold_ms: default_wake_word_hold_ms(),
             note_translate_enabled: false,
             note_translate_target: String::new(),
+            clx_do_read: false,
         }
     }
 }
@@ -337,6 +342,7 @@ impl FullConfig {
             wake_word_hold_ms: cfg.wake_word_hold_ms,
             note_translate_enabled: cfg.note_translate_enabled,
             note_translate_target: cfg.note_translate_target.clone(),
+            clx_do_read: clx_do_read(), // not in ClxConfig
         }
     }
 
@@ -465,6 +471,16 @@ pub fn load() -> FullConfig {
     } else {
         FullConfig::default()
     }
+}
+
+/// Read each time, so unticking it takes effect at once. Anything but a clear
+/// yes is a no.
+pub fn clx_do_read() -> bool {
+    std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+        .and_then(|cfg| cfg.get("clx_do_read")?.as_bool())
+        .unwrap_or(false)
 }
 
 pub fn save(cfg: &FullConfig) {

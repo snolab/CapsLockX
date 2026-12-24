@@ -28,6 +28,10 @@ effects:
   click   click r x2   scroll down 3
   w 100ms                        wait
   ? pos   ? ping                 pointer position, daemon version
+  ? tree                         controls and texts of the front window, as JSON
+  ? ocr   ? ocr 0 0 800 600      texts seen in the front window, or in a region
+
+combos: c ctrl, s shift, a alt, w cmd or win, as in `k c-s-t`
 
 exit status: 0 all ok, 1 something failed, 2 clx is not running, 64 bad usage"
     )

@@ -55,3 +55,7 @@ cc = "1"
 core-graphics = { version = "0.24", features = ["highsierra"] }
 core-foundation = "0.10"
 foreign-types = "0.5"
+macos-permission-guide = "0.1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }

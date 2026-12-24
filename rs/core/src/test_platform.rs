@@ -125,6 +125,12 @@ impl Platform for MockPlatform {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         *self.cursor.lock().unwrap()
     }
+    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+        Ok(format!("ocr {region:?}"))
+    }
+    fn read_tree(&self) -> Result<String, String> {
+        Ok("tree".into())
+    }
     fn scroll_v(&self, d: i32) {
         self.log(Call::ScrollV(d));
     }
