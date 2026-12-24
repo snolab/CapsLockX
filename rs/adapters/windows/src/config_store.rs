@@ -209,9 +209,13 @@ pub fn load() -> FullConfig {
         match serde_json::from_str::<FullConfig>(&data) {
             Ok(cfg) => {
                 eprintln!(
-                    "[CLX] config: stt_correction={} llm_key={}... llm_model={}",
+                    "[CLX] config: stt_correction={} llm_key={} llm_model={}",
                     cfg.stt_correction,
-                    &cfg.llm_api_key[..cfg.llm_api_key.len().min(10)],
+                    if cfg.llm_api_key.is_empty() {
+                        "none"
+                    } else {
+                        "set"
+                    },
                     cfg.llm_model
                 );
                 cfg

@@ -161,7 +161,7 @@ unsafe extern "C" fn handle_script_message(
         }
     };
 
-    eprintln!("[CLX] prefs: message body = {}", body_str);
+    // Never log the body: `set_config` carries the API keys.
 
     // Parse JSON
     let parsed: serde_json::Value = match serde_json::from_str(&body_str) {
