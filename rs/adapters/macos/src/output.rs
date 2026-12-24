@@ -1504,11 +1504,16 @@ impl Platform for MacPlatform {
                         utf16.as_ptr(),
                     );
                 }
+                // Without explicit flags the event inherits the session's modifier
+                // state, which can still hold the Cmd of a combo posted just before:
+                // the text then arrives as a shortcut and is lost.
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
             // Key up
             if let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, false) {
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
