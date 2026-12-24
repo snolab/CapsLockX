@@ -1,0 +1,85 @@
+//! Loopback TCP transport, for Windows.
+//!
+//! Any local process, and any web page, can reach a loopback port, so the
+//! client proves it can read the user's own endpoint file by sending the token
+//! from it before anything else.
+
+use crate::{Conn, Endpoint};
+use std::collections::hash_map::RandomState;
+use std::fs;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+
+pub(crate) type Stream = TcpStream;
+
+impl Conn for TcpStream {
+    fn duplicate(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+    fn finish_writing(&self) -> io::Result<()> {
+        self.shutdown(Shutdown::Write)
+    }
+}
+
+/// `<port> <token>`
+pub(crate) fn parse_endpoint_file(text: &str) -> Option<(u16, &str)> {
+    let (port, token) = text.trim().split_once(' ')?;
+    Some((port.parse().ok()?, token.trim()))
+}
+
+pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
+    let text = fs::read_to_string(&endpoint.path)?;
+    let (port, token) = parse_endpoint_file(&text).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a clx endpoint file", endpoint.path.display()),
+        )
+    })?;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    stream.set_nodelay(true)?;
+    stream.write_all(format!("auth {token}\n").as_bytes())?;
+    Ok(stream)
+}
+
+pub(crate) struct Listener {
+    listener: TcpListener,
+    token: String,
+}
+
+impl Listener {
+    pub(crate) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+        let path = &endpoint.path;
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)?;
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let token = new_token();
+        let mut staging = path.clone().into_os_string();
+        staging.push(format!(".{}", std::process::id()));
+        // Renamed into place so a client never reads half a token.
+        fs::write(
+            &staging,
+            format!("{} {token}\n", listener.local_addr()?.port()),
+        )?;
+        fs::rename(&staging, path)?;
+        Ok(Self { listener, token })
+    }
+
+    pub(crate) fn accept(&self) -> io::Result<Stream> {
+        let (stream, _) = self.listener.accept()?;
+        stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+
+    pub(crate) fn token(&self) -> Option<&str> {
+        Some(&self.token)
+    }
+}
+
+/// 128 bits. `RandomState` is keyed from the OS random source; std has no
+/// other door to it.
+fn new_token() -> String {
+    let word = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", word(), word())
+}

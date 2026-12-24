@@ -21,6 +21,7 @@ clx-prefs-slint  = { path = "../../tools/clx-prefs-slint" }
 clx-prompt-slint = { path = "../../tools/clx-prompt-slint" }
 
 capslockx-core = { path = "../../core" }
+clx-ipc = { path = "../../ipc" }
 clx-autostart  = { path = "../../autostart" }
 once_cell = "1.19"
 tauri      = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }

@@ -11,6 +11,11 @@ if [ "${1:-}" = "--portable" ]; then
 fi
 cargo build -p capslockx-macos --release --bin capslockx $FEATURES_FLAG
 
+# The control client (`clx-do 'k c-c'`). It injects nothing itself, so it needs
+# no permission and no stable signature.
+cargo build -p clx-ipc --release --bin clx-do
+cp target/release/clx-do "$ROOT/clx-do"
+
 # Compile the Vision OCR helper into ./clx-ocr (Swift binary, no cargo involved).
 # Needs Screen Recording permission at runtime to capture window pixels.
 OCR_SRC="$ROOT/rs/adapters/macos/src/bin/clx-ocr.swift"

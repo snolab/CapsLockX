@@ -10,6 +10,7 @@ pub enum Call {
     KeyUp(KeyCode),
     KeyTapExtended(KeyCode),
     MouseMove(i32, i32),
+    MouseMoveTo(i32, i32),
     ScrollV(i32),
     ScrollH(i32),
     MouseButton(MouseButton, bool),
@@ -46,6 +47,8 @@ pub struct MockPlatform {
     pub clipboard: Mutex<String>,
     pub selected: Mutex<String>,
     pub prompt_response: Mutex<Option<String>>,
+    /// `None` until something moves the pointer to a known point.
+    pub cursor: Mutex<Option<(i32, i32)>>,
 }
 
 impl MockPlatform {
@@ -55,6 +58,7 @@ impl MockPlatform {
             clipboard: Mutex::new(String::new()),
             selected: Mutex::new(String::new()),
             prompt_response: Mutex::new(None),
+            cursor: Mutex::new(None),
         }
     }
 
@@ -112,6 +116,14 @@ impl Platform for MockPlatform {
     }
     fn mouse_move(&self, dx: i32, dy: i32) {
         self.log(Call::MouseMove(dx, dy));
+    }
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        self.log(Call::MouseMoveTo(x, y));
+        *self.cursor.lock().unwrap() = Some((x, y));
+        true
+    }
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        *self.cursor.lock().unwrap()
     }
     fn scroll_v(&self, d: i32) {
         self.log(Call::ScrollV(d));

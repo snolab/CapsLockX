@@ -129,6 +129,23 @@ pub trait Platform: Send + Sync + 'static {
     // ── Mouse output ──────────────────────────────────────────────────────────
 
     fn mouse_move(&self, dx: i32, dy: i32);
+    /// Move the pointer to a screen point (logical points on macOS, pixels
+    /// elsewhere; origin top-left of the primary display), clamped to the
+    /// displays. By the time this returns, [`Platform::cursor_pos`] and a
+    /// following click see the new position. `false` if it did not happen.
+    fn mouse_move_to(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    /// `mouse_move` for scripts: returns once the move has landed, so that
+    /// moves in a row add up. `mouse_move` itself must not wait, because the
+    /// physics ticker calls it every frame.
+    fn mouse_move_by(&self, dx: i32, dy: i32) {
+        self.mouse_move(dx, dy);
+    }
+    /// Where the pointer is, in the coordinates `mouse_move_to` takes.
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
     fn scroll_v(&self, delta: i32);
     fn scroll_h(&self, delta: i32);
     fn mouse_button(&self, button: MouseButton, pressed: bool);

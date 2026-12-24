@@ -73,6 +73,8 @@ pitch-detection = "0.3"
 mp3lame-encoder = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The control socket `clx-do` talks to. Std only.
+clx-ipc      = { path = "../ipc" }
 # OS CSPRNG, exposed to scripts as `clx.random`. Lives here rather than in the shared
 # dependency list because wasm32 would want a JS shim the browser adapter has no
 # reason to carry.

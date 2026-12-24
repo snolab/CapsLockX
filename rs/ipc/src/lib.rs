@@ -1,0 +1,49 @@
+//! Drive an already-running CapsLockX over a local socket.
+//!
+//! The client writes effect lines (`k c-c`, `m 400 300`, `w 100ms`, …) and
+//! shuts down its write half. The server answers each line with exactly one
+//! line, in order, then closes:
+//!
+//! ```text
+//! ok              done
+//! ok <data>       done, and here is the answer
+//! err <reason>    not done
+//! ```
+//!
+//! This crate knows nothing about what the lines mean; the daemon supplies a
+//! handler. It is std-only so that the client stays small enough to start, act
+//! and exit in under 16 ms.
+//!
+//! | Platform | Transport | Who may connect |
+//! |---|---|---|
+//! | Unix | Unix socket, `nc -U` works | the user: directory is 0700, socket 0600 |
+//! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file |
+
+mod client;
+mod endpoint;
+mod server;
+#[cfg(any(not(unix), test))]
+mod tcp;
+#[cfg(unix)]
+mod unix;
+
+pub use client::{cli, cli_run};
+pub use endpoint::Endpoint;
+pub use server::{serve, serve_at};
+
+#[cfg(not(unix))]
+use tcp as transport;
+#[cfg(unix)]
+use unix as transport;
+
+use std::io::{self, Read, Write};
+
+/// What the protocol needs from a connected stream.
+pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
+    fn duplicate(&self) -> io::Result<Self>;
+    /// Tell the peer no more is coming, while still reading its answers.
+    fn finish_writing(&self) -> io::Result<()>;
+}
+
+#[cfg(test)]
+mod tests;

@@ -114,12 +114,12 @@ pub fn run_source(code: &str, args: &[String], platform: &dyn Platform) -> Outco
                 Ok(effect) => effect,
                 Err(why) => return Outcome::Failed(format!("step {}: {why}", n + 1)),
             };
-            runner.perform(&effect, platform);
+            let _ = runner.perform(&effect, platform);
             performed += 1;
         }
         // Close the revisable run, exactly as the plugin host does, so a later
         // script cannot backspace over this one's output.
-        runner.perform(&Effect::Commit, platform);
+        let _ = runner.perform(&Effect::Commit, platform);
         Outcome::Performed(performed)
     }
 }

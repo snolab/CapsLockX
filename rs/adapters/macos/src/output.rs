@@ -1574,6 +1574,51 @@ impl Platform for MacPlatform {
         }
     }
 
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        let (min_x, min_y, max_x, max_y) = screen_bounds();
+        let target = CGPoint::new(
+            (x as f64).clamp(min_x, (max_x - 1.0).max(min_x)),
+            (y as f64).clamp(min_y, (max_y - 1.0).max(min_y)),
+        );
+        let Ok(event) = CGEvent::new_mouse_event(
+            Self::source(),
+            CGEventType::MouseMoved,
+            target,
+            CGMouseButton::Left,
+        ) else {
+            return false;
+        };
+        Self::tag(&event);
+        event.post(CGEventTapLocation::HID);
+
+        // Posting is asynchronous, and `mouse_button` clicks wherever the
+        // window server says the pointer is. Wait for it to arrive, or a click
+        // straight after this lands on the old spot. The bound covers a target
+        // in a gap between displays, which the pointer never reaches.
+        let deadline = Instant::now() + std::time::Duration::from_millis(8);
+        let target = (target.x as i32, target.y as i32);
+        while self.cursor_pos() != Some(target) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        true
+    }
+
+    fn mouse_move_by(&self, dx: i32, dy: i32) {
+        // `mouse_move` starts from where the window server says the pointer
+        // is, which lags a move posted a moment ago.
+        match self.cursor_pos() {
+            Some((x, y)) => {
+                self.mouse_move_to(x.saturating_add(dx), y.saturating_add(dy));
+            }
+            None => self.mouse_move(dx, dy),
+        }
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let loc = CGEvent::new(Self::source()).ok()?.location();
+        Some((loc.x.floor() as i32, loc.y.floor() as i32))
+    }
+
     fn scroll_v(&self, delta: i32) {
         let source = Self::source();
         if let Ok(event) = CGEvent::new_scroll_event(source, ScrollEventUnit::PIXEL, 1, delta, 0, 0)

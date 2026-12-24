@@ -250,7 +250,7 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
 <div class="scroll"><table class="t">
 <thead><tr><th style="width:15rem">Form</th><th style="width:16rem">Example</th><th>Resolves to</th><th style="width:11rem">Engine today</th></tr></thead>
 <tbody>
-<tr><td>absolute</td><td><code>400 300</code></td><td>Screen pixels, primary display origin</td><td><span class="sev mid">needs absolute move</span></td></tr>
+<tr><td>absolute</td><td><code>400 300</code></td><td>Screen pixels, primary display origin</td><td><span class="sev win">exists</span> on macOS and Windows (<code>mouse_move_to(x,y)</code>) · Linux: relative only</td></tr>
 <tr><td>percent</td><td><code>50% 50%</code></td><td>Fraction of the primary screen</td><td><span class="sev mid">needs screen size</span></td></tr>
 <tr><td>window-relative</td><td><code>win 10 20</code>, <code>win 50% 92%</code></td><td>Client area of the active window</td><td><span class="sev mid">needs window rect</span></td></tr>
 <tr><td>cursor-relative</td><td><code>cur +20 -5</code>, <code>cur</code></td><td>Offset from where the pointer is; bare <code>cur</code> = there</td><td><span class="sev win">exists</span> (<code>mouse_move(dx,dy)</code>)</td></tr>
@@ -261,7 +261,7 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
 
 <div class="callout warn">
   <h4>Where the language is ahead of the engine</h4>
-  <p>The <code>Platform</code> trait today has <code>mouse_move(dx, dy)</code> — relative only — plus <code>mouse_button</code> and <code>scroll_v/h</code>. There is no cursor-position getter, no absolute move, no window rect, no screen size, and no element lookup. Even the agent's <code>m c</code> (click where the pointer is) is unimplemented in <code>clx-agent.rs</code> ("will fix with proper tracking"). So of the target forms above, only <code>cur</code> offsets and marks run on the engine as it stands. The rest are honest requirements, not promises — and <code>@"element"</code> on Windows means a UI Automation client that doesn't exist yet.</p>
+  <p>The <code>Platform</code> trait today has <code>mouse_move(dx, dy)</code>, <code>mouse_move_to(x, y)</code> and <code>cursor_pos()</code> (the last two on macOS and Windows), plus <code>mouse_button</code> and <code>scroll_v/h</code>. There is no window rect, no screen size, and no element lookup. Even the agent's <code>m c</code> (click where the pointer is) is unimplemented in <code>clx-agent.rs</code> ("will fix with proper tracking"). So of the target forms above, only absolute points and <code>cur</code> offsets run on the engine as it stands; marks are not built, but could be. The rest are honest requirements, not promises — and <code>@"element"</code> on Windows means a UI Automation client that doesn't exist yet.</p>
 </div>
 
 <div class="callout">
