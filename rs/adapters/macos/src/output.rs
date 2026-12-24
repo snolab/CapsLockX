@@ -1265,6 +1265,17 @@ fn visible_work_area_for_display(target_display_id: u32) -> (f64, f64, f64, f64)
 
 pub struct MacPlatform;
 
+/// The event flag a modifier key sets while held; none for any other key.
+fn modifier_flag(key: KeyCode) -> CGEventFlags {
+    match key {
+        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => CGEventFlags::CGEventFlagShift,
+        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
+        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
+        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
+        _ => CGEventFlags::CGEventFlagNull,
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> Self {
         // Pre-spawn clx-prompt daemon so the Tauri WebView is warm before first Space+B.
@@ -1316,6 +1327,19 @@ impl MacPlatform {
             let source = Self::source();
             if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
                 event.set_flags(real_flags);
+                Self::tag(&event);
+                event.post(CGEventTapLocation::HID);
+            }
+        }
+    }
+
+    /// Tap a modifier by itself. Apps and input methods see only the flags
+    /// change, so the press must carry the modifier's own flag and the release
+    /// must drop it. Rime, for one, switches modes on a lone Shift.
+    fn tap_modifier(cg_key: u16, held: CGEventFlags, own: CGEventFlags) {
+        for (down, flags) in [(true, held | own), (false, held)] {
+            if let Ok(event) = CGEvent::new_keyboard_event(Self::source(), cg_key, down) {
+                event.set_flags(flags);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
@@ -1459,21 +1483,15 @@ impl Platform for MacPlatform {
     /// Tap a key with multiple modifiers — all flags set on the CGEvent itself.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
         if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            let mut flags = CGEventFlags::CGEventFlagNull;
-            for m in mods {
-                flags = flags
-                    | match m {
-                        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => {
-                            CGEventFlags::CGEventFlagShift
-                        }
-                        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
-                        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
-                        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
-                        _ => CGEventFlags::CGEventFlagNull,
-                    };
-            }
+            let held = mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
+                flags | modifier_flag(*m)
+            });
             for _ in 0..n.clamp(0, 128) {
-                Self::tap_with_flags(cg_key, flags);
+                if key.is_modifier() {
+                    Self::tap_modifier(cg_key, held, modifier_flag(key));
+                } else {
+                    Self::tap_with_flags(cg_key, held);
+                }
             }
         }
     }
