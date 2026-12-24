@@ -305,6 +305,21 @@ impl ClxEngine {
         eprintln!("[CLX] emergency_stop: all keys released, CLX mode off");
     }
 
+    /// Whether a CLX combo is being held, such as Space+N.
+    pub fn is_holding(&self) -> bool {
+        self.state.is_clx_active() && !self.held_keys.lock().unwrap().is_empty()
+    }
+
+    /// The OS now hides key events from us, so no release will arrive for what
+    /// is held: let go of it. Returns whether anything was held.
+    pub fn input_hidden(&self) -> bool {
+        let holding = self.is_holding();
+        if holding {
+            self.emergency_stop();
+        }
+        holding
+    }
+
     /// Returns true if `code` is a mapped key (used by adapters to decide
     /// whether to eagerly route the event, though calling `on_key_event` for
     /// every key is also correct).
@@ -1096,6 +1111,34 @@ mod tests {
         engine.on_key_event(KeyCode::W, true);
         engine.emergency_stop();
         assert!(!engine.state().is_clx_active());
+    }
+
+    #[test]
+    fn hidden_input_ends_a_held_tab() {
+        // The switch is shared by every test here: tick by hand, like the rest.
+        crate::acc_model::set_external_tick(true);
+        let (engine, platform) = engine_with_space();
+        let drive = |ticks: usize| {
+            for _ in 0..ticks {
+                engine.tick();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            key_taps(&platform, KeyCode::Tab)
+        };
+        engine.on_key_event(KeyCode::Space, true);
+        engine.on_key_event(KeyCode::N, true);
+        let before = drive(60);
+        assert!(before > 0, "the hold must have started");
+        assert!(engine.input_hidden());
+        assert_eq!(drive(60), before);
+        assert!(!engine.input_hidden(), "nothing is held any more");
+    }
+
+    #[test]
+    fn hidden_input_leaves_plain_typing_alone() {
+        let (engine, _) = engine_with_space();
+        engine.on_key_event(KeyCode::A, true);
+        assert!(!engine.input_hidden());
     }
 
     #[test]
