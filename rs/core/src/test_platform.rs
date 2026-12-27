@@ -49,6 +49,8 @@ pub struct MockPlatform {
     pub prompt_response: Mutex<Option<String>>,
     /// `None` until something moves the pointer to a known point.
     pub cursor: Mutex<Option<(i32, i32)>>,
+    /// Mouse buttons that are down.
+    pub down: Mutex<Vec<MouseButton>>,
 }
 
 impl MockPlatform {
@@ -59,6 +61,7 @@ impl MockPlatform {
             selected: Mutex::new(String::new()),
             prompt_response: Mutex::new(None),
             cursor: Mutex::new(None),
+            down: Mutex::new(Vec::new()),
         }
     }
 
@@ -139,6 +142,14 @@ impl Platform for MockPlatform {
     }
     fn mouse_button(&self, b: MouseButton, p: bool) {
         self.log(Call::MouseButton(b, p));
+        let mut down = self.down.lock().unwrap();
+        down.retain(|held| *held != b);
+        if p {
+            down.push(b);
+        }
+    }
+    fn mouse_button_is_down(&self, b: MouseButton) -> Option<bool> {
+        Some(self.down.lock().unwrap().contains(&b))
     }
     fn cycle_windows(&self, dir: i32) {
         self.log(Call::CycleWindows(dir));

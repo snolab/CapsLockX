@@ -45,6 +45,25 @@ pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
     fn duplicate(&self) -> io::Result<Self>;
     /// Tell the peer no more is coming, while still reading its answers.
     fn finish_writing(&self) -> io::Result<()>;
+    /// The peer closed the connection, which is more than having finished
+    /// writing. `false` where the two look the same.
+    fn peer_gone(&self) -> bool;
+}
+
+/// The other end of a connection, for a handler that works for a long time.
+pub struct Peer(Box<dyn Fn() -> bool + Send + Sync>);
+
+impl Peer {
+    /// Reports `gone()` as the state of the client.
+    pub fn new(gone: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Box::new(gone))
+    }
+
+    /// Nobody waits for the answer any more. Known on macOS only; elsewhere
+    /// this is `false`, and the end of the connection shows it later.
+    pub fn is_gone(&self) -> bool {
+        (self.0)()
+    }
 }
 
 #[cfg(test)]

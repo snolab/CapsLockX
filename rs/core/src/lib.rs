@@ -9,7 +9,9 @@ pub mod cloud_stt;
 pub mod control;
 pub mod effects;
 pub mod engine;
+pub mod hold;
 pub mod hotstring;
+pub mod human;
 pub mod js;
 pub mod key_code;
 pub mod llm_client;
@@ -20,6 +22,7 @@ pub mod local_sherpa;
 #[cfg(feature = "stt")]
 pub mod local_whisper;
 pub mod modules;
+pub mod on_time;
 pub mod platform;
 pub mod plugin;
 pub mod script;

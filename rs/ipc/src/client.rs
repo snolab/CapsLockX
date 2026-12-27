@@ -21,11 +21,15 @@ usage:
   {prog} <line>...       perform each argument as one effect line
   {prog} -f <file>       perform a file of effect lines
   {prog} -               perform lines from stdin as they arrive (default when piped)
+  {prog} cfg mode=human  move and click like a hand from now on; `god`: at once,
+                         without any pause; `normal`: back. `cfg` alone tells
 
 effects:
   k enter   k c-c   k \"text\"     tap a key, a combo, or type a string
   m 400 300   m +10 -5           move the pointer: absolute, relative
   click   click r x2   scroll down 3
+  drag 10 20 -> 300 20           press, move, release
+  md   mu                        button down and up, with some `m` in between
   w 100ms                        wait
   ? pos   ? ping                 pointer position, daemon version
   ? tree                         controls and texts of the front window, as JSON
@@ -74,7 +78,9 @@ pub fn cli(prog: &str, args: &[String]) -> i32 {
             return USAGE;
         }
         lines => {
-            let mut text = lines.join("\n");
+            // Everything else is one line per argument.
+            let one_line = lines[0] == "cfg";
+            let mut text = lines.join(if one_line { " " } else { "\n" });
             text.push('\n');
             Box::new(Cursor::new(text))
         }

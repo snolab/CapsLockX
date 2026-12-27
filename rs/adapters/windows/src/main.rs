@@ -829,6 +829,7 @@ pub fn hard_exit(code: u32) -> ! {
     SHUTDOWN.store(true, Ordering::Relaxed);
     hook::uninstall_hook();
     cursor_visibility::disable();
+    output::release_held_buttons();
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), code);
