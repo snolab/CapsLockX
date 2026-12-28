@@ -112,12 +112,10 @@ fn speak_gemini(text: &str, lang: &str, api_key: &str) -> Result<(), String> {
         }
     });
 
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={}",
-        api_key
-    );
+    let url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent";
 
-    let resp = ureq::post(&url)
+    let resp = ureq::post(url)
+        .set("x-goog-api-key", api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .map_err(|e| format!("{}", e))?;

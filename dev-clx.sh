@@ -11,7 +11,7 @@ cargo watch \
     pkill -f "CapsLockX/clx" 2>/dev/null
     cargo build -p capslockx-macos --release 2>&1 | tail -5 \
     && cp target/release/capslockx ../clx \
-    && codesign -s - --force --identifier "com.snomiao.capslockx" ../clx 2>/dev/null \
+    && ../scripts/dev-sign.sh ../clx "com.snomiao.capslockx.dev.$(basename "$(dirname "$PWD")")" \
     && echo "[dev] restarting CLX..." \
     && clx &
   '

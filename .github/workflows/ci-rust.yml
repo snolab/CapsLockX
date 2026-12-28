@@ -73,6 +73,7 @@ jobs:
           filters: |
             core:
               - 'rs/core/**'
+              - 'rs/ipc/**'
               - 'rs/Cargo.toml'
               - 'rs/Cargo.lock'
               - 'rs/tools/**'
@@ -122,7 +123,7 @@ jobs:
 
       - name: cargo test
         working-directory: rs
-        run: cargo test -p capslockx-core -p capslockx-windows
+        run: cargo test -p clx-ipc -p capslockx-core -p capslockx-windows
 
       # Full release build to catch LTO / codegen-units issues early.
       - name: cargo build --release (windows adapter)
@@ -162,7 +163,7 @@ jobs:
 
       - name: cargo test
         working-directory: rs
-        run: cargo test -p capslockx-core -p capslockx-linux
+        run: cargo test -p clx-ipc -p capslockx-core -p capslockx-linux
 
       # Full release build of the Linux adapter.
       - name: cargo build --release (linux adapter)
@@ -199,7 +200,7 @@ jobs:
 
       - name: cargo test
         working-directory: rs
-        run: cargo test -p capslockx-core -p capslockx-macos
+        run: cargo test -p clx-ipc -p capslockx-core -p capslockx-macos
 
       # Full release build of the macOS adapter.
       - name: cargo build --release (macos adapter)

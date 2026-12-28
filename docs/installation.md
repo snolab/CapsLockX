@@ -39,7 +39,7 @@ Latest release: <https://github.com/snolab/CapsLockX/releases>
 After installing, grant **Accessibility** permission:
 > System Settings → Privacy & Security → Accessibility → enable `clx`
 
-The binary is ad-hoc code-signed with identifier `com.snomiao.capslockx` so Accessibility permission persists across updates.
+Released binaries are ad-hoc signed, so macOS ties the permission to one version. After an update the CapsLockX app removes its own old entry and asks again.
 
 ### Linux
 

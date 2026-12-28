@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-browser"
-version = "2.2.0-beta.2"
+version = "2.2.0-beta.3"
 dependencies = [
  "capslockx-core",
  "js-sys",
@@ -969,11 +969,12 @@ dependencies = [
 
 [[package]]
 name = "capslockx-core"
-version = "2.2.0-beta.2"
+version = "2.2.0-beta.3"
 dependencies = [
  "aec3",
  "boa_engine",
  "boa_gc",
+ "clx-ipc",
  "cpal",
  "dirs 5.0.1",
  "encoding_rs",
@@ -999,24 +1000,30 @@ dependencies = [
 
 [[package]]
 name = "capslockx-linux"
-version = "2.2.0-beta.2"
+version = "2.2.0-beta.3"
 dependencies = [
  "capslockx-core",
+ "clx-ipc",
  "evdev",
  "once_cell",
 ]
 
 [[package]]
 name = "capslockx-macos"
-version = "2.2.0-beta.2"
+version = "2.2.0-beta.3"
 dependencies = [
  "capslockx-core",
  "cc",
+ "clx-ipc",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "dirs 5.0.1",
  "foreign-types 0.5.0",
  "libc",
+ "macos-permission-guide",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "once_cell",
  "serde",
  "serde_json",
@@ -1025,11 +1032,12 @@ dependencies = [
 
 [[package]]
 name = "capslockx-windows"
-version = "2.2.0-beta.2"
+version = "2.2.0-beta.3"
 dependencies = [
  "arboard",
  "capslockx-core",
  "clx-autostart",
+ "clx-ipc",
  "clx-prefs-slint",
  "clx-prompt-slint",
  "dirs 5.0.1",
@@ -1251,6 +1259,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "clx-ipc"
+version = "2.1.0"
+
+[[package]]
 name = "clx-prefs-slint"
 version = "0.1.0"
 dependencies = [
@@ -1403,9 +1415,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -4283,6 +4295,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "macos-permission-guide"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f09e1582cfb5bff8524292cad093daa79cec98015fe4e9d5519617b56ee3f2a"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+]
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4744,10 +4771,12 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.11.0",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -4995,6 +5024,7 @@ dependencies = [
  "bitflags 2.11.0",
  "objc2 0.6.4",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]
@@ -6233,9 +6263,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.37"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "758025cb5fccfd3bc2fd74708fd4682be41d99e5dff73c377c0646c6012c73a4"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "log",
  "once_cell",
@@ -6257,9 +6287,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
  "ring",
  "rustls-pki-types",

@@ -1952,11 +1952,12 @@ fn stream_gemini_vision(
     body["systemInstruction"] = serde_json::json!({"parts": [{"text": system_prompt}]});
 
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-        config.model, config.api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
+        config.model
     );
 
     let resp = ureq::post(&url)
+        .set("x-goog-api-key", &config.api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .map_err(|e| format!("Gemini request: {}", e))?;

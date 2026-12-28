@@ -27,6 +27,13 @@ APP_NAME="CapsLockX"
 # build, so isolating here keeps `build.sh`'s incremental cache warm.
 export CARGO_TARGET_DIR="$ROOT/rs/target/dist"
 TARGET="$CARGO_TARGET_DIR/release"
+# sherpa-rs-sys copies its dylibs into this folder. It does not create it, and since
+# Rust 1.100 Cargo does not either.
+mkdir -p "$TARGET/deps"
+# The oldest macOS that the app supports: the ONNX Runtime needs 13.4. Do not pass it
+# to cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on the linker binds every function at
+# start, and clx would then need macOS 14.2 for the audio tap (audio_tap.rs).
+MIN_MACOS=13.4
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
@@ -56,7 +63,7 @@ OCR_SRC="$ROOT/rs/adapters/macos/src/bin/clx-ocr.swift"
 OCR_BIN="$ROOT/clx-ocr"
 if [ -f "$OCR_SRC" ] && { [ ! -x "$OCR_BIN" ] || [ "$OCR_SRC" -nt "$OCR_BIN" ]; }; then
     echo "[pkg] compiling clx-ocr…"
-    swiftc -O -o "$OCR_BIN" "$OCR_SRC"
+    swiftc -O -target "$ARCH-apple-macos$MIN_MACOS" -o "$OCR_BIN" "$OCR_SRC"
 fi
 
 # ── 2. Generate CapsLockX.icns from the brand icon ───────────────────────────
@@ -127,7 +134,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>clx</string>
     <key>CFBundleIconFile</key><string>CapsLockX.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>CapsLockX uses the microphone for push-to-talk voice input.</string>

@@ -4,11 +4,13 @@
 /// own hook callback can skip self-injected events).
 /// Window management: Win32 window enumeration + manipulation APIs.
 use std::mem::size_of;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, WPARAM};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
@@ -22,17 +24,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindowLongW,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
-    SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
-    SetWindowPos, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, WS_EX_LAYERED,
-    WS_EX_TOPMOST,
+    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsWindowVisible, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE,
+    GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_MINIMIZE, SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 use windows::core::{w, PCWSTR};
@@ -50,6 +53,23 @@ pub const CLX_EXTRA_INFO: usize = 0x434C_5800;
 const WS_CAPTION_RAW: u32 = 0x00C0_0000;
 const WS_EX_TOOLWINDOW_RAW: u32 = 0x0000_0080;
 const WM_CLOSE: u32 = 0x0010;
+
+/// Mouse buttons this process holds down, one bit per [`MouseButton`].
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+
+/// Let go of every button this process holds. A press outlives its process.
+pub fn release_held_buttons() {
+    let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
+    for (button, up) in [
+        (MouseButton::Left, MOUSEEVENTF_LEFTUP),
+        (MouseButton::Right, MOUSEEVENTF_RIGHTUP),
+        (MouseButton::Middle, MOUSEEVENTF_MIDDLEUP),
+    ] {
+        if held & (1 << button as u8) != 0 {
+            send(&[mouse_inp(0, 0, 0, up.0)]);
+        }
+    }
+}
 
 // ── WinPlatform ───────────────────────────────────────────────────────────────
 
@@ -576,6 +596,32 @@ impl Platform for WinPlatform {
     fn mouse_move(&self, dx: i32, dy: i32) {
         send(&[mouse_inp(dx, dy, 0, MOUSEEVENTF_MOVE.0)]);
     }
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        // Synchronous, exact, and clamped to the desktop by the OS. SendInput's
+        // absolute mode would round through a 0..65535 grid.
+        unsafe { SetCursorPos(x, y) }.is_ok()
+    }
+    fn clamp_to_screens(&self, x: i32, y: i32) -> (i32, i32) {
+        // As `SetCursorPos` does it: the nearest point of the nearest monitor.
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return (x, y);
+        }
+        let r = info.rcMonitor;
+        (
+            x.clamp(r.left, (r.right - 1).max(r.left)),
+            y.clamp(r.top, (r.bottom - 1).max(r.top)),
+        )
+    }
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        Some((at.x, at.y))
+    }
     fn scroll_v(&self, delta: i32) {
         // Core sends delta in pixels. Windows MOUSEEVENTF_WHEEL uses
         // WHEEL_DELTA (120) units where 120 = one notch ≈ 3 lines ≈ ~48px.
@@ -603,9 +649,17 @@ impl Platform for WinPlatform {
             (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP.0,
             (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN.0,
             (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP.0,
-            _ => return,
+            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN.0,
+            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP.0,
         };
+        let bit = 1 << button as u8;
+        if pressed {
+            HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+        }
         send(&[mouse_inp(0, 0, 0, flag)]);
+        if !pressed {
+            HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+        }
     }
 
     // ── Window management ─────────────────────────────────────────────────────

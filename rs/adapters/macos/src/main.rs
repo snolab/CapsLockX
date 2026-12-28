@@ -37,6 +37,12 @@ mod output;
 #[cfg(target_os = "macos")]
 mod prefs;
 #[cfg(target_os = "macos")]
+mod permission;
+#[cfg(target_os = "macos")]
+mod screen_read;
+#[cfg(target_os = "macos")]
+mod setup;
+#[cfg(target_os = "macos")]
 mod system_audio;
 #[cfg(target_os = "macos")]
 mod tray;
@@ -81,6 +87,10 @@ fn main() {
                 }
             }
         }
+        // Drive the clx that is already running. `clx-do` is the same thing in
+        // a binary small enough to start instantly.
+        Some("do") => std::process::exit(clx_ipc::cli("clx do", &args[2..])),
+        Some("run") => std::process::exit(clx_ipc::cli_run("clx run", &args[2..])),
         Some("observe") => {
             observe_cmd::main(&args[2..].to_vec());
             return;
@@ -96,6 +106,8 @@ fn main() {
             println!("  clx                         Start CapsLockX (forks to background)");
             println!("  clx -f                      Start in foreground (blocks shell)");
             println!("  clx plugin <cmd> [args]     Run a plugin; perform the effects it prints");
+            println!("  clx do 'k c-c' 'w 100ms'    Perform effects in the running clx (see: clx-do)");
+            println!("  clx run <file>              Perform a file of effects in the running clx");
             println!("  clx agent --tree            Dump accessibility tree of frontmost app");
             println!("  clx agent --exec            Execute CLX commands from stdin");
             println!("  clx agent --prompt \"task\"    Run LLM agent to perform a task");
@@ -305,6 +317,14 @@ fn main() {
 
     // Prompt user to enable Voice Isolation if not active.
     mic_mode::ensure_voice_isolation();
+
+    // A script can hold a mouse button, which would outlive clx. The one before
+    // this may have ended by `kill -9`, for example a few lines up.
+    output::release_stuck_buttons();
+    capslock_remap::install_cleanup_handlers();
+
+    // Not `MacPlatform::new()`: that spawns warmers the engine already runs.
+    capslockx_core::control::start(std::sync::Arc::new(output::MacPlatform));
 
     // Install CGEventTap and block on CFRunLoop.
     hook::install_and_run();
