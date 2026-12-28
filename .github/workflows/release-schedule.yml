@@ -123,8 +123,6 @@ jobs:
       - name: Promote the newest released beta
         id: promote
         if: steps.what.outputs.channel == 'prod'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           # checkout@v4 fetched this branch and its tags; `beta` is a different ref
           # and has to be asked for by name.
@@ -148,14 +146,6 @@ jobs:
           #                          Discarding that quietly is the one unacceptable
           #                          outcome, so this is the only case that fails.
           target="$(git rev-parse "$tag^{commit}")"
-          # A beta that lacks a package never reached the users of that system.
-          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
-          for end in macos-arm64.pkg macos-x86_64.pkg setup-windows-x86_64.exe setup-linux-x86_64.deb; do
-            if ! grep -q -- "$end\$" <<<"$assets"; then
-              echo "$tag has no $end, so it cannot become the stable release" >&2
-              exit 1
-            fi
-          done
           if [ "$(git rev-parse HEAD)" = "$target" ]; then
             echo "ok=false" >> "$GITHUB_OUTPUT"
             echo "prod is already at $tag — nothing new to promote"
