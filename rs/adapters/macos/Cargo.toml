@@ -56,9 +56,6 @@ core-graphics = { version = "0.24", features = ["highsierra"] }
 core-foundation = "0.10"
 foreign-types = "0.5"
 macos-permission-guide = "0.1"
-# Build OpenSSL into clx. The curl of msedge-tts would else link the one of Homebrew,
-# and clx would not start on a Mac without it.
-openssl-sys = { version = "0.9", features = ["vendored"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
