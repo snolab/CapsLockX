@@ -812,11 +812,12 @@ fn gemini_turn(
 
     // Non-streaming for tool calls (simpler parsing).
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        config.model, config.api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        config.model
     );
 
     let resp = ureq::post(&url)
+        .set("x-goog-api-key", &config.api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .map_err(|e| format!("Gemini: {}", e))?;

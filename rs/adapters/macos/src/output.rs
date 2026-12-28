@@ -14,6 +14,7 @@ use core_graphics::geometry::CGPoint;
 use capslockx_core::platform::{ArrangeMode, MouseButton};
 use capslockx_core::{KeyCode, Platform};
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -129,6 +130,10 @@ static CYCLE: Mutex<Option<CycleState>> = Mutex::new(None);
 
 // Raw FFI bindings not exposed by the core-graphics crate.
 extern "C" {
+    fn CGEventSourceButtonState(
+        source_state_id: core_graphics::event_source::CGEventSourceStateID,
+        button: u32,
+    ) -> bool;
     fn CGEventSourceKeyState(
         source_state_id: core_graphics::event_source::CGEventSourceStateID,
         key: core_graphics::event::CGKeyCode,
@@ -262,6 +267,19 @@ fn sort_windows_by_order(windows: &mut Vec<WindowEntry>, order: &str) {
 /// Get the CGWindowID of the frontmost (topmost layer-0) window.
 /// Returns 0 if unable to determine.
 fn frontmost_window_id() -> u32 {
+    frontmost_window_number("kCGWindowNumber") as u32
+}
+
+/// The process that owns the frontmost window.
+pub(crate) fn frontmost_window_pid() -> Option<i32> {
+    match frontmost_window_number("kCGWindowOwnerPID") {
+        0 => None,
+        pid => Some(pid as i32),
+    }
+}
+
+/// A numeric property of the frontmost window, 0 if unable to determine.
+fn frontmost_window_number(key: &str) -> i64 {
     unsafe {
         extern "C" {
             fn CFArrayGetCount(arr: CFArrayRef) -> isize;
@@ -285,9 +303,9 @@ fn frontmost_window_id() -> u32 {
 
         let count = CFArrayGetCount(list_ref);
         let key_layer = CFString::new("kCGWindowLayer");
-        let key_wid = CFString::new("kCGWindowNumber");
+        let key_wid = CFString::new(key);
 
-        let mut result: u32 = 0;
+        let mut result: i64 = 0;
         for i in 0..count {
             let dict = CFArrayGetValueAtIndex(list_ref, i);
             if dict.is_null() {
@@ -304,7 +322,7 @@ fn frontmost_window_id() -> u32 {
                 if !wid_ref.is_null() {
                     let mut wid: i64 = 0;
                     CFNumberGetValue(wid_ref, 4, &mut wid as *mut _ as *mut _);
-                    result = wid as u32;
+                    result = wid;
                 }
                 break; // First layer-0 window = frontmost
             }
@@ -1265,6 +1283,100 @@ fn visible_work_area_for_display(target_display_id: u32) -> (f64, f64, f64, f64)
 
 pub struct MacPlatform;
 
+/// The event flag a modifier key sets while held; none for any other key.
+fn modifier_flag(key: KeyCode) -> CGEventFlags {
+    match key {
+        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => CGEventFlags::CGEventFlagShift,
+        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
+        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
+        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
+        _ => CGEventFlags::CGEventFlagNull,
+    }
+}
+
+/// Mouse buttons this process holds down, one bit per CGMouseButton number.
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+
+fn cg_button(button: MouseButton) -> CGMouseButton {
+    match button {
+        MouseButton::Left => CGMouseButton::Left,
+        MouseButton::Right => CGMouseButton::Right,
+        MouseButton::Middle => CGMouseButton::Center,
+    }
+}
+
+/// The point on any of these displays (x, y, width, height) that is nearest.
+/// Not on the box around all of them: the pointer cannot enter its gaps.
+fn nearest_on_screen(displays: &[(f64, f64, f64, f64)], x: i32, y: i32) -> (i32, i32) {
+    let (x, y) = (x as f64, y as f64);
+    let inside = displays.iter().map(|&(left, top, w, h)| {
+        (
+            x.clamp(left, (left + w - 1.0).max(left)),
+            y.clamp(top, (top + h - 1.0).max(top)),
+        )
+    });
+    let far = |p: &(f64, f64)| (p.0 - x).hypot(p.1 - y);
+    let (x, y) = inside
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .unwrap_or((x, y));
+    (x as i32, y as i32)
+}
+
+/// How a movement is posted. While a button is down it has to be a "dragged"
+/// event, or no application sees a drag.
+fn movement(held: u8) -> (CGEventType, CGMouseButton) {
+    let is_held = |b: CGMouseButton| held & (1 << b as u8) != 0;
+    if is_held(CGMouseButton::Left) {
+        (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+    } else if is_held(CGMouseButton::Right) {
+        (CGEventType::RightMouseDragged, CGMouseButton::Right)
+    } else if is_held(CGMouseButton::Center) {
+        (CGEventType::OtherMouseDragged, CGMouseButton::Center)
+    } else {
+        (CGEventType::MouseMoved, CGMouseButton::Left)
+    }
+}
+
+/// Post one movement. `false` if the event could not be made.
+fn post_movement(from: Option<CGPoint>, to: CGPoint) -> bool {
+    let held = HELD_BUTTONS.load(Ordering::SeqCst);
+    let (kind, button) = movement(held);
+    let Ok(event) = CGEvent::new_mouse_event(MacPlatform::source(), kind, to, button) else {
+        return false;
+    };
+    if let Some(from) = from.filter(|_| held != 0) {
+        // Not derived from the position, and some applications drag by these.
+        let delta = |a: f64, b: f64| (b - a).round() as i64;
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, delta(from.x, to.x));
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, delta(from.y, to.y));
+    }
+    MacPlatform::tag(&event);
+    event.post(CGEventTapLocation::HID);
+    true
+}
+
+/// Let go of every button that is down. For the start: a clx that was killed
+/// cannot do it. The system does not tell who pressed a button, so this also
+/// ends a drag that the owner makes at this moment.
+pub fn release_stuck_buttons() {
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if MacPlatform.mouse_button_is_down(button) == Some(true) {
+            eprintln!("[CLX] a mouse button was still down, releasing it");
+            MacPlatform.mouse_button(button, false);
+        }
+    }
+}
+
+/// Let go of every button this process holds. For the end of the process.
+pub fn release_held_buttons() {
+    let held = HELD_BUTTONS.load(Ordering::SeqCst);
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if held & (1 << cg_button(button) as u8) != 0 {
+            MacPlatform.mouse_button(button, false);
+        }
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> Self {
         // Pre-spawn clx-prompt daemon so the Tauri WebView is warm before first Space+B.
@@ -1316,6 +1428,19 @@ impl MacPlatform {
             let source = Self::source();
             if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
                 event.set_flags(real_flags);
+                Self::tag(&event);
+                event.post(CGEventTapLocation::HID);
+            }
+        }
+    }
+
+    /// Tap a modifier by itself. Apps and input methods see only the flags
+    /// change, so the press must carry the modifier's own flag and the release
+    /// must drop it. Rime, for one, switches modes on a lone Shift.
+    fn tap_modifier(cg_key: u16, held: CGEventFlags, own: CGEventFlags) {
+        for (down, flags) in [(true, held | own), (false, held)] {
+            if let Ok(event) = CGEvent::new_keyboard_event(Self::source(), cg_key, down) {
+                event.set_flags(flags);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
@@ -1459,21 +1584,15 @@ impl Platform for MacPlatform {
     /// Tap a key with multiple modifiers — all flags set on the CGEvent itself.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
         if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            let mut flags = CGEventFlags::CGEventFlagNull;
-            for m in mods {
-                flags = flags
-                    | match m {
-                        KeyCode::LShift | KeyCode::RShift | KeyCode::Shift => {
-                            CGEventFlags::CGEventFlagShift
-                        }
-                        KeyCode::LCtrl | KeyCode::RCtrl => CGEventFlags::CGEventFlagControl,
-                        KeyCode::LAlt | KeyCode::RAlt => CGEventFlags::CGEventFlagAlternate,
-                        KeyCode::LWin | KeyCode::RWin => CGEventFlags::CGEventFlagCommand,
-                        _ => CGEventFlags::CGEventFlagNull,
-                    };
-            }
+            let held = mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
+                flags | modifier_flag(*m)
+            });
             for _ in 0..n.clamp(0, 128) {
-                Self::tap_with_flags(cg_key, flags);
+                if key.is_modifier() {
+                    Self::tap_modifier(cg_key, held, modifier_flag(key));
+                } else {
+                    Self::tap_with_flags(cg_key, held);
+                }
             }
         }
     }
@@ -1504,11 +1623,16 @@ impl Platform for MacPlatform {
                         utf16.as_ptr(),
                     );
                 }
+                // Without explicit flags the event inherits the session's modifier
+                // state, which can still hold the Cmd of a combo posted just before:
+                // the text then arrives as a shortcut and is lost.
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
             // Key up
             if let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, false) {
+                event.set_flags(CGEventFlags::CGEventFlagNull);
                 Self::tag(&event);
                 event.post(CGEventTapLocation::HID);
             }
@@ -1550,7 +1674,7 @@ impl Platform for MacPlatform {
     fn mouse_move(&self, dx: i32, dy: i32) {
         let source = Self::source();
         // Get current mouse position.
-        if let Ok(dummy) = CGEvent::new(source.clone()) {
+        if let Ok(dummy) = CGEvent::new(source) {
             let loc = dummy.location();
             let new_x = loc.x + dx as f64;
             let new_y = loc.y + dy as f64;
@@ -1562,16 +1686,63 @@ impl Platform for MacPlatform {
                 new_y.clamp(min_y, (max_y - 1.0).max(min_y)),
             );
 
-            if let Ok(event) = CGEvent::new_mouse_event(
-                source,
-                CGEventType::MouseMoved,
-                new_loc,
-                CGMouseButton::Left,
-            ) {
-                Self::tag(&event);
-                event.post(CGEventTapLocation::HID);
-            }
+            post_movement(Some(loc), new_loc);
         }
+    }
+
+    fn mouse_move_to(&self, x: i32, y: i32) -> bool {
+        let target = self.clamp_to_screens(x, y);
+        let from = CGEvent::new(Self::source()).ok().map(|e| e.location());
+        if !post_movement(from, CGPoint::new(target.0 as f64, target.1 as f64)) {
+            return false;
+        }
+
+        // Posting is asynchronous, and `mouse_button` clicks wherever the
+        // window server says the pointer is. Wait for it to arrive, or a click
+        // straight after this lands on the old spot. The bound covers a target
+        // in a gap between displays, which the pointer never reaches.
+        let deadline = Instant::now() + std::time::Duration::from_millis(8);
+        while self.cursor_pos() != Some(target) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        true
+    }
+
+    fn clamp_to_screens(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut displays = CGDisplay::active_displays().unwrap_or_default();
+        if displays.is_empty() {
+            displays.push(CGDisplay::main().id);
+        }
+        let rects: Vec<_> = displays
+            .into_iter()
+            .map(|id| CGDisplay::new(id).bounds())
+            .map(|r| (r.origin.x, r.origin.y, r.size.width, r.size.height))
+            .collect();
+        nearest_on_screen(&rects, x, y)
+    }
+
+    fn mouse_move_by(&self, dx: i32, dy: i32) {
+        // `mouse_move` starts from where the window server says the pointer
+        // is, which lags a move posted a moment ago.
+        match self.cursor_pos() {
+            Some((x, y)) => {
+                self.mouse_move_to(x.saturating_add(dx), y.saturating_add(dy));
+            }
+            None => self.mouse_move(dx, dy),
+        }
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let loc = CGEvent::new(Self::source()).ok()?.location();
+        Some((loc.x.floor() as i32, loc.y.floor() as i32))
+    }
+
+    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+        crate::screen_read::ocr(region)
+    }
+
+    fn read_tree(&self) -> Result<String, String> {
+        crate::screen_read::tree()
     }
 
     fn scroll_v(&self, delta: i32) {
@@ -1601,19 +1772,32 @@ impl Platform for MacPlatform {
             CGPoint::new(0.0, 0.0)
         };
 
-        let (event_type, cg_button) = match (button, pressed) {
-            (MouseButton::Left, true) => (CGEventType::LeftMouseDown, CGMouseButton::Left),
-            (MouseButton::Left, false) => (CGEventType::LeftMouseUp, CGMouseButton::Left),
-            (MouseButton::Right, true) => (CGEventType::RightMouseDown, CGMouseButton::Right),
-            (MouseButton::Right, false) => (CGEventType::RightMouseUp, CGMouseButton::Right),
-            (MouseButton::Middle, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center),
-            (MouseButton::Middle, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center),
+        let event_type = match (button, pressed) {
+            (MouseButton::Left, true) => CGEventType::LeftMouseDown,
+            (MouseButton::Left, false) => CGEventType::LeftMouseUp,
+            (MouseButton::Right, true) => CGEventType::RightMouseDown,
+            (MouseButton::Right, false) => CGEventType::RightMouseUp,
+            (MouseButton::Middle, true) => CGEventType::OtherMouseDown,
+            (MouseButton::Middle, false) => CGEventType::OtherMouseUp,
         };
 
-        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, loc, cg_button) {
+        let bit = 1 << cg_button(button) as u8;
+        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, loc, cg_button(button)) {
+            // Marked as held before it is, and until it no longer is.
+            if pressed {
+                HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+            }
             Self::tag(&event);
             event.post(CGEventTapLocation::HID);
+            if !pressed {
+                HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+            }
         }
+    }
+
+    fn mouse_button_is_down(&self, button: MouseButton) -> Option<bool> {
+        let session = CGEventSourceStateID::CombinedSessionState;
+        Some(unsafe { CGEventSourceButtonState(session, cg_button(button) as u32) })
     }
 
     // ── Window management: use Cmd shortcuts on macOS ──────────────────────────
@@ -2197,4 +2381,30 @@ fn _show_prompt_input_modal_legacy(title: &str, _message: &str, _prefill: &str) 
     eprintln!("[CLX] legacy prompt not available, use clx-prompt subprocess");
     let _ = title;
     None
+}
+
+#[cfg(test)]
+mod movement_tests {
+    use super::*;
+
+    #[test]
+    fn a_point_in_a_gap_between_displays_goes_to_the_nearest_one() {
+        let displays = [(0.0, 0.0, 1440.0, 900.0), (1440.0, -500.0, 1920.0, 1400.0)];
+        let at = |x, y| nearest_on_screen(&displays, x, y);
+        assert_eq!(at(1500, -400), (1500, -400));
+        assert_eq!(at(1430, -131), (1440, -131));
+        assert_eq!(at(100, -131), (100, 0));
+        assert_eq!(at(99999, 99999), (3359, 899));
+        assert_eq!(at(-50, 20), (0, 20));
+    }
+
+    #[test]
+    fn a_movement_is_a_drag_while_a_button_is_down() {
+        let kind = |held| movement(held).0 as u32;
+        assert_eq!(kind(0b000), CGEventType::MouseMoved as u32);
+        assert_eq!(kind(0b001), CGEventType::LeftMouseDragged as u32);
+        assert_eq!(kind(0b010), CGEventType::RightMouseDragged as u32);
+        assert_eq!(kind(0b100), CGEventType::OtherMouseDragged as u32);
+        assert_eq!(kind(0b111), CGEventType::LeftMouseDragged as u32);
+    }
 }

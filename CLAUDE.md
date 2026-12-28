@@ -41,7 +41,7 @@ docs/agent/               — comprehensive design docs for the agent system
 | Key | Action | Module |
 |-----|--------|--------|
 | HJKL | Cursor movement (vim-style) | edit.rs |
-| YUIO | Page nav (Home/End/PgUp/PgDn) | edit.rs |
+| Y U I O | Home, PgDn, PgUp, End | edit.rs |
 | G | Enter | edit.rs |
 | T | Delete | edit.rs |
 | N/P | Tab / Shift+Tab | edit.rs |
@@ -61,19 +61,15 @@ docs/agent/               — comprehensive design docs for the agent system
 row becomes function keys: `1`-`0`, `-`, `=` emit F1-F12 (`fn_row.rs`). Held
 modifiers decorate them, so CapsLock+Space+Alt+`4` is a real Alt+F4. A single
 trigger keeps the virtual-desktop bindings above. Tapping the chord with no
-other key still toggles CLX lock, and the lock now latches when both triggers
-come *up*, not on key-down.
+other key toggles CLX lock, which latches when both triggers
+come *up*.
 
 ## Build (macOS)
-**Always use `./build.sh`** — it builds, copies, AND code-signs the binary.
-Code signing with stable identifier `com.snomiao.capslockx` makes
-Accessibility + Screen Recording permissions persist across rebuilds.
+Use `./build.sh`: it builds, copies, code-signs and restarts clx. The signature
+is ad hoc, so macOS ties Accessibility and Screen Recording to the exact binary.
+A rebuild that changes the binary can lose both grants.
 ```bash
 ./build.sh
-# Equivalent to:
-# cd rs && cargo build -p capslockx-macos --release
-# cp target/release/capslockx ../clx
-# codesign -s - --force --identifier "com.snomiao.capslockx" ../clx
 ```
 
 After building, clx auto-deduplicates (kills old instance on startup).
@@ -89,7 +85,7 @@ Binary: `rs/target/release/clx.exe`
 ## After fixing bugs / building
 **Always rebuild and relaunch after code changes — without being asked.**
 ```bash
-./build.sh && pkill -f "CapsLockX/clx" || true; clx
+./build.sh   # also restarts clx
 ```
 
 **Do NOT commit or push without explicit user approval.**
@@ -98,15 +94,15 @@ Only commit when the user says "commit". Only push when the user says "push".
 Never chain implement → build → commit → push in one shot.
 
 ## Voice Module Rules
-- **NEVER suppress or gate mic STT** — both mic and sys tracks must always run and produce output, even if system audio is playing. The user wants to see both transcriptions simultaneously.
-- Echo/bleed in the mic track is acceptable; do NOT add energy gates, mic suppression, or silence-feeding to VAD when sys audio is active.
+- Do not suppress or gate mic STT: both mic and sys tracks must always run and produce output, even if system audio is playing. The user wants to see both transcriptions simultaneously.
+- Echo/bleed in the mic track is acceptable; do not add energy gates, mic suppression, or silence-feeding to VAD when sys audio is active.
 - **The microphone belongs to otoji, not clx.** `otoji listen` opens the input device itself (`rs/core/src/modules/voice_otoji.rs`), so the Microphone TCC grant is otoji's. clx must NOT request mic permission — do not re-add a `check_and_request_mic_permission`-style call in `main.rs`. clx only *reads* the mic mode (query-only `active_microphone_mode()` in `mic_mode.rs`) for the tray label / Voice Isolation tip; that opens nothing and needs no grant.
 
 ## STT polish chain
-Default since 2026-05-14: `min-chars:15,min-duration:5s,mlx:qwen2.5-3b,llm-corrector,raw`. The two leading pseudo-stages short-circuit the chain (return raw text immediately) on short voice commands, where LLM polish was empirically shown to degrade CER ~6× — see [`lib/otoji/docs/2026-05-14-polish-bench.md`](lib/otoji/docs/2026-05-14-polish-bench.md). Long dictation still flows through MLX/llm-corrector. Stages are parsed in `rs/core/src/modules/voice.rs::polish_stt_with_chain`; callers can override via the otoji settings panel. Existing user configs are auto-migrated on load (`lib/otoji/src/config.rs::apply_migrations`).
+Default: `min-chars:15,min-duration:5s,mlx:qwen2.5-3b,llm-corrector,raw`. The two leading pseudo-stages short-circuit the chain (return raw text immediately) on short voice commands, where LLM polish makes CER about 6× worse — see [`lib/otoji/docs/2026-05-14-polish-bench.md`](lib/otoji/docs/2026-05-14-polish-bench.md). Long dictation still flows through MLX/llm-corrector. Stages are parsed in `rs/core/src/modules/voice.rs::polish_stt_with_chain`; callers can override via the otoji settings panel. Existing user configs are auto-migrated on load (`lib/otoji/src/config.rs::apply_migrations`).
 
 ## Privacy: never use user's real prompts as examples
-When writing few-shot examples or documentation for LLM prompts (polish, translate, agent system prompts, `lib/otoji/src/polish.rs`, `skills/clx-agent/SKILL.md`, etc.), **NEVER copy phrases from the user's voice logs, chat messages, transcripts, or `tmp/clx-watchdog.log`**. Always synthesize generic, unrelated examples (e.g. `kafka`, `npm run`, `下雨了`, `water bottle`).
+When writing few-shot examples or documentation for LLM prompts (polish, translate, agent system prompts, `lib/otoji/src/polish.rs`, `skills/clx-agent/SKILL.md`, etc.), do not copy phrases from the user's voice logs, chat messages, transcripts, or `tmp/clx-watchdog.log`. Always synthesize generic, unrelated examples (e.g. `kafka`, `npm run`, `下雨了`, `water bottle`).
 
 Why: the user speaks personal, work-in-progress content through the mic. Anything embedded in a committed system prompt (a) ships to the cloud LLM on every subsequent call, and (b) lives in git history forever. This rule is a hard requirement — violating it is a privacy regression even when the example "seems harmless."
 
@@ -115,7 +111,7 @@ Rule of thumb: if you can find the candidate example string by grepping `tmp/` o
 ## Key Design Decisions
 
 ### macOS Permission Hazard
-**NEVER call AX or CG APIs directly** without confirming permission first.
+Confirm permission before calling AX or CG APIs directly.
 - `AXUIElementCopyAttributeValue` → hangs in kernel (UE) without Accessibility permission
 - `CGWindowListCreateImage` → hangs without Screen Recording permission
 - UE processes cannot be killed (even kill -9), only cleared by reboot
@@ -146,7 +142,7 @@ S screen region x y w h   set capture region
 ```
 
 ### Bypass Logic (engine.rs)
-These modifier+Space combos bypass CLX mode (pass through to OS):
+Space pressed while any modifier is held bypasses CLX mode and goes to the OS:
 - Shift+Space → IME switching
 - Ctrl+Space → IME switching (like AHK)
 - Cmd+Space → Spotlight

@@ -391,6 +391,17 @@ fn main() {
                     }
                 }
             }
+            // Drive the clx that is already running, as `clx-do` does. Like the
+            // other subcommands, prints only when launched with inherited
+            // output; `clx-do` is a real console program.
+            "do" => {
+                let args: Vec<String> = std::env::args().skip(2).collect();
+                std::process::exit(clx_ipc::cli("clx do", &args));
+            }
+            "run" => {
+                let args: Vec<String> = std::env::args().skip(2).collect();
+                std::process::exit(clx_ipc::cli_run("clx run", &args));
+            }
             // What CLX+Z would actually cycle through, and what it hides.
             //
             // The cycling-flood bugs all came down to landing on a window that
@@ -557,6 +568,8 @@ fn main() {
     hook::install_hook();
     hook::debug_log("[main] hook installed");
     let engine = hook::engine();
+
+    capslockx_core::control::start(std::sync::Arc::new(output::WinPlatform::new()));
 
     tauri::Builder::default()
         .manage(engine)
@@ -822,6 +835,7 @@ pub fn hard_exit(code: u32) -> ! {
     SHUTDOWN.store(true, Ordering::Relaxed);
     hook::uninstall_hook();
     cursor_visibility::disable();
+    output::release_held_buttons();
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), code);

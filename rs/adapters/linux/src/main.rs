@@ -16,6 +16,23 @@ mod output;
 
 #[cfg(target_os = "linux")]
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        // Drive the clx that is already running, as `clx-do` does.
+        Some("do") => std::process::exit(clx_ipc::cli("clx do", &args[2..])),
+        Some("run") => std::process::exit(clx_ipc::cli_run("clx run", &args[2..])),
+        Some("--help") | Some("-h") | Some("help") => {
+            println!("CapsLockX — keyboard productivity tool");
+            println!();
+            println!("USAGE:");
+            println!("  clx                       Start CapsLockX");
+            println!("  clx do 'k c-c' 'w 100ms'  Perform effects in the running clx (see: clx-do)");
+            println!("  clx run <file>            Perform a file of effects in the running clx");
+            return;
+        }
+        _ => {}
+    }
+
     eprintln!("[CLX] CapsLockX Linux adapter starting\u{2026}");
 
     // Create the uinput virtual device before starting any hook threads.
@@ -23,6 +40,8 @@ fn main() {
 
     // Enumerate physical keyboards, grab each one, start event threads.
     hook::install_hooks();
+
+    capslockx_core::control::start(std::sync::Arc::new(output::LinuxPlatform::new()));
 
     eprintln!("[CLX] running \u{2013} hold CapsLock/Space to activate");
     eprintln!("[CLX] send SIGINT (Ctrl+C) to exit");

@@ -1,0 +1,18 @@
+[package]
+name = "clx-ipc"
+version = "2.1.0"
+edition = "2021"
+description = "Drive a running CapsLockX over a local socket – protocol, server, and the clx-do client"
+license = "GPL-3.0"
+
+[lib]
+name = "clx_ipc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "clx-do"
+path = "src/bin/clx-do.rs"
+
+# Deliberately empty. `clx-do` must start, act and exit in under 16 ms, so it
+# links nothing but the system library. Anything heavier belongs in the daemon.
+[dependencies]

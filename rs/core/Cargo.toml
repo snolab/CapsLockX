@@ -73,6 +73,8 @@ pitch-detection = "0.3"
 mp3lame-encoder = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The control socket `clx-do` talks to. Std only.
+clx-ipc      = { path = "../ipc" }
 # OS CSPRNG, exposed to scripts as `clx.random`. Lives here rather than in the shared
 # dependency list because wasm32 would want a JS shim the browser adapter has no
 # reason to carry.
@@ -87,6 +89,11 @@ llama-cpp-2  = { version = "0.1", optional = true }
 # UTF-8 stream decoder for token_to_piece — buffers partial multi-byte
 # sequences across tokens so CJK output isn't corrupted at token boundaries.
 encoding_rs  = { version = "0.8", optional = true }
+
+# Build OpenSSL into clx. The curl of msedge-tts would else link the one of the build
+# machine, and clx would not start where that version is missing.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+openssl-sys = { version = "0.9", features = ["vendored"] }
 
 # web-time provides a wasm32-compatible Instant (via performance.now()).
 # On native targets this dep is unused.
