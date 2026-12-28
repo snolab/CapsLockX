@@ -21,12 +21,21 @@ Write-Host "Installing CapsLockX $Tag for Windows..."
 $TmpZip = Join-Path $env:TEMP "capslockx.zip"
 Invoke-WebRequest -UseBasicParsing -Uri $Asset.browser_download_url -OutFile $TmpZip
 
-# Windows does not replace a program that runs.
-Get-Process clx -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -like "$InstallDir\*" } | Stop-Process -Force -PassThru | Wait-Process
+# Windows does not replace a program that runs. `clx quit` also removes the keyboard
+# hook, which a kill does not. An old clx that stays is killed after 5 seconds.
+$Exe = Join-Path $InstallDir $BinName
+function Get-Installed { @(Get-Process clx -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) }
+if (Get-Installed) {
+    Start-Process $Exe "quit" -WindowStyle Hidden
+    for ($i = 0; $i -lt 20 -and (Get-Installed); $i++) { Start-Sleep -Milliseconds 250 }
+    Get-Installed | Stop-Process -Force
+}
 
-# Extract
-if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+# Windows can hold the file for a moment after the program ended.
+for ($i = 1; Test-Path $InstallDir; $i++) {
+    try { Remove-Item -Recurse -Force $InstallDir }
+    catch { if ($i -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
+}
 Expand-Archive -Path $TmpZip -DestinationPath $InstallDir -Force
 Remove-Item $TmpZip
 
