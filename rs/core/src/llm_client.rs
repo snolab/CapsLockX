@@ -73,7 +73,7 @@ impl LlmConfig {
         };
         let base_url = if provider == LlmProvider::Ollama {
             // Try MLX server first (port 8321), fall back to Ollama (port 11434).
-            if ureq::get("http://localhost:8321/v1/models").call().is_ok() {
+            if mlx_server_answers() {
                 Some("http://localhost:8321".to_string())
             } else {
                 Some("http://localhost:11434".to_string())
@@ -110,10 +110,19 @@ impl LlmConfig {
     }
 }
 
+/// Always false in unit tests, which must not ask any server.
+fn mlx_server_answers() -> bool {
+    !cfg!(test) && ureq::get("http://localhost:8321/v1/models").call().is_ok()
+}
+
 /// Discover the best/latest model from a provider's API.
-/// Returns None if discovery fails (falls back to hardcoded defaults).
+/// Returns None if discovery fails (falls back to hardcoded defaults), and in
+/// unit tests, which must not ask any server.
 #[cfg(not(target_arch = "wasm32"))]
 fn discover_best_model(provider: &LlmProvider, api_key: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
     match provider {
         LlmProvider::Gemini => discover_gemini(api_key),
         LlmProvider::OpenAI => discover_openai(api_key),
@@ -208,7 +217,7 @@ fn discover_openai(api_key: &str) -> Option<String> {
 fn discover_ollama() -> Option<String> {
     // Try MLX server first (port 8321).
     if let Ok(resp) = ureq::get("http://localhost:8321/v1/models").call() {
-        if let Ok(body) = resp.into_string() {
+        if resp.into_string().is_ok() {
             // MLX server uses the model name from startup.
             eprintln!("[CLX] llm: discovered MLX server at :8321");
             // MLX requires full HF model name.
@@ -229,8 +238,8 @@ fn discover_ollama() -> Option<String> {
     for m in models {
         let name = m["name"].as_str().unwrap_or("");
         let size: u64 = name
-            .split(':')
-            .last()
+            .rsplit(':')
+            .next()
             .unwrap_or("")
             .trim_end_matches('b')
             .trim_end_matches('B')
@@ -625,6 +634,10 @@ mod tests {
         assert_eq!(chain[1].provider, LlmProvider::OpenAI);
         assert_eq!(chain[2].provider, LlmProvider::Anthropic);
         assert_eq!(chain[3].provider, LlmProvider::Ollama);
+        // No server answers here, so each provider gets its built-in default.
+        for config in &chain {
+            assert!(!config.model.is_empty(), "{:?}", config.provider);
+        }
     }
 
     #[test]
@@ -698,7 +711,7 @@ mod tests {
 
     #[test]
     fn openai_request_body_shape() {
-        let messages = vec![msg("system", "be brief"), msg("user", "hi")];
+        let messages = [msg("system", "be brief"), msg("user", "hi")];
         let msgs: Vec<serde_json::Value> = messages
             .iter()
             .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
@@ -716,7 +729,7 @@ mod tests {
 
     #[test]
     fn anthropic_request_body_separates_system_field() {
-        let messages = vec![
+        let messages = [
             msg("system", "you are helpful"),
             msg("user", "hello"),
             msg("assistant", "hi back"),
@@ -748,7 +761,7 @@ mod tests {
 
     #[test]
     fn anthropic_body_omits_system_when_absent() {
-        let messages = vec![msg("user", "hello")];
+        let messages = [msg("user", "hello")];
         let system = messages
             .iter()
             .find(|m| m.role == "system")
@@ -773,7 +786,7 @@ mod tests {
 
     #[test]
     fn gemini_request_body_uses_contents_and_role_mapping() {
-        let messages = vec![
+        let messages = [
             msg("system", "be brief"),
             msg("user", "hi"),
             msg("assistant", "hello"),
@@ -850,7 +863,7 @@ mod tests {
             model: "x".to_string(),
             base_url: Some("http://127.0.0.1:1".to_string()),
         };
-        let messages = vec![msg("user", "hi")];
+        let messages = [msg("user", "hi")];
         let mut tokens = String::new();
         let res = stream_chat(&cfg, &messages, &mut |t| tokens.push_str(t));
         // Just verify it errors on an unreachable endpoint — don't pin the

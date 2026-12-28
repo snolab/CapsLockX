@@ -9,6 +9,8 @@ pub mod cloud_stt;
 pub mod control;
 pub mod effects;
 pub mod engine;
+#[cfg(test)]
+mod engine_test;
 pub mod excerpt;
 pub mod hotstring;
 pub mod js;
@@ -29,7 +31,7 @@ pub mod stt_corrector;
 pub mod task_manager;
 pub mod tts;
 
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(test)]
 pub mod test_platform;
 
 pub use engine::{ClxEngine, CoreResponse};

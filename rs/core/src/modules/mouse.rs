@@ -259,7 +259,7 @@ fn mouse_action(p: &dyn Platform, s: &ClxState, dx: i32, dy: i32, phase: &str) {
     }
 }
 
-fn scroll_action(p: &dyn Platform, s: &ClxState, dx: i32, dy: i32, phase: &str) {
+fn scroll_action(p: &dyn Platform, s: &ClxState, _dx: i32, dy: i32, phase: &str) {
     if !s.is_clx_active() || phase != "MOVE" {
         return;
     }
@@ -287,7 +287,9 @@ mod tests {
     use std::thread::sleep;
     use std::time::Duration;
 
+    /// Without a ticker thread: a test moves the motion on with `m.tick()`.
     fn setup() -> (Arc<MockPlatform>, Arc<ClxState>, MouseModule) {
+        crate::acc_model::set_external_tick(true);
         let plat = Arc::new(MockPlatform::new());
         let state = Arc::new(ClxState::new(ClxConfig::default()));
         state.enter_fn_mode();
@@ -549,9 +551,13 @@ mod tests {
         plat.clear();
         // a fresh single-key press must scroll, not re-trigger middle
         m.on_key_down(KeyCode::R);
-        sleep(Duration::from_millis(100));
+        for _ in 0..20 {
+            sleep(Duration::from_millis(5));
+            m.tick();
+        }
         m.on_key_up(KeyCode::R);
         m.stop();
+        assert!(plat.count(|c| matches!(c, Call::ScrollV(_))) > 0);
         assert_eq!(
             plat.count(|c| matches!(c, Call::MouseButton(MouseButton::Middle, _))),
             0
@@ -589,13 +595,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn wasd_eventually_emits_mouse_move() {
         let (plat, _s, m) = setup();
         m.on_key_down(KeyCode::D);
         let mut found = false;
         for _ in 0..200 {
-            sleep(Duration::from_millis(10));
+            sleep(Duration::from_millis(5));
+            m.tick();
             if plat.count(|c| matches!(c, Call::MouseMove(_, _))) > 0 {
                 found = true;
                 break;
@@ -607,13 +613,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn rf_eventually_emits_scroll_v() {
         let (plat, _s, m) = setup();
         m.on_key_down(KeyCode::R);
         let mut found = false;
         for _ in 0..200 {
-            sleep(Duration::from_millis(10));
+            sleep(Duration::from_millis(5));
+            m.tick();
             if plat.count(|c| matches!(c, Call::ScrollV(_))) > 0 {
                 found = true;
                 break;
@@ -625,14 +631,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn shift_held_with_rf_emits_horizontal_scroll() {
         let (plat, state, m) = setup();
         state.set_shift_held(true);
         m.on_key_down(KeyCode::F);
         let mut found = false;
         for _ in 0..200 {
-            sleep(Duration::from_millis(10));
+            sleep(Duration::from_millis(5));
+            m.tick();
             if plat.count(|c| matches!(c, Call::ScrollH(_))) > 0 {
                 found = true;
                 break;
@@ -645,41 +651,44 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn shift_held_with_wasd_clamps_movement_to_unit() {
         let (plat, state, m) = setup();
+        let largest = |ticks: usize| {
+            plat.clear();
+            for _ in 0..ticks {
+                sleep(Duration::from_millis(5));
+                m.tick();
+            }
+            plat.calls()
+                .iter()
+                .map(|c| match c {
+                    Call::MouseMove(dx, dy) => dx.abs().max(dy.abs()),
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        };
         state.set_shift_held(true);
         m.on_key_down(KeyCode::D);
-        let mut ok = false;
-        for _ in 0..200 {
-            sleep(Duration::from_millis(10));
-            let calls = plat.calls();
-            if let Some(Call::MouseMove(dx, dy)) =
-                calls.iter().find(|c| matches!(c, Call::MouseMove(_, _)))
-            {
-                assert!(
-                    dx.abs() <= 1 && dy.abs() <= 1,
-                    "expected ±1 clamp, got ({},{})",
-                    dx,
-                    dy
-                );
-                ok = true;
-                break;
-            }
-        }
-        m.on_key_up(KeyCode::D);
+        assert_eq!(largest(60), 1, "Shift must limit each move to one pixel");
+        // The same motion without Shift is faster, so the limit did something.
         state.set_shift_held(false);
+        assert!(largest(60) > 1);
+        m.on_key_up(KeyCode::D);
         m.stop();
-        assert!(ok, "expected at least one clamped MouseMove");
     }
 
     #[test]
     fn inactive_clx_state_suppresses_mouse_action() {
+        crate::acc_model::set_external_tick(true);
         let plat = Arc::new(MockPlatform::new());
         let state = Arc::new(ClxState::new(ClxConfig::default()));
         let module = MouseModule::new(plat.clone() as Arc<dyn Platform>, state.clone());
         module.on_key_down(KeyCode::D);
-        sleep(Duration::from_millis(200));
+        for _ in 0..40 {
+            sleep(Duration::from_millis(5));
+            module.tick();
+        }
         module.on_key_up(KeyCode::D);
         module.stop();
         let count = plat.count(|c| matches!(c, Call::MouseMove(_, _)));
@@ -688,11 +697,15 @@ mod tests {
 
     #[test]
     fn inactive_clx_state_suppresses_scroll_action() {
+        crate::acc_model::set_external_tick(true);
         let plat = Arc::new(MockPlatform::new());
         let state = Arc::new(ClxState::new(ClxConfig::default()));
         let module = MouseModule::new(plat.clone() as Arc<dyn Platform>, state.clone());
         module.on_key_down(KeyCode::R);
-        sleep(Duration::from_millis(200));
+        for _ in 0..40 {
+            sleep(Duration::from_millis(5));
+            module.tick();
+        }
         module.on_key_up(KeyCode::R);
         module.stop();
         let count = plat.count(|c| matches!(c, Call::ScrollV(_)) || matches!(c, Call::ScrollH(_)));

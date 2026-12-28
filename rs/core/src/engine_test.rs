@@ -1,16 +1,17 @@
-//! Integration tests for ClxEngine — verifies key routing, modifier forwarding,
-//! emergency stop, cycle wrap, and module interactions using a MockPlatform.
+//! Tests of whole gestures through ClxEngine: which key reaches which module,
+//! and what the module asks the platform to do.
 //!
 //! No real keyboard/mouse/Accessibility needed — pure logic tests.
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
     use crate::engine::ClxEngine;
     use crate::key_code::KeyCode;
     use crate::platform::{ArrangeMode, MouseButton, Platform};
     use crate::state::ClxConfig;
     use crate::CoreResponse;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     // ── Mock Platform ────────────────────────────────────────────────────────
 
@@ -30,8 +31,6 @@ mod tests {
         mouse_dy: Mutex<i32>,
         /// Simulated physically-held keys (for is_key_physically_down).
         physical_keys: Mutex<Vec<KeyCode>>,
-        /// Typed text via type_text().
-        typed: Mutex<String>,
         /// cycle_windows call directions (positive=forward, negative=back).
         cycle_calls: Mutex<Vec<i32>>,
         /// close_tab() call count.
@@ -58,7 +57,6 @@ mod tests {
                 mouse_dx: Mutex::new(0),
                 mouse_dy: Mutex::new(0),
                 physical_keys: Mutex::new(Vec::new()),
-                typed: Mutex::new(String::new()),
                 cycle_calls: Mutex::new(Vec::new()),
                 close_tab_count: Mutex::new(0),
                 close_window_count: Mutex::new(0),
@@ -84,7 +82,10 @@ mod tests {
         }
 
         fn mouse_delta(&self) -> (i32, i32) {
-            (*self.mouse_dx.lock().unwrap(), *self.mouse_dy.lock().unwrap())
+            (
+                *self.mouse_dx.lock().unwrap(),
+                *self.mouse_dy.lock().unwrap(),
+            )
         }
 
         fn clear_mouse(&self) {
@@ -94,10 +95,6 @@ mod tests {
 
         fn set_physical_keys(&self, keys: Vec<KeyCode>) {
             *self.physical_keys.lock().unwrap() = keys;
-        }
-
-        fn typed_text(&self) -> String {
-            self.typed.lock().unwrap().clone()
         }
 
         fn cycle_calls(&self) -> Vec<i32> {
@@ -138,7 +135,10 @@ mod tests {
         fn key_up(&self, _key: KeyCode) {}
 
         fn key_tap(&self, key: KeyCode) {
-            self.taps.lock().unwrap().push(KeyEvent { key, mods: vec![] });
+            self.taps
+                .lock()
+                .unwrap()
+                .push(KeyEvent { key, mods: vec![] });
         }
 
         fn key_tap_n(&self, key: KeyCode, n: i32) {
@@ -172,10 +172,6 @@ mod tests {
         fn scroll_v(&self, _delta: i32) {}
         fn scroll_h(&self, _delta: i32) {}
         fn mouse_button(&self, _button: MouseButton, _pressed: bool) {}
-
-        fn type_text(&self, text: &str) {
-            self.typed.lock().unwrap().push_str(text);
-        }
 
         fn cycle_windows(&self, dir: i32) {
             self.cycle_calls.lock().unwrap().push(dir);
@@ -213,36 +209,61 @@ mod tests {
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     fn make_engine(platform: Arc<MockPlatform>) -> Arc<ClxEngine> {
-        let mut config = ClxConfig::default();
-        config.use_space = true;
-        config.use_capslock = false;
+        crate::acc_model::set_external_tick(true);
+        let config = ClxConfig {
+            use_space: true,
+            use_capslock: false,
+            ..ClxConfig::default()
+        };
         ClxEngine::with_config(platform, config)
     }
 
     fn make_engine_capslock(platform: Arc<MockPlatform>) -> Arc<ClxEngine> {
-        let mut config = ClxConfig::default();
-        config.use_space = false;
-        config.use_capslock = true;
+        crate::acc_model::set_external_tick(true);
+        let config = ClxConfig {
+            use_space: false,
+            use_capslock: true,
+            ..ClxConfig::default()
+        };
         ClxEngine::with_config(platform, config)
     }
 
-    /// Simulate holding Space (enter CLX mode) then pressing+holding a key
-    /// long enough for AccModel to produce at least one tick, then releasing.
-    fn clx_tap(engine: &ClxEngine, key: KeyCode) {
-        engine.on_key_event(KeyCode::Space, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    /// Hold `key` for a while and release it. Motion is moved on by hand; it is
+    /// integrated over real time, so each tick waits a little.
+    fn hold(engine: &ClxEngine, key: KeyCode) {
         engine.on_key_event(key, true);
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            engine.tick();
+        }
         engine.on_key_event(key, false);
     }
 
-    /// Simulate holding Space + pressing a key with modifiers (no AccModel wait needed).
-    fn clx_tap_instant(engine: &ClxEngine, key: KeyCode) {
-        engine.on_key_event(KeyCode::Space, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    fn tap(engine: &ClxEngine, key: KeyCode) {
         engine.on_key_event(key, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
         engine.on_key_event(key, false);
+    }
+
+    /// Space+`key`, with Space still down afterwards.
+    fn clx_hold(engine: &ClxEngine, key: KeyCode) {
+        engine.on_key_event(KeyCode::Space, true);
+        hold(engine, key);
+    }
+
+    /// Like `clx_hold`, for keys that act once and do not move.
+    fn clx_tap(engine: &ClxEngine, key: KeyCode) {
+        engine.on_key_event(KeyCode::Space, true);
+        tap(engine, key);
+    }
+
+    /// Hold modifiers after Space: a modifier that is down before Space gives
+    /// the combination to the OS instead.
+    fn space_then(engine: &ClxEngine, platform: &MockPlatform, modifiers: &[KeyCode]) {
+        engine.on_key_event(KeyCode::Space, true);
+        platform.set_physical_keys(modifiers.to_vec());
+        for m in modifiers {
+            engine.on_key_event(*m, true);
+        }
     }
 
     /// Simulate releasing Space (exit CLX mode).
@@ -250,9 +271,12 @@ mod tests {
         engine.on_key_event(KeyCode::Space, false);
     }
 
-    /// Wait for AccModel tick to fire (needs ~20ms for one tick cycle).
-    fn wait_tick() {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    /// Window actions run on a thread of their own: wait for the first one.
+    fn wait_for(done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     // ── Edit module: cursor keys ─────────────────────────────────────────────
@@ -263,7 +287,11 @@ mod tests {
         let engine = make_engine(Arc::clone(&platform));
 
         let resp = engine.on_key_event(KeyCode::Space, true);
-        assert_eq!(resp, CoreResponse::Suppress, "Space down should be suppressed");
+        assert_eq!(
+            resp,
+            CoreResponse::Suppress,
+            "Space down should be suppressed"
+        );
 
         engine.on_key_event(KeyCode::Space, false);
     }
@@ -280,12 +308,12 @@ mod tests {
             (KeyCode::L, KeyCode::Right),
         ] {
             platform.clear_taps();
-            clx_tap(&engine, key);
-            wait_tick();
+            clx_hold(&engine, key);
             assert!(
                 platform.taps().iter().any(|t| t.key == expected),
                 "Space+{:?} should produce {:?}, got: {:?}",
-                key, expected,
+                key,
+                expected,
                 platform.taps().iter().map(|t| t.key).collect::<Vec<_>>()
             );
         }
@@ -298,8 +326,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap(&engine, KeyCode::H);
-        wait_tick();
+        clx_hold(&engine, KeyCode::H);
 
         let taps = platform.taps();
         assert!(!taps.is_empty(), "Space+H should produce key taps");
@@ -317,8 +344,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap(&engine, KeyCode::G);
-        wait_tick();
+        clx_hold(&engine, KeyCode::G);
 
         let taps = platform.taps();
         assert!(
@@ -335,8 +361,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap(&engine, KeyCode::T);
-        wait_tick();
+        clx_hold(&engine, KeyCode::T);
 
         let taps = platform.taps();
         assert!(
@@ -353,8 +378,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap(&engine, KeyCode::N);
-        wait_tick();
+        clx_hold(&engine, KeyCode::N);
 
         let taps = platform.taps();
         assert!(
@@ -372,31 +396,35 @@ mod tests {
         let engine = make_engine(Arc::clone(&platform));
 
         // Y = Home
-        clx_tap(&engine, KeyCode::Y);
-        wait_tick();
-        assert!(platform.taps().iter().any(|t| t.key == KeyCode::Home),
-            "Space+Y should produce Home");
+        clx_hold(&engine, KeyCode::Y);
+        assert!(
+            platform.taps().iter().any(|t| t.key == KeyCode::Home),
+            "Space+Y should produce Home"
+        );
         platform.clear_taps();
 
         // O = End
-        clx_tap(&engine, KeyCode::O);
-        wait_tick();
-        assert!(platform.taps().iter().any(|t| t.key == KeyCode::End),
-            "Space+O should produce End");
+        clx_hold(&engine, KeyCode::O);
+        assert!(
+            platform.taps().iter().any(|t| t.key == KeyCode::End),
+            "Space+O should produce End"
+        );
         platform.clear_taps();
 
         // I = PageUp
-        clx_tap(&engine, KeyCode::I);
-        wait_tick();
-        assert!(platform.taps().iter().any(|t| t.key == KeyCode::PageUp),
-            "Space+I should produce PageUp");
+        clx_hold(&engine, KeyCode::I);
+        assert!(
+            platform.taps().iter().any(|t| t.key == KeyCode::PageUp),
+            "Space+I should produce PageUp"
+        );
         platform.clear_taps();
 
         // U = PageDown
-        clx_tap(&engine, KeyCode::U);
-        wait_tick();
-        assert!(platform.taps().iter().any(|t| t.key == KeyCode::PageDown),
-            "Space+U should produce PageDown");
+        clx_hold(&engine, KeyCode::U);
+        assert!(
+            platform.taps().iter().any(|t| t.key == KeyCode::PageDown),
+            "Space+U should produce PageDown"
+        );
 
         release_space(&engine);
     }
@@ -408,27 +436,15 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LCtrl]);
-
-        engine.on_key_event(KeyCode::LCtrl, true);
-        engine.on_key_event(KeyCode::Space, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        engine.on_key_event(KeyCode::G, true);
-        engine.on_key_event(KeyCode::G, false);
-        wait_tick();
+        space_then(&engine, &platform, &[KeyCode::LCtrl]);
+        hold(&engine, KeyCode::G);
+        release_space(&engine);
 
         let taps = platform.taps();
-        let enter_taps: Vec<_> = taps.iter().filter(|t| t.key == KeyCode::Enter).collect();
-
-        // If CLX mode activated (Space not bypassed by Ctrl), Enter should have Ctrl mod.
-        if !enter_taps.is_empty() {
-            assert!(
-                enter_taps.iter().any(|t| t.mods.contains(&KeyCode::LCtrl)),
-                "Ctrl+Space+G should produce Ctrl+Enter, but Enter had no Ctrl mod"
-            );
-        }
-
-        release_space(&engine);
+        assert!(!taps.is_empty(), "Space+Ctrl+G should produce Enter");
+        assert!(taps
+            .iter()
+            .all(|t| t.key == KeyCode::Enter && t.mods == [KeyCode::LCtrl]));
     }
 
     #[test]
@@ -436,22 +452,21 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LShift]);
-        engine.on_key_event(KeyCode::LShift, true);
-
-        clx_tap(&engine, KeyCode::G);
-        wait_tick();
-
-        let taps = platform.taps();
-        let enter_taps: Vec<_> = taps.iter().filter(|t| t.key == KeyCode::Enter).collect();
-        if !enter_taps.is_empty() {
-            assert!(
-                enter_taps.iter().any(|t| t.mods.contains(&KeyCode::LShift)),
-                "Shift+Space+G should produce Shift+Enter"
-            );
-        }
-
+        space_then(&engine, &platform, &[KeyCode::LShift]);
+        hold(&engine, KeyCode::G);
         release_space(&engine);
+
+        // On Windows the physical Shift applies by itself, see `held_modifiers`.
+        let expected: &[KeyCode] = if cfg!(target_os = "windows") {
+            &[]
+        } else {
+            &[KeyCode::LShift]
+        };
+        let taps = platform.taps();
+        assert!(!taps.is_empty(), "Space+Shift+G should produce Enter");
+        assert!(taps
+            .iter()
+            .all(|t| t.key == KeyCode::Enter && t.mods == expected));
     }
 
     // ── Mouse module ─────────────────────────────────────────────────────────
@@ -461,10 +476,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        engine.on_key_event(KeyCode::Space, true);
-        engine.on_key_event(KeyCode::D, true); // mouse right
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        engine.on_key_event(KeyCode::D, false);
+        clx_hold(&engine, KeyCode::D);
         release_space(&engine);
 
         let (dx, _dy) = platform.mouse_delta();
@@ -476,14 +488,15 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        engine.on_key_event(KeyCode::Space, true);
-        engine.on_key_event(KeyCode::W, true);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        engine.on_key_event(KeyCode::W, false);
+        clx_hold(&engine, KeyCode::W);
         release_space(&engine);
 
         let (_dx, dy) = platform.mouse_delta();
-        assert!(dy < 0, "Space+W should move mouse up (negative dy), got dy={}", dy);
+        assert!(
+            dy < 0,
+            "Space+W should move mouse up (negative dy), got dy={}",
+            dy
+        );
     }
 
     #[test]
@@ -491,14 +504,15 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        engine.on_key_event(KeyCode::Space, true);
-        engine.on_key_event(KeyCode::S, true);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        engine.on_key_event(KeyCode::S, false);
+        clx_hold(&engine, KeyCode::S);
         release_space(&engine);
 
         let (_dx, dy) = platform.mouse_delta();
-        assert!(dy > 0, "Space+S should move mouse down (positive dy), got dy={}", dy);
+        assert!(
+            dy > 0,
+            "Space+S should move mouse down (positive dy), got dy={}",
+            dy
+        );
     }
 
     #[test]
@@ -506,14 +520,15 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        engine.on_key_event(KeyCode::Space, true);
-        engine.on_key_event(KeyCode::A, true);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        engine.on_key_event(KeyCode::A, false);
+        clx_hold(&engine, KeyCode::A);
         release_space(&engine);
 
         let (dx, _dy) = platform.mouse_delta();
-        assert!(dx < 0, "Space+A should move mouse left (negative dx), got dx={}", dx);
+        assert!(
+            dx < 0,
+            "Space+A should move mouse left (negative dx), got dx={}",
+            dx
+        );
     }
 
     // ── Media module ─────────────────────────────────────────────────────────
@@ -523,7 +538,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F5);
+        clx_tap(&engine, KeyCode::F5);
         release_space(&engine);
 
         assert!(
@@ -537,7 +552,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F6);
+        clx_tap(&engine, KeyCode::F6);
         release_space(&engine);
 
         assert!(
@@ -551,7 +566,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F7);
+        clx_tap(&engine, KeyCode::F7);
         release_space(&engine);
 
         assert!(
@@ -565,7 +580,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F9);
+        clx_tap(&engine, KeyCode::F9);
         release_space(&engine);
 
         assert!(
@@ -579,7 +594,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F10);
+        clx_tap(&engine, KeyCode::F10);
         release_space(&engine);
 
         assert!(
@@ -593,7 +608,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::F11);
+        clx_tap(&engine, KeyCode::F11);
         release_space(&engine);
 
         assert!(
@@ -607,7 +622,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::BracketLeft);
+        clx_tap(&engine, KeyCode::BracketLeft);
         release_space(&engine);
 
         assert!(
@@ -621,7 +636,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::BracketRight);
+        clx_tap(&engine, KeyCode::BracketRight);
         release_space(&engine);
 
         assert!(
@@ -635,7 +650,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::Backslash);
+        clx_tap(&engine, KeyCode::Backslash);
         release_space(&engine);
 
         assert!(
@@ -651,16 +666,15 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap(&engine, KeyCode::Z);
-        engine.on_key_event(KeyCode::Z, false);
+        clx_hold(&engine, KeyCode::Z);
         release_space(&engine);
-        wait_tick();
 
         let calls = platform.cycle_calls();
         assert!(!calls.is_empty(), "Space+Z should call cycle_windows");
         assert!(
             calls.iter().any(|&d| d > 0),
-            "Space+Z should cycle forward (dir > 0), got: {:?}", calls
+            "Space+Z should cycle forward (dir > 0), got: {:?}",
+            calls
         );
     }
 
@@ -669,18 +683,16 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LShift]);
-        engine.on_key_event(KeyCode::LShift, true);
-        clx_tap(&engine, KeyCode::Z);
-        engine.on_key_event(KeyCode::Z, false);
+        space_then(&engine, &platform, &[KeyCode::LShift]);
+        hold(&engine, KeyCode::Z);
         release_space(&engine);
-        wait_tick();
 
         let calls = platform.cycle_calls();
         assert!(!calls.is_empty(), "Space+Shift+Z should call cycle_windows");
         assert!(
             calls.iter().any(|&d| d < 0),
-            "Space+Shift+Z should cycle backward (dir < 0), got: {:?}", calls
+            "Space+Shift+Z should cycle backward (dir < 0), got: {:?}",
+            calls
         );
     }
 
@@ -689,12 +701,30 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::X);
+        clx_tap(&engine, KeyCode::X);
         release_space(&engine);
+        wait_for(|| {
+            platform.close_tab_count()
+                + platform.close_window_count()
+                + platform.kill_window_count()
+                > 0
+        });
 
-        assert_eq!(platform.close_tab_count(), 1, "Space+X should call close_tab once");
-        assert_eq!(platform.close_window_count(), 0, "Space+X should NOT call close_window");
-        assert_eq!(platform.kill_window_count(), 0, "Space+X should NOT call kill_window");
+        assert_eq!(
+            platform.close_tab_count(),
+            1,
+            "Space+X should call close_tab once"
+        );
+        assert_eq!(
+            platform.close_window_count(),
+            0,
+            "Space+X should NOT call close_window"
+        );
+        assert_eq!(
+            platform.kill_window_count(),
+            0,
+            "Space+X should NOT call kill_window"
+        );
     }
 
     #[test]
@@ -702,13 +732,26 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LShift]);
-        engine.on_key_event(KeyCode::LShift, true);
-        clx_tap_instant(&engine, KeyCode::X);
+        space_then(&engine, &platform, &[KeyCode::LShift]);
+        tap(&engine, KeyCode::X);
         release_space(&engine);
+        wait_for(|| {
+            platform.close_tab_count()
+                + platform.close_window_count()
+                + platform.kill_window_count()
+                > 0
+        });
 
-        assert_eq!(platform.close_window_count(), 1, "Space+Shift+X should call close_window");
-        assert_eq!(platform.close_tab_count(), 0, "Space+Shift+X should NOT call close_tab");
+        assert_eq!(
+            platform.close_window_count(),
+            1,
+            "Space+Shift+X should call close_window"
+        );
+        assert_eq!(
+            platform.close_tab_count(),
+            0,
+            "Space+Shift+X should NOT call close_tab"
+        );
     }
 
     #[test]
@@ -716,15 +759,31 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LCtrl, KeyCode::LAlt]);
-        engine.on_key_event(KeyCode::LCtrl, true);
-        engine.on_key_event(KeyCode::LAlt, true);
-        clx_tap_instant(&engine, KeyCode::X);
+        space_then(&engine, &platform, &[KeyCode::LCtrl, KeyCode::LAlt]);
+        tap(&engine, KeyCode::X);
         release_space(&engine);
+        wait_for(|| {
+            platform.close_tab_count()
+                + platform.close_window_count()
+                + platform.kill_window_count()
+                > 0
+        });
 
-        assert_eq!(platform.kill_window_count(), 1, "Space+Ctrl+Alt+X should call kill_window");
-        assert_eq!(platform.close_tab_count(), 0, "Space+Ctrl+Alt+X should NOT call close_tab");
-        assert_eq!(platform.close_window_count(), 0, "Space+Ctrl+Alt+X should NOT call close_window");
+        assert_eq!(
+            platform.kill_window_count(),
+            1,
+            "Space+Ctrl+Alt+X should call kill_window"
+        );
+        assert_eq!(
+            platform.close_tab_count(),
+            0,
+            "Space+Ctrl+Alt+X should NOT call close_tab"
+        );
+        assert_eq!(
+            platform.close_window_count(),
+            0,
+            "Space+Ctrl+Alt+X should NOT call close_window"
+        );
     }
 
     #[test]
@@ -732,8 +791,9 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::C);
+        clx_tap(&engine, KeyCode::C);
         release_space(&engine);
+        wait_for(|| !platform.arrange_calls().is_empty());
 
         let calls = platform.arrange_calls();
         assert!(
@@ -747,10 +807,10 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LShift]);
-        engine.on_key_event(KeyCode::LShift, true);
-        clx_tap_instant(&engine, KeyCode::C);
+        space_then(&engine, &platform, &[KeyCode::LShift]);
+        tap(&engine, KeyCode::C);
         release_space(&engine);
+        wait_for(|| !platform.arrange_calls().is_empty());
 
         let calls = platform.arrange_calls();
         assert!(
@@ -774,18 +834,21 @@ mod tests {
             let platform = Arc::new(MockPlatform::new());
             let engine = make_engine(Arc::clone(&platform));
 
-            clx_tap_instant(&engine, key);
+            clx_tap(&engine, key);
             release_space(&engine);
 
             let calls = platform.desktop_switch_calls();
             assert!(
                 calls.contains(&expected_desktop),
                 "Space+{:?} should call switch_to_desktop({}), got: {:?}",
-                key, expected_desktop, calls
+                key,
+                expected_desktop,
+                calls
             );
             assert!(
                 platform.window_move_calls().is_empty(),
-                "Space+{:?} should NOT call move_window_to_desktop", key
+                "Space+{:?} should NOT call move_window_to_desktop",
+                key
             );
         }
     }
@@ -795,7 +858,7 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::D0);
+        clx_tap(&engine, KeyCode::D0);
         release_space(&engine);
 
         assert!(
@@ -809,9 +872,8 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        platform.set_physical_keys(vec![KeyCode::LShift]);
-        engine.on_key_event(KeyCode::LShift, true);
-        clx_tap_instant(&engine, KeyCode::D1);
+        space_then(&engine, &platform, &[KeyCode::LShift]);
+        tap(&engine, KeyCode::D1);
         release_space(&engine);
 
         assert!(
@@ -833,7 +895,14 @@ mod tests {
 
         engine.on_key_event(KeyCode::Space, true);
         engine.on_key_event(KeyCode::W, true);
-        wait_tick();
+        let drive = || {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(5));
+                engine.tick();
+            }
+        };
+        drive();
+        assert!(platform.mouse_delta().1 < 0, "the pointer must be moving");
 
         engine.emergency_stop();
 
@@ -843,11 +912,13 @@ mod tests {
         );
 
         platform.clear_mouse();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        drive();
         let (dx, dy) = platform.mouse_delta();
         assert!(
             dx == 0 && dy == 0,
-            "After emergency_stop, mouse should not move. Got dx={}, dy={}", dx, dy
+            "After emergency_stop, mouse should not move. Got dx={}, dy={}",
+            dx,
+            dy
         );
     }
 
@@ -856,19 +927,13 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        engine.on_key_event(KeyCode::Space, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        engine.on_key_event(KeyCode::Space, false);
+        tap(&engine, KeyCode::Space);
 
-        // Wait for timeout thread.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Wait for timeout thread: it must not type a second one.
+        std::thread::sleep(Duration::from_millis(300));
 
-        let taps = platform.taps();
-        assert!(
-            taps.iter().any(|t| t.key == KeyCode::Space),
-            "Bare Space tap should produce Space key, got: {:?}",
-            taps.iter().map(|t| t.key).collect::<Vec<_>>()
-        );
+        let taps: Vec<_> = platform.taps().iter().map(|t| t.key).collect();
+        assert_eq!(taps, [KeyCode::Space], "Bare Space tap should type a space");
     }
 
     // ── Bypass logic (CLX must NOT intercept these combos) ────────────────────
@@ -879,12 +944,12 @@ mod tests {
         let engine = make_engine(Arc::clone(&platform));
 
         // Shift+Space should be passed through (IME switching), not enter CLX mode.
-        platform.set_physical_keys(vec![KeyCode::LShift]);
         engine.on_key_event(KeyCode::LShift, true);
 
         let resp = engine.on_key_event(KeyCode::Space, true);
         assert_eq!(
-            resp, CoreResponse::PassThrough,
+            resp,
+            CoreResponse::PassThrough,
             "Shift+Space should pass through (not enter CLX mode)"
         );
         engine.on_key_event(KeyCode::Space, false);
@@ -900,11 +965,7 @@ mod tests {
 
         // CapsLock down → enter CLX mode.
         engine.on_key_event(KeyCode::CapsLock, true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        engine.on_key_event(KeyCode::H, true);
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        engine.on_key_event(KeyCode::H, false);
-        wait_tick();
+        hold(&engine, KeyCode::H);
 
         assert!(
             platform.taps().iter().any(|t| t.key == KeyCode::Left),
@@ -921,11 +982,13 @@ mod tests {
         let platform = Arc::new(MockPlatform::new());
         let engine = make_engine(Arc::clone(&platform));
 
-        clx_tap_instant(&engine, KeyCode::Period);
+        clx_tap(&engine, KeyCode::Period);
         release_space(&engine);
+        wait_for(|| platform.restart_count() > 0);
 
         assert_eq!(
-            platform.restart_count(), 1,
+            platform.restart_count(),
+            1,
             "Space+Period should call restart()"
         );
     }

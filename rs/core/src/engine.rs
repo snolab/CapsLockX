@@ -125,7 +125,7 @@ impl ClxEngine {
         // ── 3. Trigger key ────────────────────────────────────────────────────
         if self.state.is_trigger_key(code) {
             if pressed && !is_repeat {
-                if self.clx_dn(code, prior) {
+                if self.clx_dn(code) {
                     // Bypass: let the original event pass through to the OS
                     // so modifier+trigger combos (Cmd+Space, Shift+Space) work.
                     self.trigger_bypassed.store(true, Ordering::Relaxed);
@@ -357,7 +357,7 @@ impl ClxEngine {
     // ── CLX_Dn ────────────────────────────────────────────────────────────────
 
     /// Returns `true` if the trigger key should be passed through (bypass).
-    fn clx_dn(&self, code: KeyCode, _prior: KeyCode) -> bool {
+    fn clx_dn(&self, code: KeyCode) -> bool {
         // Detect the chord from the held set, not from `prior`: pressing a
         // modifier between the two triggers overwrites `prior` and would drop
         // the chord into the Space-bypass path (Alt+Space, window menu).
@@ -392,7 +392,8 @@ impl ClxEngine {
         // - <any modifier> + Space → bypass (Shift/Ctrl/Cmd/Alt — Spotlight,
         //   IME switching, etc.). Uniform rule: any modifier held promotes
         //   Space to a system shortcut.
-        // - Non-trigger typing + trigger → avoids interfering with typing.
+        // - A typed key still held + CapsLock (or another trigger) → bypass.
+        //   Space has no such check.
         //
         // Check held_keys directly (not just prior) for reliability — the prior
         // key can be overwritten by intervening FlagsChanged or other events.
@@ -840,6 +841,29 @@ mod tests {
         platform.count(|c| matches!(c, Call::KeyDown(k) if *k == code))
     }
 
+    /// Move the held key's motion on by hand until it has tapped something.
+    /// The motion is integrated over real time, so each tick waits a little.
+    fn tick_until_tap(engine: &ClxEngine, platform: &MockPlatform) {
+        for _ in 0..400 {
+            engine.tick();
+            if platform.count(|c| matches!(c, Call::KeyDown(_))) > 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn assert_only_taps(platform: &MockPlatform, code: KeyCode) {
+        let calls = platform.calls();
+        assert!(key_taps(platform, code) >= 1, "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|c| matches!(c, Call::KeyDown(k) | Call::KeyUp(k) if *k == code)),
+            "{calls:?}"
+        );
+    }
+
     #[test]
     fn space_down_suppressed_and_enters_fn_mode() {
         let (engine, _platform) = engine_with_space();
@@ -962,39 +986,39 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn space_h_dispatches_left_arrow() {
+        crate::acc_model::set_external_tick(true);
         let (engine, platform) = engine_with_space();
         engine.on_key_event(KeyCode::Space, true);
         engine.on_key_event(KeyCode::H, true);
-        std::thread::sleep(Duration::from_millis(80));
+        tick_until_tap(&engine, &platform);
         engine.on_key_event(KeyCode::H, false);
         engine.on_key_event(KeyCode::Space, false);
-        assert!(key_taps(&platform, KeyCode::Left) >= 1);
+        assert_only_taps(&platform, KeyCode::Left);
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn space_g_dispatches_enter() {
+        crate::acc_model::set_external_tick(true);
         let (engine, platform) = engine_with_space();
         engine.on_key_event(KeyCode::Space, true);
         engine.on_key_event(KeyCode::G, true);
-        std::thread::sleep(Duration::from_millis(40));
+        tick_until_tap(&engine, &platform);
         engine.on_key_event(KeyCode::G, false);
         engine.on_key_event(KeyCode::Space, false);
-        assert!(key_taps(&platform, KeyCode::Enter) >= 1);
+        assert_only_taps(&platform, KeyCode::Enter);
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn space_t_dispatches_delete() {
+        crate::acc_model::set_external_tick(true);
         let (engine, platform) = engine_with_space();
         engine.on_key_event(KeyCode::Space, true);
         engine.on_key_event(KeyCode::T, true);
-        std::thread::sleep(Duration::from_millis(40));
+        tick_until_tap(&engine, &platform);
         engine.on_key_event(KeyCode::T, false);
         engine.on_key_event(KeyCode::Space, false);
-        assert!(key_taps(&platform, KeyCode::Delete) >= 1);
+        assert_only_taps(&platform, KeyCode::Delete);
     }
 
     #[test]
@@ -1039,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
+    #[ignore = "known gap: a letter that is still held does not stop Space from becoming the trigger"]
     fn typing_then_space_bypasses() {
         let (engine, _platform) = engine_with_space();
         engine.on_key_event(KeyCode::A, true);
@@ -1085,15 +1109,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn capslock_trigger_dispatches_hjkl() {
+        crate::acc_model::set_external_tick(true);
         let (engine, platform) = engine_with_capslock();
         engine.on_key_event(KeyCode::CapsLock, true);
         engine.on_key_event(KeyCode::J, true);
-        std::thread::sleep(Duration::from_millis(80));
+        tick_until_tap(&engine, &platform);
         engine.on_key_event(KeyCode::J, false);
         engine.on_key_event(KeyCode::CapsLock, false);
-        assert!(key_taps(&platform, KeyCode::Down) >= 1);
+        assert_only_taps(&platform, KeyCode::Down);
     }
 
     #[test]
@@ -1183,7 +1207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky: depends on AccModel ticker thread timing"]
     fn clx_locked_tap_unlocks() {
         let platform = Arc::new(MockPlatform::new());
         let mut cfg = ClxConfig::default();

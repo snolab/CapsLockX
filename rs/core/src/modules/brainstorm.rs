@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 /// Keybindings:
 ///   CLX+B       — Open prompt, send to LLM, stream response (continues chat)
 ///   CLX+Shift+B — Clear chat history, start fresh
-///   CLX+Ctrl+B  — Open brainstorm web UI in browser
 ///   ESC         — Dismiss overlay
 ///
 /// The agent maintains conversation history across multiple CLX+B presses.
@@ -50,6 +49,10 @@ pub struct BrainstormModule {
 }
 
 fn history_path() -> std::path::PathBuf {
+    // Unit tests write and delete this file, so they get one of their own.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("clx-test-{HISTORY_FILENAME}"));
+    }
     dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("CapsLockX")
