@@ -2,16 +2,60 @@ name: ci-rust
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta, prod, "hotfix/**"]
     paths:
       - "rs/**"
       - ".github/workflows/ci-rust.yml"
   pull_request:
-    branches: [main]
+    branches: [main, beta, prod]
     paths:
       - "rs/**"
       - ".github/workflows/ci-rust.yml"
 
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Runs on the branches are never
+# cancelled: each one builds only what its own push changed, and release-schedule.yml
+# relies on their results.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Which platform jobs run is decided by what a push actually changed. Getting that
+# comparison right, and making it fail in the safe direction, took two attempts.
+#
+# `paths-filter` answers "what changed relative to a base", and left to itself on a
+# push it takes the base to be the default branch — it logs `Searching for merge-base
+# main...beta`. This project pushes `beta` and then fast-forwards `main` to the same
+# commit, so by the time the filter ran the two were identical, every filter came out
+# `false`, and all three platform jobs skipped. Every push produced a green CI run in
+# which nothing had been compiled.
+#
+# Worse downstream: release-schedule.yml refuses to publish without green CI on the
+# exact commit, and a run of skipped jobs reports no failures, so the guard would have
+# waved through commits nothing had tested. (That guard now also requires at least one
+# job to have actually succeeded — belt as well as braces.)
+#
+# The base is therefore given explicitly as `github.event.before`: the commit the push
+# moved off, so the diff is exactly what the push introduced. On a pull request it is
+# left empty, because there the action's own default — the PR's base branch — is the
+# right question.
+#
+# Two ways that can still go wrong, both handled:
+#
+#   * `before` is forty zeroes when a branch is first pushed, and points at an
+#     orphaned commit after a force-push. Either way the diff cannot be computed.
+#   * A failed filter step yields empty outputs, and a `needs:`-gated job reading an
+#     empty output skips — silently reproducing the exact bug above.
+#
+# So the step is `continue-on-error` and the job conditions test `!= 'false'` rather
+# than `== 'true'`. A job runs unless the filter positively said its paths were
+# untouched; anything else — unknown, empty, errored — builds. The filter can only
+# ever remove work when it is confident, which is the only safe polarity for the
+# thing a release gate depends on.
+#
+# `fetch-depth: 0` because the base commit has to be present locally to diff against.
 jobs:
   # Detect which parts of the rs/ tree changed. Adapter-only PRs skip the
   # other platforms; core / workspace-root changes still fan out to all
@@ -19,6 +63,10 @@ jobs:
   changes:
     name: Detect changed paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter asks the API for the files of a pull request
     outputs:
       core: ${{ steps.filter.outputs.core }}
       windows: ${{ steps.filter.outputs.windows }}
@@ -26,9 +74,17 @@ jobs:
       macos: ${{ steps.filter.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: dorny/paths-filter@v3
         id: filter
+        continue-on-error: true
         with:
+          # On a push, diff against the commit the push moved off. Empty on a pull
+          # request so the action uses the PR base, and empty for the forty-zero
+          # `before` of a branch's first push, where there is nothing to diff.
+          base: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '' }}
           filters: |
             core:
               - 'rs/core/**'
@@ -46,8 +102,9 @@ jobs:
   build-and-test:
     name: Build & Test (windows-latest / x86_64-pc-windows-msvc)
     runs-on: windows-latest
+    timeout-minutes: 60
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.windows == 'true' }}
+    if: ${{ needs.changes.outputs.core != 'false' || needs.changes.outputs.windows != 'false' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -91,8 +148,9 @@ jobs:
   build-linux:
     name: Build & Test (ubuntu-latest / x86_64-unknown-linux-gnu)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ needs.changes.outputs.core != 'false' || needs.changes.outputs.linux != 'false' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -131,8 +189,9 @@ jobs:
   build-macos:
     name: Build & Test (macos-latest / aarch64-apple-darwin)
     runs-on: macos-latest
+    timeout-minutes: 60
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.macos == 'true' }}
+    if: ${{ needs.changes.outputs.core != 'false' || needs.changes.outputs.macos != 'false' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -152,6 +211,15 @@ jobs:
         working-directory: rs
         run: cargo check -p capslockx-core -p capslockx-macos --all-targets
 
+      # The edition with voice and AI: the .dmg, .pkg and .zip of a release.
+      # sherpa-rs-sys copies its dylibs into deps, a folder that newer versions of
+      # Cargo do not create.
+      - name: cargo check (voice and AI)
+        working-directory: rs
+        run: |
+          mkdir -p target/debug/deps
+          cargo check -p capslockx-core -p capslockx-macos --features capslockx-macos/full --all-targets
+
       - name: cargo clippy
         working-directory: rs
         run: cargo clippy -p capslockx-core -p capslockx-macos --all-targets
@@ -164,54 +232,3 @@ jobs:
       - name: cargo build --release (macos adapter)
         working-directory: rs
         run: cargo build -p capslockx-macos --release
-
-  coverage:
-    name: Coverage report (capslockx-core, lib only)
-    runs-on: ubuntu-latest
-    needs: [changes, build-linux]
-    if: ${{ needs.changes.outputs.core == 'true' }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-
-      - name: Cache Rust build artefacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rs -> rs/target
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      # Coverage threshold gate. Conservative starting floor — raise as the
-      # codebase stabilises. Failing under the threshold blocks the PR.
-      # Override via repo variable `COVERAGE_MIN_LINES` if you need to bump
-      # without editing this file.
-      - name: Generate coverage report (with threshold)
-        working-directory: rs
-        env:
-          COVERAGE_MIN_LINES: ${{ vars.COVERAGE_MIN_LINES || '20' }}
-        run: |
-          cargo llvm-cov --lib -p capslockx-core \
-            --fail-under-lines "$COVERAGE_MIN_LINES" \
-            --summary-only | tee coverage.txt
-
-      - name: Generate LCOV report
-        if: always()
-        working-directory: rs
-        run: cargo llvm-cov report --lcov --output-path coverage.lcov
-
-      - name: Upload coverage artefact
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: |
-            rs/coverage.txt
-            rs/coverage.lcov

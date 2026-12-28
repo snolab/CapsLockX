@@ -2,7 +2,7 @@ name: package-macos-app
 
 # Build the self-contained CapsLockX.app (+ .pkg / .zip) for both macOS
 # architectures using scripts/package-mac.sh. Runs natively per-arch:
-#   macos-13 = Intel (x86_64), macos-14 = Apple Silicon (arm64).
+#   macos-15-intel = Intel (x86_64), macos-15 = Apple Silicon (arm64).
 #
 # Triggers:
 #   - workflow_dispatch: run manually; optionally upload to a release tag.
@@ -18,11 +18,15 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     if: github.repository == 'snolab/CapsLockX'
     name: Build CapsLockX.app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: write
     strategy:
@@ -31,15 +35,18 @@ jobs:
         include:
           - runner: macos-15-intel   # Intel (macos-13 retired Dec 2025)
             arch: x86_64
-          - runner: macos-14         # Apple Silicon
+          - runner: macos-15         # Apple Silicon (GitHub removed macos-14)
             arch: arm64
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      # The same fixed version as in release-rust.yml.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
 
       - name: Cache Rust build artefacts
         uses: Swatinem/rust-cache@v2
