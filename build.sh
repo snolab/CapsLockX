@@ -1,7 +1,13 @@
 #!/bin/bash
 # Build CapsLockX, sign, and auto-restart.
 set -e
+# The oldest macOS, the same number as in scripts/package-mac.sh. Not for cargo: see there.
+MIN_MACOS=13.4
+# Without a target, swiftc builds for the macOS of this machine.
+swiftc() { command swiftc -target "$(uname -m)-apple-macos$MIN_MACOS" "$@"; }
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# sherpa-rs-sys copies its dylibs into this folder and does not create it.
+mkdir -p "$ROOT/rs/target/release/deps"
 cd "$ROOT/rs"
 # Default = full build (voice + AI). Pass --portable for the lite variant.
 FEATURES_FLAG="--features full"
@@ -94,7 +100,7 @@ cat > "$DEV_APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>clx</string>
     <key>CFBundleIconFile</key><string>CapsLockX.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -111,6 +117,13 @@ PLIST
 cp "$CLX_BIN" "$DEV_APP/Contents/MacOS/clx"
 # clx looks for the OCR helper beside itself.
 [ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$DEV_APP/Contents/MacOS/clx-ocr"
+# Dictation loads this library from the app, because an app does not start through
+# bin/clx, which names it. Without it V stops working. A hard link takes no space.
+ORT_LIB="$ROOT/rs/target/release/libonnxruntime.1.23.2.dylib"
+if [ -f "$ORT_LIB" ]; then
+    mkdir -p "$DEV_APP/Contents/Frameworks"
+    ln -f "$ORT_LIB" "$DEV_APP/Contents/Frameworks/"
+fi
 "$ROOT/scripts/dev-sign.sh" "$DEV_APP" "$DEV_ID"
 if codesign --verify --strict "$DEV_APP" 2>/dev/null; then
     echo "[build] dev app bundle refreshed + signed: $DEV_APP"

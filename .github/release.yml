@@ -1,0 +1,15 @@
+# How GitHub groups the pull requests in the notes that release-rust.yml asks for.
+changelog:
+  exclude:
+    labels:
+      - dependencies
+  categories:
+    - title: New
+      labels:
+        - enhancement
+    - title: Fixed
+      labels:
+        - bug
+    - title: Other changes
+      labels:
+        - "*"

@@ -27,6 +27,15 @@ APP_NAME="CapsLockX"
 # build, so isolating here keeps `build.sh`'s incremental cache warm.
 export CARGO_TARGET_DIR="$ROOT/rs/target/dist"
 TARGET="$CARGO_TARGET_DIR/release"
+# The oldest macOS that the app supports: the ONNX Runtime needs 13.4. build.sh has
+# the same number. Do not pass it to cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on
+# the linker binds every function at start, and clx would then need macOS 14.2 for
+# the audio tap (audio_tap.rs), which it calls only where the system has it.
+MIN_MACOS=13.4
+# Without a target, swiftc builds for the macOS of this machine.
+swiftc() { command swiftc -target "$ARCH-apple-macos$MIN_MACOS" "$@"; }
+# sherpa-rs-sys copies its dylibs into this folder and does not create it.
+mkdir -p "$TARGET/deps"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
@@ -127,7 +136,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>clx</string>
     <key>CFBundleIconFile</key><string>CapsLockX.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>CapsLockX uses the microphone for push-to-talk voice input.</string>
@@ -146,8 +155,9 @@ for b in clx-agent clx-prompt clx-media clx-ocr; do
     [ -e "$APP/Contents/MacOS/$b" ] && \
         codesign -s - --force --timestamp=none --identifier "$APP_ID.$b" "$APP/Contents/MacOS/$b"
 done
-# Main binary keeps the historical identifier so Accessibility/Screen-Recording
-# grants survive across versions.
+# The main binary keeps the historical identifier, but that alone does not keep the
+# permissions. The signature is ad hoc, so macOS ties Accessibility and Screen
+# Recording to this exact file, and users must grant both again after an update.
 codesign -s - --force --timestamp=none --identifier "$APP_ID" \
     --options runtime "$CLX" 2>/dev/null || \
     codesign -s - --force --identifier "$APP_ID" "$CLX"

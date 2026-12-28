@@ -7,13 +7,6 @@
       "problemMatcher": [],
       "label": "npm: start",
       "detail": "CapsLockX.exe"
-    },
-    {
-      "type": "npm",
-      "script": "release",
-      "problemMatcher": [],
-      "label": "npm: release",
-      "detail": "pnpm upgrade & standard-version --commit-all && git push --follow-tag --all"
     }
   ]
 }

@@ -1,12 +1,12 @@
 # Scheduled releases: beta nightly, prod weekly.
 #
 # Neither publishes anything itself. Each one bumps the version, commits it and
-# pushes a `v*` tag; the existing tag-triggered workflows (npm-publish,
-# release-rust, choco-push, package-macos-app) do the shipping. One place decides
-# *when* to release, four places decide *how*, and neither has to know about the
-# other.
+# pushes a `v*` tag; the existing tag-triggered workflows (release-rust,
+# package-macos-app, choco-push) do the shipping. One place decides *when* to
+# release, three places decide *how*, and neither has to know about the other.
+# npm-publish is started by hand.
 #
-# Three guards, because an unattended publish to everyone's `npm i` deserves them:
+# Three guards, because an unattended release to everyone deserves them:
 #
 #   1. Nothing new, no release. An empty version bump is noise that costs users a
 #      download and tells them nothing.
@@ -57,6 +57,7 @@ jobs:
   release:
     if: github.repository == 'snolab/CapsLockX'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Decide the channel
         id: what
@@ -101,6 +102,7 @@ jobs:
         with:
           ref: ${{ steps.what.outputs.branch }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
       # Promotion, prod only — and the step without which the prod channel does not
@@ -340,7 +342,8 @@ jobs:
           # working the number out. Setting it again is harmless and makes this step
           # correct on its own if the two are ever reordered.
           npm version "$NEXT" --no-git-tag-version --allow-same-version
-          for manifest in rs/core/Cargo.toml rs/adapters/*/Cargo.toml; do
+          for manifest in rs/core/Cargo.toml rs/ipc/Cargo.toml rs/adapters/*/Cargo.toml \
+                          rs/tools/screen-reader/Cargo.toml; do
             [ -f "$manifest" ] || continue
             # Only the package's own version line, which is the first one.
             perl -0pi -e 's/^version = "[^"]*"/version = "'"$NEXT"'"/m' "$manifest"
@@ -348,8 +351,8 @@ jobs:
           # Cargo.lock records workspace member versions too, so without this the
           # tag ships manifests saying $NEXT and a lock still saying the old one —
           # which any `--locked` build rejects. `--workspace` touches only our own
-          # packages, never dependency versions.
-          cargo update --workspace --quiet || echo "could not refresh Cargo.lock"
+          # packages, never dependency versions. A failure stops the release here.
+          cargo update --workspace --quiet --manifest-path rs/Cargo.toml
           git add -A
           git commit -m "chore(release): $NEXT"
           git tag "v$NEXT"

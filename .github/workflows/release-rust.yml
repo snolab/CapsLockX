@@ -6,11 +6,15 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   # Create the release first, then all builds upload to it
   create-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -40,6 +44,7 @@ jobs:
     name: Build Windows (x86_64-pc-windows-msvc)
     needs: create-release
     runs-on: windows-latest
+    timeout-minutes: 90
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -48,9 +53,12 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      # One fixed version, so that a new Rust release cannot break a tag. Raise it
+      # here and in package-macos-app.yml together.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.99.0"
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust build artefacts
@@ -78,7 +86,7 @@ jobs:
           # prompt windows are linked into clx.exe and rendered by
           # re-executing it (`clx prefs-window`), so the portable build is a
           # single file you can carry on a USB stick. clx-screen-reader is a
-          # development tool with no hotkey or code path behind it, so it
+          # development tool (`clx read-screen-text` in a checkout), so it
           # does not ship.
           # Runtime DLLs (sherpa-onnx-c-api.dll, onnxruntime.dll, etc.)
           # are dropped by sherpa-rs's build.rs into target/release WHEN
@@ -107,6 +115,16 @@ jobs:
           "@ | Out-File -Encoding utf8 "$STAGE\uninstall.ps1"
           Compress-Archive -Path "$STAGE\*" -DestinationPath "CapsLockX-portable-windows-x86_64.zip"
 
+      # Before the installer step: a fault there must not cost the zip as well.
+      - name: Upload Windows zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release upload "${{ github.ref_name }}" \
+            CapsLockX-portable-windows-x86_64.zip \
+            --clobber
+
       - name: Build NSIS setup.exe
         shell: pwsh
         run: |
@@ -129,40 +147,20 @@ jobs:
           & "$NSIS_DIR\makensis.exe" /DVERSION=$VERSION scripts\installer.nsi
           Move-Item scripts\CapsLockX-setup-x86_64.exe CapsLockX-setup-windows-x86_64.exe
 
-      # Upload BEFORE the commit-back step: that step pushes to a protected
-      # branch and can fail (it did for v2.1.0, leaving the stable release
-      # with no Windows assets at all).
-      - name: Upload Windows packages
+      - name: Upload Windows installer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           gh release upload "${{ github.ref_name }}" \
-            CapsLockX-portable-windows-x86_64.zip \
             CapsLockX-setup-windows-x86_64.exe \
             --clobber
-
-      # Commit binaries back to main only for stable releases. Best effort:
-      # `main` requires pull requests, so a direct push is rejected (GH006)
-      # and must never fail the release itself.
-      - name: Commit binaries to main
-        if: "!contains(github.ref_name, '-')"
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          git fetch origin main
-          git checkout main
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          Copy-Item CapsLockX\clx.exe clx.exe
-          git add clx.exe
-          git diff --cached --quiet || git commit -m "chore: update prebuilt binaries for ${{ github.ref_name }}"
-          git push origin main
 
   build-linux:
     name: Build Linux (x86_64-unknown-linux-gnu)
     needs: create-release
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -174,8 +172,10 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
 
       - name: Cache Rust build artefacts
         uses: Swatinem/rust-cache@v2
@@ -236,7 +236,8 @@ jobs:
   build-macos:
     name: Build macOS (aarch64-apple-darwin)
     needs: create-release
-    runs-on: macos-latest
+    runs-on: macos-15 # clx-ocr will need at least the macOS it is built on
+    timeout-minutes: 90
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -245,8 +246,15 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+
+      # sherpa-rs-sys copies its dylibs into this folder and does not create it.
+      # Newer versions of Cargo do not create it either.
+      - name: Create the deps folder
+        run: mkdir -p rs/target/release/deps
 
       - name: Cache Rust build artefacts
         uses: Swatinem/rust-cache@v2
@@ -323,7 +331,6 @@ jobs:
           || true
           test -f CapsLockX-setup-macos-arm64.dmg
 
-      # Upload BEFORE the commit-back step (see the Windows job).
       - name: Upload macOS packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -332,19 +339,3 @@ jobs:
             CapsLockX-portable-macos-arm64.tar.gz \
             CapsLockX-setup-macos-arm64.dmg \
             --clobber
-
-      # Commit binary to main only for stable releases. Best effort: `main`
-      # requires pull requests, so a direct push is rejected (GH006).
-      - name: Commit macOS binary to main
-        if: "!contains(github.ref_name, '-')"
-        continue-on-error: true
-        run: |
-          git fetch origin main
-          git checkout main
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git pull origin main --rebase
-          cp rs/target/release/capslockx capslockx-macos-arm64
-          git add capslockx-macos-arm64
-          git diff --cached --quiet || git commit -m "chore: update macOS binary for ${{ github.ref_name }}"
-          git push origin main

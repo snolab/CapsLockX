@@ -185,7 +185,7 @@ if ($haveKeyboard) {
         $n = LogCount
         Tap 0x20 $hold
         Start-Sleep -Milliseconds 400
-        $ours = (Since $n | Select-String "vk=0x20.*ours=true.*DN").Count
+        $ours = (Since $n | Select-String "vk=0x20 .* DN .*ours=true").Count
         if ($ours -eq 1) { Pass "${hold} ms hold -> exactly one space" }
         elseif ($ours -eq 0) { Fail "${hold} ms hold -> no space typed" }
         else { Fail "${hold} ms hold -> $ours spaces (two racers both typed)" }
@@ -197,7 +197,7 @@ if ($haveKeyboard) {
         $n = LogCount
         Tap 0x20 $hold
         Start-Sleep -Milliseconds 500
-        $ours = (Since $n | Select-String "vk=0x20.*ours=true.*DN").Count
+        $ours = (Since $n | Select-String "vk=0x20 .* DN .*ours=true").Count
         if ($ours -ge 1) { Pass "${hold} ms hold -> $ours space(s), none lost" }
         else { Fail "${hold} ms hold -> no space typed (the 200 ms race bug)" }
     }

@@ -5,8 +5,8 @@
 # about five seconds. This creates a normal titled window, pumps long enough for
 # the shell to notice it, then stops pumping on purpose.
 #
-#   .\clx-make-ghost.ps1              # hangs for 90s, then exits cleanly
-#   .\clx-make-ghost.ps1 -Seconds 300
+#   .\make-ghost-window.ps1              # hangs for 90s, then exits cleanly
+#   .\make-ghost-window.ps1 -Seconds 300
 #
 # Close it from Task Manager, or just wait — it exits on its own. Nothing here
 # touches CLX; it only gives you something to cycle past.
