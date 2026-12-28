@@ -196,16 +196,30 @@ struct WindowEntry {
     arranges: bool,  // Space+C moves it, see `arranges`
 }
 
-/// Whether Space+C gives a window of this kind its own place. Bubbles, find bars,
-/// panels and dialogs belong to another window, so they stay where they are. Chrome
-/// reports its bubbles ("Restore pages?") as `AXUnknown` windows of a fixed size;
-/// frameless windows of other apps can be `AXUnknown` too, but those can be resized.
-fn arranges(subrole: &str, resizable: bool) -> bool {
-    match subrole {
-        "AXStandardWindow" | "" => true,
-        "AXDialog" | "AXSystemDialog" | "AXFloatingWindow" | "AXSystemFloatingWindow" => false,
-        _ => resizable,
-    }
+/// Bubbles and find bars are no windows for Space+Z and Space+C. Chrome reports them
+/// ("Restore pages?") as `AXUnknown` of a fixed size. Frameless windows of other apps can
+/// be `AXUnknown` too, but those can be resized.
+fn is_bubble(subrole: &str, resizable: bool) -> bool {
+    subrole == "AXUnknown" && !resizable
+}
+
+/// Whether Space+C gives a window of this kind its own place. Panels and dialogs belong
+/// to another window, so they stay where they are.
+fn arranges(subrole: &str) -> bool {
+    !matches!(
+        subrole,
+        "AXDialog" | "AXSystemDialog" | "AXFloatingWindow" | "AXSystemFloatingWindow"
+    )
+}
+
+/// Where Space+Z is now: at the window in front if the user went there, else at `index`.
+/// A dialog comes to the front together with its window, and that is not the user.
+fn cycle_position(windows: &[WindowEntry], index: usize, front: u32) -> usize {
+    let index = index.min(windows.len() - 1);
+    let in_front = windows.iter().position(|w| w.window_id == front);
+    in_front
+        .filter(|at| windows[*at].arranges || windows[*at].pid != windows[index].pid)
+        .unwrap_or(index)
 }
 
 /// Bucket size for position-based window ordering (pixels).
@@ -275,6 +289,76 @@ fn sort_windows_by_order(windows: &mut Vec<WindowEntry>, order: &str) {
             windows.sort_by_key(|w| (w.display_id, w.pid, w.window_id));
         }
     }
+}
+
+/// The order of Space+Z: display by display, from left to right, and on each display in
+/// the configured order.
+fn sort_for_cycle(windows: &mut Vec<WindowEntry>, order: &str, displays: &[u32]) {
+    sort_windows_by_order(windows, order);
+    windows.sort_by_key(|w| displays.iter().position(|id| *id == w.display_id));
+}
+
+/// The displays from left to right, then from top to bottom.
+fn displays_in_order() -> Vec<u32> {
+    let mut displays = CGDisplay::active_displays().unwrap_or_default();
+    displays.sort_by_key(|id| {
+        let origin = CGDisplay::new(*id).bounds().origin;
+        (origin.x as i64, origin.y as i64)
+    });
+    displays
+}
+
+/// Where Space+Z goes from `index`, None past either end.
+fn next_in_cycle(index: usize, dir: i32, len: usize) -> Option<usize> {
+    let next = if dir > 0 {
+        index.checked_add(1)
+    } else {
+        index.checked_sub(1)
+    };
+    next.filter(|next| *next < len)
+}
+
+/// The first window for `dir` 1, the last one for -1.
+fn edge_of_cycle(dir: i32, len: usize) -> usize {
+    if dir > 0 {
+        0
+    } else {
+        len - 1
+    }
+}
+
+/// After a switch of the desktop: focus its first (`dir` 1) or last window, and let
+/// Space+Z go on from there. False if no window appears.
+pub(crate) fn focus_edge_window(dir: i32) -> bool {
+    let begin = Instant::now();
+    while begin.elapsed().as_millis() < 700 {
+        let mut windows = list_all_windows();
+        if windows.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+        *WINDOW_LIST_CACHE.lock().unwrap() = Some(WindowListCache {
+            windows: windows.clone(),
+            at: Instant::now(),
+        });
+        sort_for_cycle(&mut windows, &get_cycle_order(), &displays_in_order());
+        let index = edge_of_cycle(dir, windows.len());
+        let entry = windows[index].clone();
+        *CYCLE.lock().unwrap() = Some(CycleState {
+            windows,
+            index,
+            last_use: Instant::now(),
+            last_activated_wid: entry.window_id,
+        });
+        activate_window(&entry);
+        return true;
+    }
+    false
+}
+
+/// Mark an event as made by clx, so that the keyboard hook lets it through.
+pub(crate) fn tag_event(event: &CGEvent) {
+    MacPlatform::tag(event);
 }
 
 /// Get the CGWindowID of the frontmost (topmost layer-0) window.
@@ -443,6 +527,16 @@ fn display_for_point(cx: f64, cy: f64) -> u32 {
 
 /// Build a map from CGWindowID → (center_x, center_y) using CGWindowList bounds.
 fn build_window_bounds_map() -> std::collections::HashMap<u32, (f64, f64)> {
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    window_centers(ON_SCREEN_ONLY, 0.0)
+}
+
+/// The windows of every desktop. Small ones are left out: apps keep hidden helpers there.
+pub(crate) fn window_ids_on_all_desktops() -> std::collections::HashSet<u32> {
+    window_centers(0, 100.0).into_keys().collect()
+}
+
+fn window_centers(option: u32, min_size: f64) -> std::collections::HashMap<u32, (f64, f64)> {
     unsafe {
         extern "C" {
             fn CFArrayGetCount(arr: CFArrayRef) -> isize;
@@ -463,7 +557,7 @@ fn build_window_bounds_map() -> std::collections::HashMap<u32, (f64, f64)> {
         }
 
         let mut map = std::collections::HashMap::new();
-        let opts: u32 = (1 << 0) | (1 << 4); // OnScreenOnly | ExcludeDesktopElements
+        let opts: u32 = option | (1 << 4); // ExcludeDesktopElements
         let list_ref = CGWindowListCopyWindowInfo(opts, 0);
         if list_ref.is_null() {
             return map;
@@ -502,7 +596,9 @@ fn build_window_bounds_map() -> std::collections::HashMap<u32, (f64, f64)> {
                 continue;
             }
             let mut rect = [0.0f64; 4]; // x, y, w, h
-            if CGRectMakeWithDictionaryRepresentation(bounds_ref, &mut rect) {
+            if CGRectMakeWithDictionaryRepresentation(bounds_ref, &mut rect)
+                && rect[2].min(rect[3]) >= min_size
+            {
                 let cx = rect[0] + rect[2] / 2.0;
                 let cy = rect[1] + rect[3] / 2.0;
                 map.insert(wid as u32, (cx, cy));
@@ -547,6 +643,11 @@ unsafe fn collect_windows_for_pid(
             }
             let on_current_space = wid != 0 && onscreen_wids.contains(&wid);
             if on_current_space {
+                let subrole = ax_string_attr(win as *mut _, "AXSubrole");
+                let resizable = ax_resizable(win as *mut _);
+                if is_bubble(&subrole, resizable) {
+                    continue;
+                }
                 let (cx, cy) = bounds_map.get(&wid).copied().unwrap_or((0.0, 0.0));
                 let display_id = if bounds_map.contains_key(&wid) {
                     display_for_point(cx, cy)
@@ -561,10 +662,7 @@ unsafe fn collect_windows_for_pid(
                     display_id,
                     cx,
                     cy,
-                    arranges: arranges(
-                        &ax_string_attr(win as *mut _, "AXSubrole"),
-                        ax_resizable(win as *mut _),
-                    ),
+                    arranges: arranges(&subrole),
                 });
             }
         }
@@ -596,8 +694,8 @@ unsafe fn ax_bool_attr(win: *mut std::ffi::c_void, attr: &str) -> bool {
     b
 }
 
-/// List all individual windows across all GUI apps, in z-order (on-screen first)
-/// then by app launch order for off-screen apps. Each window is a separate entry.
+/// List all individual windows of the desktops on the screen, in z-order, app by app.
+/// Each window is a separate entry.
 fn list_all_windows() -> Vec<WindowEntry> {
     let bounds_map = std::sync::Arc::new(build_window_bounds_map());
     let main_display = CGDisplay::main().id;
@@ -681,83 +779,7 @@ fn list_all_windows() -> Vec<WindowEntry> {
             CFRelease(list_ref);
         }
 
-        // 2. Add off-screen GUI apps from NSWorkspace
-        let ws_cls = objc_getClass(b"NSWorkspace\0".as_ptr() as *const _);
-        if !ws_cls.is_null() {
-            let sel_shared = sel_registerName(b"sharedWorkspace\0".as_ptr() as *const _);
-            let sel_apps = sel_registerName(b"runningApplications\0".as_ptr() as *const _);
-            let sel_policy = sel_registerName(b"activationPolicy\0".as_ptr() as *const _);
-            let sel_pid = sel_registerName(b"processIdentifier\0".as_ptr() as *const _);
-            let sel_count = sel_registerName(b"count\0".as_ptr() as *const _);
-            let sel_obj_at = sel_registerName(b"objectAtIndex:\0".as_ptr() as *const _);
-
-            let ws: *mut std::ffi::c_void = {
-                let f: extern "C" fn(
-                    *mut std::ffi::c_void,
-                    *mut std::ffi::c_void,
-                ) -> *mut std::ffi::c_void = std::mem::transmute(objc_msgSend as *const ());
-                f(ws_cls, sel_shared)
-            };
-            if !ws.is_null() {
-                let apps_arr: *mut std::ffi::c_void = {
-                    let f: extern "C" fn(
-                        *mut std::ffi::c_void,
-                        *mut std::ffi::c_void,
-                    ) -> *mut std::ffi::c_void = std::mem::transmute(objc_msgSend as *const ());
-                    f(ws, sel_apps)
-                };
-                if !apps_arr.is_null() {
-                    let n: usize = {
-                        let f: extern "C" fn(
-                            *mut std::ffi::c_void,
-                            *mut std::ffi::c_void,
-                        ) -> usize = std::mem::transmute(objc_msgSend as *const ());
-                        f(apps_arr, sel_count)
-                    };
-                    let mut extra_pids = std::collections::HashSet::new();
-                    for idx in 0..n {
-                        let app: *mut std::ffi::c_void = {
-                            let f: extern "C" fn(
-                                *mut std::ffi::c_void,
-                                *mut std::ffi::c_void,
-                                usize,
-                            )
-                                -> *mut std::ffi::c_void =
-                                std::mem::transmute(objc_msgSend as *const ());
-                            f(apps_arr, sel_obj_at, idx)
-                        };
-                        if app.is_null() {
-                            continue;
-                        }
-                        let policy: i64 = {
-                            let f: extern "C" fn(
-                                *mut std::ffi::c_void,
-                                *mut std::ffi::c_void,
-                            ) -> i64 = std::mem::transmute(objc_msgSend as *const ());
-                            f(app, sel_policy)
-                        };
-                        if policy != 0 {
-                            continue;
-                        }
-                        let pid: i32 = {
-                            let f: extern "C" fn(
-                                *mut std::ffi::c_void,
-                                *mut std::ffi::c_void,
-                            ) -> i32 = std::mem::transmute(objc_msgSend as *const ());
-                            f(app, sel_pid)
-                        };
-                        if !ordered_pids.contains(&(pid as i64)) {
-                            extra_pids.insert(pid as i64);
-                        }
-                    }
-                    for pid in extra_pids {
-                        ordered_pids.push(pid);
-                    }
-                }
-            }
-        }
-
-        // 3. Enumerate AX windows per-pid IN PARALLEL.
+        // 2. Enumerate AX windows per-pid IN PARALLEL.
         // Each app's AX request is an independent IPC call — concurrent calls to
         // different apps don't interfere. Sequential queries take ~130ms × N apps;
         // parallel reduces that to ~max(single app latency) ≈ 130-200ms.
@@ -1840,6 +1862,9 @@ impl Platform for MacPlatform {
     // ── Window management: use Cmd shortcuts on macOS ──────────────────────────
 
     fn cycle_windows(&self, dir: i32) {
+        if crate::spaces::busy() {
+            return;
+        }
         let bench_total = Instant::now();
         let mut guard = CYCLE.lock().unwrap();
 
@@ -1857,7 +1882,19 @@ impl Platform for MacPlatform {
                 t0.elapsed().as_millis(),
                 windows.len()
             );
+            // The list can be of the desktop that was here half a second ago.
+            let on_screen = build_window_bounds_map();
+            if windows.is_empty()
+                || windows
+                    .iter()
+                    .any(|w| !on_screen.contains_key(&w.window_id))
+            {
+                windows = list_all_windows();
+            }
             if windows.is_empty() {
+                *guard = None;
+                drop(guard);
+                crate::spaces::step(dir);
                 return;
             }
 
@@ -1871,7 +1908,7 @@ impl Platform for MacPlatform {
             // Sort by configured position-based order (read from cached static,
             // NOT from disk — ticker thread must not do file I/O or eprintln).
             let order = get_cycle_order();
-            sort_windows_by_order(&mut windows, &order);
+            sort_for_cycle(&mut windows, &order, &displays_in_order());
 
             // Try to find the currently focused window in the new list.
             let prev_wid = guard.as_ref().map_or(0, |s| s.last_activated_wid);
@@ -1899,28 +1936,18 @@ impl Platform for MacPlatform {
 
         // Detect external window switches (mouse click, Cmd+Tab, etc.).
         let front_wid = frontmost_window_id();
-        let current_idx = if front_wid != 0
-            && front_wid != state.last_activated_wid
-            && state.windows.iter().any(|w| w.window_id == front_wid)
-        {
-            state
-                .windows
-                .iter()
-                .position(|w| w.window_id == front_wid)
-                .unwrap()
-        } else {
+        let current_idx = if front_wid == state.last_activated_wid {
             state.index.min(len - 1)
+        } else {
+            cycle_position(&state.windows, state.index, front_wid)
         };
 
-        // Advance index, wrapping around.
-        let next_idx = if dir > 0 {
-            (current_idx + 1) % len
-        } else {
-            if current_idx == 0 {
-                len - 1
-            } else {
-                current_idx - 1
-            }
+        // After the last window comes the next desktop, or the first window where there is
+        // no other desktop with a window.
+        let next_idx = match next_in_cycle(current_idx, dir, len) {
+            Some(next) => next,
+            None if crate::spaces::step(dir) => return,
+            None => edge_of_cycle(dir, len),
         };
 
         state.index = next_idx;
@@ -2431,16 +2458,81 @@ mod movement_tests {
 
 #[cfg(test)]
 mod arrange_tests {
-    use super::arranges;
+    use super::{arranges, is_bubble};
 
     #[test]
     fn only_real_windows_are_arranged() {
-        assert!(arranges("AXStandardWindow", true));
-        assert!(arranges("AXStandardWindow", false), "Calculator");
-        assert!(arranges("AXUnknown", true), "a frameless window");
-        assert!(arranges("", false), "the app did not answer");
-        assert!(!arranges("AXUnknown", false), "Chrome's \"Restore pages?\"");
-        assert!(!arranges("AXDialog", true));
-        assert!(!arranges("AXFloatingWindow", true));
+        assert!(arranges("AXStandardWindow"));
+        assert!(arranges("AXUnknown"), "a frameless window");
+        assert!(arranges(""), "the app did not answer");
+        assert!(!arranges("AXDialog"));
+        assert!(!arranges("AXFloatingWindow"));
+        assert!(is_bubble("AXUnknown", false), "Chrome's \"Restore pages?\"");
+        assert!(!is_bubble("AXUnknown", true), "a frameless window");
+        assert!(!is_bubble("AXStandardWindow", false), "Calculator");
+    }
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+
+    fn window(window_id: u32, display_id: u32, cx: f64, cy: f64) -> WindowEntry {
+        WindowEntry {
+            pid: 1,
+            window_id,
+            window_index: 0,
+            title: String::new(),
+            display_id,
+            cx,
+            cy,
+            arranges: true,
+        }
+    }
+
+    #[test]
+    fn one_display_after_the_other() {
+        // Display 9 is on the left. By height alone the two would mix.
+        let mut windows = vec![
+            window(1, 2, 2000.0, 100.0),
+            window(2, 9, 300.0, 200.0),
+            window(3, 2, 2000.0, 300.0),
+            window(4, 9, 300.0, 50.0),
+        ];
+        sort_for_cycle(&mut windows, "y,x", &[9, 2]);
+        let ids: Vec<u32> = windows.iter().map(|w| w.window_id).collect();
+        assert_eq!(ids, [4, 2, 1, 3]);
+    }
+
+    #[test]
+    fn a_dialog_in_front_does_not_lead_back() {
+        let mut windows = vec![
+            window(1, 1, 0.0, 0.0),
+            window(2, 1, 0.0, 1.0),
+            window(3, 1, 0.0, 2.0),
+        ];
+        windows[0].arranges = false;
+        assert_eq!(cycle_position(&windows, 2, 1), 2, "the dialog of window 3");
+        assert_eq!(
+            cycle_position(&windows, 2, 2),
+            1,
+            "the user went to window 2"
+        );
+        assert_eq!(cycle_position(&windows, 2, 99), 2, "a bubble is in front");
+        windows[0].pid = 5;
+        assert_eq!(
+            cycle_position(&windows, 2, 1),
+            0,
+            "the user went to another app"
+        );
+    }
+
+    #[test]
+    fn the_ends_of_a_desktop() {
+        assert_eq!(next_in_cycle(0, 1, 2), Some(1));
+        assert_eq!(next_in_cycle(1, 1, 2), None);
+        assert_eq!(next_in_cycle(1, -1, 2), Some(0));
+        assert_eq!(next_in_cycle(0, -1, 2), None);
+        assert_eq!((edge_of_cycle(1, 3), edge_of_cycle(-1, 3)), (0, 2));
     }
 }

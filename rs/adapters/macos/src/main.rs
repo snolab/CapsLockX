@@ -45,6 +45,8 @@ mod screen_read;
 #[cfg(target_os = "macos")]
 mod setup;
 #[cfg(target_os = "macos")]
+mod spaces;
+#[cfg(target_os = "macos")]
 mod system_audio;
 #[cfg(target_os = "macos")]
 mod tray;

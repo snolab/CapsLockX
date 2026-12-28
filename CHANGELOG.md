@@ -14,6 +14,8 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 - **macOS:** the calculator keys `=` and `-` and the command `clx plugin`. On Windows they are in the 2.2 beta.
 - **Fixed:** API keys are no longer written into the logs. On macOS a held key no longer repeats without end in a password field, and typed text no longer picks up a held shortcut key.
 - **Fixed on macOS:** saving Preferences no longer resets the settings that the page does not show. The menu bar icon no longer takes more memory with each press of a trigger, and `Z` no longer writes window titles into the log.
+- **macOS:** `Z` goes through the windows of one display after the other, then on to the next desktop, and from the last desktop back to the first. Desktops without a window are skipped.
+- **Fixed on macOS:** `Z` no longer starts again too early when a window has a bubble such as "Restore pages?", and `C` leaves bubbles, find bars and dialogs where they are.
 - **macOS:** `clx agent` and `clx observe` take the Gemini key from Preferences too. Without a Gemini key they stop and say so.
 - **Fixed for Intel Macs, not tried on one yet:** the chat window and the key map should no longer end the program.
 - **Fixed:** the web search of the chat also works with Chinese and Japanese words, and a long agent log with such text no longer stops the display.

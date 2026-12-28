@@ -72,6 +72,8 @@ Hold Shift as well to select text: trigger, then Shift, then `H J K L`.
 | Shift + `1` to `9`, `0` | move the window to that desktop | yes | – | – |
 | left Ctrl, Alt and Shift together, twice quickly, no trigger | send the window behind the others, for example to leave a full-screen remote desktop | since 2.2 beta | – | – |
 
+`Z` goes through all windows of the desktop. After the last one it goes on to the next desktop, and from the last desktop back to the first. On a Mac it takes one display after the other, skips desktops without a window, and needs the system shortcuts "Move left a space" and "Move right a space" (Ctrl+← and Ctrl+→), which are on by default.
+
 On Windows these keys also work without a trigger while the Alt+Tab window list is open: `W A S D` to choose, `X` to close.
 
 ## Function keys and media
