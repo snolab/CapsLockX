@@ -158,7 +158,17 @@ pub trait Platform: Send + Sync + 'static {
     }
     fn scroll_v(&self, delta: i32);
     fn scroll_h(&self, delta: i32);
+    /// Press or release a button where the pointer is. Movements posted while
+    /// a button is down must reach applications as a drag.
     fn mouse_button(&self, button: MouseButton, pressed: bool);
+    /// Whether a button is down, whoever pressed it. `None` if unknown.
+    fn mouse_button_is_down(&self, _button: MouseButton) -> Option<bool> {
+        None
+    }
+    /// Where [`Platform::mouse_move_to`] would really put the pointer.
+    fn clamp_to_screens(&self, x: i32, y: i32) -> (i32, i32) {
+        (x, y)
+    }
 
     // ── Window management (optional, default = no-op) ─────────────────────────
 

@@ -16,6 +16,11 @@ impl Conn for UnixStream {
     fn finish_writing(&self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)
     }
+    fn peer_gone(&self) -> bool {
+        // macOS forgets the peer's address when the peer closes, and not when
+        // it only shuts down its write half. Linux never forgets it.
+        self.peer_addr().is_err()
+    }
 }
 
 pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {

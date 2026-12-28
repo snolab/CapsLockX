@@ -14,6 +14,7 @@ use core_graphics::geometry::CGPoint;
 use capslockx_core::platform::{ArrangeMode, MouseButton};
 use capslockx_core::{KeyCode, Platform};
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -129,6 +130,10 @@ static CYCLE: Mutex<Option<CycleState>> = Mutex::new(None);
 
 // Raw FFI bindings not exposed by the core-graphics crate.
 extern "C" {
+    fn CGEventSourceButtonState(
+        source_state_id: core_graphics::event_source::CGEventSourceStateID,
+        button: u32,
+    ) -> bool;
     fn CGEventSourceKeyState(
         source_state_id: core_graphics::event_source::CGEventSourceStateID,
         key: core_graphics::event::CGKeyCode,
@@ -1289,6 +1294,89 @@ fn modifier_flag(key: KeyCode) -> CGEventFlags {
     }
 }
 
+/// Mouse buttons this process holds down, one bit per CGMouseButton number.
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+
+fn cg_button(button: MouseButton) -> CGMouseButton {
+    match button {
+        MouseButton::Left => CGMouseButton::Left,
+        MouseButton::Right => CGMouseButton::Right,
+        MouseButton::Middle => CGMouseButton::Center,
+    }
+}
+
+/// The point on any of these displays (x, y, width, height) that is nearest.
+/// Not on the box around all of them: the pointer cannot enter its gaps.
+fn nearest_on_screen(displays: &[(f64, f64, f64, f64)], x: i32, y: i32) -> (i32, i32) {
+    let (x, y) = (x as f64, y as f64);
+    let inside = displays.iter().map(|&(left, top, w, h)| {
+        (
+            x.clamp(left, (left + w - 1.0).max(left)),
+            y.clamp(top, (top + h - 1.0).max(top)),
+        )
+    });
+    let far = |p: &(f64, f64)| (p.0 - x).hypot(p.1 - y);
+    let (x, y) = inside
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .unwrap_or((x, y));
+    (x as i32, y as i32)
+}
+
+/// How a movement is posted. While a button is down it has to be a "dragged"
+/// event, or no application sees a drag.
+fn movement(held: u8) -> (CGEventType, CGMouseButton) {
+    let is_held = |b: CGMouseButton| held & (1 << b as u8) != 0;
+    if is_held(CGMouseButton::Left) {
+        (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+    } else if is_held(CGMouseButton::Right) {
+        (CGEventType::RightMouseDragged, CGMouseButton::Right)
+    } else if is_held(CGMouseButton::Center) {
+        (CGEventType::OtherMouseDragged, CGMouseButton::Center)
+    } else {
+        (CGEventType::MouseMoved, CGMouseButton::Left)
+    }
+}
+
+/// Post one movement. `false` if the event could not be made.
+fn post_movement(from: Option<CGPoint>, to: CGPoint) -> bool {
+    let held = HELD_BUTTONS.load(Ordering::SeqCst);
+    let (kind, button) = movement(held);
+    let Ok(event) = CGEvent::new_mouse_event(MacPlatform::source(), kind, to, button) else {
+        return false;
+    };
+    if let Some(from) = from.filter(|_| held != 0) {
+        // Not derived from the position, and some applications drag by these.
+        let delta = |a: f64, b: f64| (b - a).round() as i64;
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, delta(from.x, to.x));
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, delta(from.y, to.y));
+    }
+    MacPlatform::tag(&event);
+    event.post(CGEventTapLocation::HID);
+    true
+}
+
+/// Let go of every button that is down. For the start: a clx that was killed
+/// cannot do it. The system does not tell who pressed a button, so this also
+/// ends a drag that the owner makes at this moment.
+pub fn release_stuck_buttons() {
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if MacPlatform.mouse_button_is_down(button) == Some(true) {
+            eprintln!("[CLX] a mouse button was still down, releasing it");
+            MacPlatform.mouse_button(button, false);
+        }
+    }
+}
+
+/// Let go of every button this process holds. For the end of the process.
+pub fn release_held_buttons() {
+    let held = HELD_BUTTONS.load(Ordering::SeqCst);
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if held & (1 << cg_button(button) as u8) != 0 {
+            MacPlatform.mouse_button(button, false);
+        }
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> Self {
         // Pre-spawn clx-prompt daemon so the Tauri WebView is warm before first Space+B.
@@ -1586,7 +1674,7 @@ impl Platform for MacPlatform {
     fn mouse_move(&self, dx: i32, dy: i32) {
         let source = Self::source();
         // Get current mouse position.
-        if let Ok(dummy) = CGEvent::new(source.clone()) {
+        if let Ok(dummy) = CGEvent::new(source) {
             let loc = dummy.location();
             let new_x = loc.x + dx as f64;
             let new_y = loc.y + dy as f64;
@@ -1598,45 +1686,39 @@ impl Platform for MacPlatform {
                 new_y.clamp(min_y, (max_y - 1.0).max(min_y)),
             );
 
-            if let Ok(event) = CGEvent::new_mouse_event(
-                source,
-                CGEventType::MouseMoved,
-                new_loc,
-                CGMouseButton::Left,
-            ) {
-                Self::tag(&event);
-                event.post(CGEventTapLocation::HID);
-            }
+            post_movement(Some(loc), new_loc);
         }
     }
 
     fn mouse_move_to(&self, x: i32, y: i32) -> bool {
-        let (min_x, min_y, max_x, max_y) = screen_bounds();
-        let target = CGPoint::new(
-            (x as f64).clamp(min_x, (max_x - 1.0).max(min_x)),
-            (y as f64).clamp(min_y, (max_y - 1.0).max(min_y)),
-        );
-        let Ok(event) = CGEvent::new_mouse_event(
-            Self::source(),
-            CGEventType::MouseMoved,
-            target,
-            CGMouseButton::Left,
-        ) else {
+        let target = self.clamp_to_screens(x, y);
+        let from = CGEvent::new(Self::source()).ok().map(|e| e.location());
+        if !post_movement(from, CGPoint::new(target.0 as f64, target.1 as f64)) {
             return false;
-        };
-        Self::tag(&event);
-        event.post(CGEventTapLocation::HID);
+        }
 
         // Posting is asynchronous, and `mouse_button` clicks wherever the
         // window server says the pointer is. Wait for it to arrive, or a click
         // straight after this lands on the old spot. The bound covers a target
         // in a gap between displays, which the pointer never reaches.
         let deadline = Instant::now() + std::time::Duration::from_millis(8);
-        let target = (target.x as i32, target.y as i32);
         while self.cursor_pos() != Some(target) && Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_micros(200));
         }
         true
+    }
+
+    fn clamp_to_screens(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut displays = CGDisplay::active_displays().unwrap_or_default();
+        if displays.is_empty() {
+            displays.push(CGDisplay::main().id);
+        }
+        let rects: Vec<_> = displays
+            .into_iter()
+            .map(|id| CGDisplay::new(id).bounds())
+            .map(|r| (r.origin.x, r.origin.y, r.size.width, r.size.height))
+            .collect();
+        nearest_on_screen(&rects, x, y)
     }
 
     fn mouse_move_by(&self, dx: i32, dy: i32) {
@@ -1690,19 +1772,32 @@ impl Platform for MacPlatform {
             CGPoint::new(0.0, 0.0)
         };
 
-        let (event_type, cg_button) = match (button, pressed) {
-            (MouseButton::Left, true) => (CGEventType::LeftMouseDown, CGMouseButton::Left),
-            (MouseButton::Left, false) => (CGEventType::LeftMouseUp, CGMouseButton::Left),
-            (MouseButton::Right, true) => (CGEventType::RightMouseDown, CGMouseButton::Right),
-            (MouseButton::Right, false) => (CGEventType::RightMouseUp, CGMouseButton::Right),
-            (MouseButton::Middle, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center),
-            (MouseButton::Middle, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center),
+        let event_type = match (button, pressed) {
+            (MouseButton::Left, true) => CGEventType::LeftMouseDown,
+            (MouseButton::Left, false) => CGEventType::LeftMouseUp,
+            (MouseButton::Right, true) => CGEventType::RightMouseDown,
+            (MouseButton::Right, false) => CGEventType::RightMouseUp,
+            (MouseButton::Middle, true) => CGEventType::OtherMouseDown,
+            (MouseButton::Middle, false) => CGEventType::OtherMouseUp,
         };
 
-        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, loc, cg_button) {
+        let bit = 1 << cg_button(button) as u8;
+        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, loc, cg_button(button)) {
+            // Marked as held before it is, and until it no longer is.
+            if pressed {
+                HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+            }
             Self::tag(&event);
             event.post(CGEventTapLocation::HID);
+            if !pressed {
+                HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+            }
         }
+    }
+
+    fn mouse_button_is_down(&self, button: MouseButton) -> Option<bool> {
+        let session = CGEventSourceStateID::CombinedSessionState;
+        Some(unsafe { CGEventSourceButtonState(session, cg_button(button) as u32) })
     }
 
     // ── Window management: use Cmd shortcuts on macOS ──────────────────────────
@@ -2277,4 +2372,30 @@ fn _show_prompt_input_modal_legacy(title: &str, _message: &str, _prefill: &str) 
     eprintln!("[CLX] legacy prompt not available, use clx-prompt subprocess");
     let _ = title;
     None
+}
+
+#[cfg(test)]
+mod movement_tests {
+    use super::*;
+
+    #[test]
+    fn a_point_in_a_gap_between_displays_goes_to_the_nearest_one() {
+        let displays = [(0.0, 0.0, 1440.0, 900.0), (1440.0, -500.0, 1920.0, 1400.0)];
+        let at = |x, y| nearest_on_screen(&displays, x, y);
+        assert_eq!(at(1500, -400), (1500, -400));
+        assert_eq!(at(1430, -131), (1440, -131));
+        assert_eq!(at(100, -131), (100, 0));
+        assert_eq!(at(99999, 99999), (3359, 899));
+        assert_eq!(at(-50, 20), (0, 20));
+    }
+
+    #[test]
+    fn a_movement_is_a_drag_while_a_button_is_down() {
+        let kind = |held| movement(held).0 as u32;
+        assert_eq!(kind(0b000), CGEventType::MouseMoved as u32);
+        assert_eq!(kind(0b001), CGEventType::LeftMouseDragged as u32);
+        assert_eq!(kind(0b010), CGEventType::RightMouseDragged as u32);
+        assert_eq!(kind(0b100), CGEventType::OtherMouseDragged as u32);
+        assert_eq!(kind(0b111), CGEventType::LeftMouseDragged as u32);
+    }
 }

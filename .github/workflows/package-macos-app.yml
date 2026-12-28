@@ -35,7 +35,7 @@ jobs:
         include:
           - runner: macos-15-intel   # Intel (macos-13 retired Dec 2025)
             arch: x86_64
-          - runner: macos-15         # Apple Silicon (macos-14 retired Nov 2026)
+          - runner: macos-15         # Apple Silicon (GitHub removed macos-14)
             arch: arm64
     steps:
       - uses: actions/checkout@v4

@@ -122,13 +122,17 @@ pub fn is_applied() -> bool {
     APPLIED.load(Ordering::SeqCst)
 }
 
-fn install_cleanup_handlers() {
+/// Undo what outlives this process, however it ends. Not for `kill -9`.
+pub fn install_cleanup_handlers() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| unsafe {
         let handler = signal_handler as *const () as libc::sighandler_t;
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
-        libc::signal(libc::SIGHUP, handler);
+        // `nohup` stays in force.
+        if libc::signal(libc::SIGHUP, handler) == libc::SIG_IGN {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
         libc::atexit(atexit_handler);
     });
 }
@@ -142,6 +146,8 @@ extern "C" fn signal_handler(sig: i32) {
             .args(["property", "--set", RESET_JSON])
             .output();
     }
+    // Not async-signal-safe either, and does nothing unless a button is down.
+    crate::output::release_held_buttons();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
@@ -150,4 +156,6 @@ extern "C" fn signal_handler(sig: i32) {
 
 extern "C" fn atexit_handler() {
     reset();
+    // Last: scripts still run while the line above waits for `hidutil`.
+    crate::output::release_held_buttons();
 }

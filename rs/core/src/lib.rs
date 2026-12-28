@@ -12,7 +12,9 @@ pub mod engine;
 #[cfg(test)]
 mod engine_test;
 pub mod excerpt;
+pub mod hold;
 pub mod hotstring;
+pub mod human;
 pub mod js;
 pub mod key_code;
 pub mod llm_client;
@@ -23,6 +25,7 @@ pub mod local_sherpa;
 #[cfg(feature = "stt")]
 pub mod local_whisper;
 pub mod modules;
+pub mod on_time;
 pub mod platform;
 pub mod plugin;
 pub mod script;

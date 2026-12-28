@@ -27,15 +27,13 @@ APP_NAME="CapsLockX"
 # build, so isolating here keeps `build.sh`'s incremental cache warm.
 export CARGO_TARGET_DIR="$ROOT/rs/target/dist"
 TARGET="$CARGO_TARGET_DIR/release"
-# The oldest macOS that the app supports: the ONNX Runtime needs 13.4. build.sh has
-# the same number. Do not pass it to cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on
-# the linker binds every function at start, and clx would then need macOS 14.2 for
-# the audio tap (audio_tap.rs), which it calls only where the system has it.
-MIN_MACOS=13.4
-# Without a target, swiftc builds for the macOS of this machine.
-swiftc() { command swiftc -target "$ARCH-apple-macos$MIN_MACOS" "$@"; }
-# sherpa-rs-sys copies its dylibs into this folder and does not create it.
+# sherpa-rs-sys copies its dylibs into this folder. It does not create it, and since
+# Rust 1.100 Cargo does not either.
 mkdir -p "$TARGET/deps"
+# The oldest macOS that the app supports: the ONNX Runtime needs 13.4. build.sh has
+# the same number. Do not pass it to cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on the linker binds every function at
+# start, and clx would then need macOS 14.2 for the audio tap (audio_tap.rs).
+MIN_MACOS=13.4
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
@@ -65,7 +63,7 @@ OCR_SRC="$ROOT/rs/adapters/macos/src/bin/clx-ocr.swift"
 OCR_BIN="$ROOT/clx-ocr"
 if [ -f "$OCR_SRC" ] && { [ ! -x "$OCR_BIN" ] || [ "$OCR_SRC" -nt "$OCR_BIN" ]; }; then
     echo "[pkg] compiling clx-ocr…"
-    swiftc -O -o "$OCR_BIN" "$OCR_SRC"
+    swiftc -O -target "$ARCH-apple-macos$MIN_MACOS" -o "$OCR_BIN" "$OCR_SRC"
 fi
 
 # ── 2. Generate CapsLockX.icns from the brand icon ───────────────────────────
@@ -120,7 +118,10 @@ echo "[pkg] fixing rpath…"
 CLX="$APP/Contents/MacOS/clx"
 chmod u+w "$CLX"
 install_name_tool -delete_rpath "$ROOT/rs/target/release" "$CLX" 2>/dev/null || true
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CLX"
+for b in "$CLX" "$APP/Contents/MacOS/clx-agent"; do
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$b"
+done
+"$ROOT/scripts/check-mac-libs.sh" "$APP/Contents"
 
 # ── 5. Info.plist ────────────────────────────────────────────────────────────
 cat > "$APP/Contents/Info.plist" <<PLIST

@@ -16,6 +16,9 @@
 //! m 400 300            move the pointer to a screen point
 //! click                click where the pointer is
 //! click r x2           right button, twice
+//! drag 10 20 -> 300 20 press, move there, release; `cur` and `cur +300 0` work too
+//! md                   button down, for a drag in pieces: md, some m, mu
+//! mu                   button up
 //! scroll down 3        wheel
 //! w 200ms              wait
 //! # anything           comment
@@ -70,6 +73,17 @@ pub enum Effect {
     MouseTo { x: i32, y: i32 },
     /// `click`, `click r x2` — press and release at the current position.
     Click { button: MouseButton, times: u32 },
+    /// `drag 10 20 -> 300 20 r` — press at one point, release at the other.
+    Drag {
+        from: Point,
+        to: Point,
+        button: MouseButton,
+    },
+    /// `md`, `md r` — press and keep holding. Only a [`crate::control`]
+    /// connection performs this: someone has to let go when the script does not.
+    ButtonDown(MouseButton),
+    /// `mu` — let go.
+    ButtonUp(MouseButton),
     /// `scroll down 3` — positive `dy` scrolls down, `dx` right.
     Scroll { dx: i32, dy: i32 },
     /// `w 200ms`
@@ -82,8 +96,62 @@ pub enum Effect {
     Unknown(String),
 }
 
+/// A place on the screen, as `m` and `drag` take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Point {
+    /// `cur`
+    Here,
+    /// `+40 -10`, `cur +40 -10`
+    By(i32, i32),
+    /// `400 300`
+    To(i32, i32),
+}
+
+impl Point {
+    /// The screen point, for a pointer that is at `here`.
+    pub fn resolve(self, here: (i32, i32)) -> (i32, i32) {
+        match self {
+            Point::Here => here,
+            Point::By(dx, dy) => (here.0.saturating_add(dx), here.1.saturating_add(dy)),
+            Point::To(x, y) => (x, y),
+        }
+    }
+}
+
+/// `cur`-relative movement and absolute screen points. Percentages,
+/// `win`/`screen` origins and `@element` targets need geometry APIs that
+/// `Platform` does not have — see the "Where the language is ahead of the
+/// engine" note in lab/clx-lang.
+fn parse_point(args: &[&str]) -> Option<Point> {
+    let signed = |s: &str| s.starts_with(['+', '-']);
+    match args {
+        ["cur"] => Some(Point::Here),
+        ["cur", dx, dy] => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
+        [dx, dy] if signed(dx) && signed(dy) => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
+        [x, y] if !signed(x) && !signed(y) => Some(Point::To(x.parse().ok()?, y.parse().ok()?)),
+        _ => None,
+    }
+}
+
+const NO_SUCH_POINT: &str =
+    "a point is `x y`, `+dx -dy` or `cur +dx -dy`; no percentages, origins or elements";
+
 /// Scroll units. `.clx` counts in lines; `Platform::scroll_v` takes pixels.
 const PIXELS_PER_SCROLL_LINE: i32 = 16;
+
+/// A wheel counts up as positive on every system, and [`Effect::Scroll`] down.
+/// Sideways, macOS counts left as positive and the others right.
+pub(crate) const RIGHT: i32 = if cfg!(target_os = "macos") { -1 } else { 1 };
+
+/// Scroll at once: `dx` to the right, `dy` down.
+pub(crate) fn scroll(platform: &dyn Platform, dx: i32, dy: i32) {
+    if dy != 0 {
+        platform.scroll_v(dy.saturating_neg());
+    }
+    if dx != 0 {
+        platform.scroll_h(dx.saturating_mul(RIGHT));
+    }
+}
 
 /// Map a key name to a [`KeyCode`]. Single characters are themselves.
 fn key_by_name(name: &str) -> Option<KeyCode> {
@@ -256,29 +324,41 @@ pub fn parse(line: &str) -> Effect {
 
         "m" | "hover" => {
             let args: Vec<&str> = rest.split_whitespace().collect();
-            // `cur`-relative movement and absolute screen points. Percentages,
-            // `win`/`screen` origins and `@element` targets need geometry APIs
-            // that `Platform` does not have — see the "Where the language is
-            // ahead of the engine" note in lab/clx-lang.
-            if let [x, y] = args.as_slice() {
-                if !x.starts_with(['+', '-']) && !y.starts_with(['+', '-']) {
-                    if let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) {
-                        return Effect::MouseTo { x, y };
-                    }
-                }
+            match parse_point(&args) {
+                Some(Point::To(x, y)) => Effect::MouseTo { x, y },
+                Some(Point::By(dx, dy)) => Effect::MouseMove { dx, dy },
+                Some(Point::Here) | None => unsupported(NO_SUCH_POINT),
             }
-            let deltas = match args.as_slice() {
-                ["cur", dx, dy] => Some((dx, dy)),
-                [dx, dy] if dx.starts_with(['+', '-']) && dy.starts_with(['+', '-']) => {
-                    Some((dx, dy))
-                }
+        }
+
+        "md" | "mu" => {
+            let args: Vec<&str> = rest.split_whitespace().collect();
+            let button = match args[..] {
+                [] => Some(MouseButton::Left),
+                [name] => parse_button(name),
                 _ => None,
             };
-            match deltas.and_then(|(dx, dy)| Some((parse_delta(dx)?, parse_delta(dy)?))) {
-                Some((dx, dy)) => Effect::MouseMove { dx, dy },
-                None => unsupported(
-                    "only `m +dx -dy` and `m x y` are available; no percentages, origins or elements",
-                ),
+            match button {
+                Some(button) if verb == "md" => Effect::ButtonDown(button),
+                Some(button) => Effect::ButtonUp(button),
+                None => unsupported("the button is `l`, `r` or `m`, without modifiers"),
+            }
+        }
+
+        "drag" => {
+            let Some((from, to)) = rest.split_once("->") else {
+                return unsupported("write `drag <from> -> <to> [button]`");
+            };
+            let from: Vec<&str> = from.split_whitespace().collect();
+            let mut to: Vec<&str> = to.split_whitespace().collect();
+            let mut button = MouseButton::Left;
+            if let Some(named) = to.last().and_then(|name| parse_button(name)) {
+                button = named;
+                to.pop();
+            }
+            match (parse_point(&from), parse_point(&to)) {
+                (Some(from), Some(to)) => Effect::Drag { from, to, button },
+                _ => unsupported(NO_SUCH_POINT),
             }
         }
 
@@ -336,7 +416,7 @@ pub fn parse(line: &str) -> Effect {
         // Verbs the language defines but this executor cannot serve yet. Named
         // explicitly so they read as "not yet" rather than "typo".
         "wf" => unsupported("wait-for needs an accessibility backend"),
-        "drag" | "md" | "mu" | "mark" => unsupported("pointer state tracking is not implemented"),
+        "mark" => unsupported("named positions are not implemented"),
         "scan" | "scan_stop" | "S" | "?" => unsupported("agent-only verb"),
 
         _ => Effect::Unknown(line.to_string()),
@@ -441,13 +521,28 @@ pub fn perform(effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
                 platform.mouse_button(*button, false);
             }
         }
+        Effect::Drag { from, to, button } => {
+            if let Err(crate::hold::Failed::BeforePress(why) | crate::hold::Failed::Halfway(why)) =
+                crate::hold::drag(
+                    platform,
+                    *from,
+                    *to,
+                    *button,
+                    crate::hold::Pace::Normal,
+                    &|| Ok(()),
+                )
+            {
+                eprintln!("[CLX] drag: {why}");
+                return Err(why);
+            }
+        }
+        Effect::ButtonDown(_) | Effect::ButtonUp(_) => {
+            let why = "`md` and `mu` work through clx-do only; use `drag`";
+            eprintln!("[CLX] {why}");
+            return Err(why.into());
+        }
         Effect::Scroll { dx, dy } => {
-            if *dy != 0 {
-                platform.scroll_v(*dy);
-            }
-            if *dx != 0 {
-                platform.scroll_h(*dx);
-            }
+            scroll(platform, *dx, *dy);
         }
         Effect::Wait(d) => std::thread::sleep(*d),
         Effect::Comment => {}
@@ -634,6 +729,37 @@ mod tests {
     }
 
     #[test]
+    fn drags_take_two_points_and_a_button() {
+        let drag = |from, to, button| Effect::Drag { from, to, button };
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        assert_eq!(
+            parse("drag 10 20 -> 300 20"),
+            drag(Point::To(10, 20), Point::To(300, 20), left)
+        );
+        assert_eq!(
+            parse("drag cur -> cur +300 0 r"),
+            drag(Point::Here, Point::By(300, 0), right)
+        );
+        assert_eq!(
+            parse("drag cur->-5 +5"),
+            drag(Point::Here, Point::By(-5, 5), left)
+        );
+        assert_eq!(parse("md"), Effect::ButtonDown(left));
+        assert_eq!(parse("mu right"), Effect::ButtonUp(right));
+    }
+
+    #[test]
+    fn a_plugin_can_drag_but_not_hold() {
+        let p = MockPlatform::new();
+        *p.cursor.lock().unwrap() = Some((0, 0));
+        assert!(perform(&parse("md"), &p).is_err());
+        assert_eq!(p.calls(), []);
+        perform(&parse("drag cur -> 40 0"), &p).unwrap();
+        assert!(p.down.lock().unwrap().is_empty());
+        assert_eq!(p.cursor_pos(), Some((40, 0)));
+    }
+
+    #[test]
     fn scrolling_has_a_direction() {
         assert_eq!(
             parse("scroll down 1"),
@@ -655,7 +781,15 @@ mod tests {
 
     #[test]
     fn unimplemented_verbs_say_why_rather_than_looking_like_typos() {
-        for line in ["wf \"Save\" 3s", "drag a -> b", "mark here", "? screen"] {
+        for line in [
+            "wf \"Save\" 3s",
+            "drag a -> b",
+            "drag 1 2 3 4",
+            "md s-l",
+            "md x1",
+            "mark here",
+            "? screen",
+        ] {
             assert!(
                 matches!(parse(line), Effect::Unsupported { .. }),
                 "{line} should report a reason"
