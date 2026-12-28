@@ -1,23 +1,29 @@
 # CapsLockX installer for Windows
 # Usage: irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue" # it slows the download down a lot
 
 $Repo = "snolab/CapsLockX"
 $InstallDir = "$env:LOCALAPPDATA\CapsLockX"
 $BinName = "clx.exe"
 
-# Find latest release
-if ($env:CLX_VERSION) { $Tag = $env:CLX_VERSION }
-else {
-    $releases = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=10"
-    $Tag = $releases[0].tag_name
-}
+# The packages of a release arrive one by one, so take the newest release that has
+# the file for Windows. Releases come newest first.
+$Api = "https://api.github.com/repos/$Repo"
+if ($env:CLX_VERSION) { $Releases = Invoke-RestMethod "$Api/releases/tags/$env:CLX_VERSION" }
+else { $Releases = Invoke-RestMethod "$Api/releases?per_page=20" }
+$Asset = $Releases | ForEach-Object { $_.assets } |
+    Where-Object { $_.name -like "*-portable-windows-x86_64.zip" } | Select-Object -First 1
+if (-not $Asset) { throw "No CapsLockX package for Windows was found" }
+$Tag = $Asset.browser_download_url.Split("/")[-2]
 Write-Host "Installing CapsLockX $Tag for Windows..."
 
-# Download and extract
-$ZipUrl = "https://github.com/$Repo/releases/download/$Tag/CapsLockX-windows-x86_64.zip"
 $TmpZip = Join-Path $env:TEMP "capslockx.zip"
-Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip
+Invoke-WebRequest -UseBasicParsing -Uri $Asset.browser_download_url -OutFile $TmpZip
+
+# Windows does not replace a program that runs.
+Get-Process clx -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -like "$InstallDir\*" } | Stop-Process -Force -PassThru | Wait-Process
 
 # Extract
 if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }

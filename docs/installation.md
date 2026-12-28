@@ -22,8 +22,8 @@ Latest release: <https://github.com/snolab/CapsLockX/releases>
 
 | File | Description |
 |------|-------------|
-| `CapsLockX-setup-x86_64.exe` | **Recommended.** NSIS installer — adds to PATH, Start Menu, and Add/Remove Programs. |
-| `CapsLockX-windows-x86_64.zip` | Portable zip with `clx.exe`, `install.ps1`, and `uninstall.ps1`. |
+| `CapsLockX-setup-windows-x86_64.exe` | **Recommended.** NSIS installer — adds to PATH, Start Menu, and Add/Remove Programs. |
+| `CapsLockX-portable-windows-x86_64.zip` | Portable zip with `clx.exe`, `install.ps1`, and `uninstall.ps1`. |
 
 **Setup.exe** installs to `%LOCALAPPDATA%\CapsLockX` and registers in Add/Remove Programs for clean uninstall.
 
@@ -33,8 +33,13 @@ Latest release: <https://github.com/snolab/CapsLockX/releases>
 
 | File | Description |
 |------|-------------|
-| `CapsLockX-macos-arm64.dmg` | **Recommended.** Drag-and-drop DMG containing `clx` binary and install script. |
-| `CapsLockX-macos-arm64.tar.gz` | Tarball with `clx` binary and `install.sh`. |
+| `CapsLockX-<version>-macos-arm64.pkg` | **Recommended for Apple Silicon.** Installs `CapsLockX.app` in Applications. |
+| `CapsLockX-<version>-macos-x86_64.pkg` | **Recommended for Intel.** The same for Intel Macs. |
+| `CapsLockX-<version>-macos-*.zip` | The app without an installer. |
+| `CapsLockX-setup-macos-arm64.dmg` | The `clx` program with voice and AI, without the app. |
+| `CapsLockX-portable-macos-arm64.tar.gz` | A small `clx` program without voice and AI. |
+
+These need macOS 13.4 or later.
 
 After installing, grant **Accessibility** permission:
 > System Settings → Privacy & Security → Accessibility → enable `clx`
@@ -45,17 +50,19 @@ Released binaries are ad-hoc signed, so macOS ties the permission to one version
 
 | File | Description |
 |------|-------------|
-| `CapsLockX-linux-x86_64.deb` | **Recommended for Debian/Ubuntu.** Installs `clx` to `/usr/local/bin/`. |
-| `CapsLockX-linux-x86_64.tar.gz` | Tarball with `clx` binary and `install.sh`. |
+| `CapsLockX-setup-linux-x86_64.deb` | **Recommended for Debian/Ubuntu.** Installs `clx` to `/usr/local/bin/`. |
+| `CapsLockX-portable-linux-x86_64.tar.gz` | Tarball with `clx` binary and `install.sh`. |
 
 ```bash
 # Debian/Ubuntu
-sudo dpkg -i CapsLockX-linux-x86_64.deb
+sudo dpkg -i CapsLockX-setup-linux-x86_64.deb
 
 # Or manual install
-tar xzf CapsLockX-linux-x86_64.tar.gz
+tar xzf CapsLockX-portable-linux-x86_64.tar.gz
 sudo cp CapsLockX-*/clx /usr/local/bin/
 ```
+
+The Linux packages need glibc 2.39 or later, for example Ubuntu 24.04.
 
 Linux requires `evdev` access. Run as root or add your user to the `input` group:
 ```bash
@@ -67,10 +74,10 @@ sudo usermod -aG input $USER
 
 ```bash
 # Unix
-CLX_VERSION=v2.0.0-beta.1 curl -fsSL .../install.sh | bash
+curl -fsSL .../install.sh | CLX_VERSION=v2.2.0-beta.4 bash
 
 # Windows
-$env:CLX_VERSION="v2.0.0-beta.1"; irm .../install.ps1 | iex
+$env:CLX_VERSION="v2.2.0-beta.4"; irm .../install.ps1 | iex
 ```
 
 ## Build from source
