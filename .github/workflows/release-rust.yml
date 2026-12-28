@@ -266,6 +266,7 @@ jobs:
           cp rs/target/release/capslockx "$STAGE/clx"
           cp scripts/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/clx" "$STAGE/install.sh"
+          scripts/check-mac-libs.sh "$STAGE"
           tar czf "CapsLockX-portable-macos-arm64.tar.gz" "$STAGE"
 
       # ── Full / setup: stt + ai features, larger binary. Same packaging
@@ -320,6 +321,7 @@ jobs:
           cp rs/target/release/libsherpa-onnx-cxx-api.dylib "$APP_DIR/" 2>/dev/null || true
           cp scripts/install.sh "$APP_DIR/install.sh"
           chmod +x "$APP_DIR/clx" "$APP_DIR/clx-ocr" "$APP_DIR/install.sh"
+          scripts/check-mac-libs.sh "$APP_DIR"
           create-dmg \
             --volname "CapsLockX ${VERSION}" \
             --window-pos 200 120 \
