@@ -1,26 +1,41 @@
 # CapsLockX installer for Windows
 # Usage: irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue" # it slows the download down a lot
 
 $Repo = "snolab/CapsLockX"
 $InstallDir = "$env:LOCALAPPDATA\CapsLockX"
 $BinName = "clx.exe"
 
-# Find latest release
-if ($env:CLX_VERSION) { $Tag = $env:CLX_VERSION }
-else {
-    $releases = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=10"
-    $Tag = $releases[0].tag_name
-}
+# The packages of a release arrive one by one, so take the newest release that has
+# the file for Windows. Releases come newest first.
+$Api = "https://api.github.com/repos/$Repo"
+if ($env:CLX_VERSION) { $Releases = Invoke-RestMethod "$Api/releases/tags/$env:CLX_VERSION" }
+else { $Releases = Invoke-RestMethod "$Api/releases?per_page=20" }
+$Asset = $Releases | ForEach-Object { $_.assets } |
+    Where-Object { $_.name -like "*-portable-windows-x86_64.zip" } | Select-Object -First 1
+if (-not $Asset) { throw "No CapsLockX package for Windows was found" }
+$Tag = $Asset.browser_download_url.Split("/")[-2]
 Write-Host "Installing CapsLockX $Tag for Windows..."
 
-# Download and extract
-$ZipUrl = "https://github.com/$Repo/releases/download/$Tag/CapsLockX-windows-x86_64.zip"
 $TmpZip = Join-Path $env:TEMP "capslockx.zip"
-Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip
+Invoke-WebRequest -UseBasicParsing -Uri $Asset.browser_download_url -OutFile $TmpZip
 
-# Extract
-if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+# Windows does not replace a program that runs. `clx quit` also removes the keyboard
+# hook, which a kill does not. An old clx that stays is killed after 5 seconds.
+$Exe = Join-Path $InstallDir $BinName
+function Get-Installed { @(Get-Process clx -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) }
+if (Get-Installed) {
+    Start-Process $Exe "quit" -WindowStyle Hidden
+    for ($i = 0; $i -lt 20 -and (Get-Installed); $i++) { Start-Sleep -Milliseconds 250 }
+    Get-Installed | Stop-Process -Force
+}
+
+# Windows can hold the file for a moment after the program ended.
+for ($i = 1; Test-Path $InstallDir; $i++) {
+    try { Remove-Item -Recurse -Force $InstallDir }
+    catch { if ($i -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
+}
 Expand-Archive -Path $TmpZip -DestinationPath $InstallDir -Force
 Remove-Item $TmpZip
 
