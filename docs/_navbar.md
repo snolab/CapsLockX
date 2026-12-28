@@ -1,11 +1,8 @@
 - Languages
-  - [English](README.en.md)
-  - [简体中文](README.zh.md)
-  - [日本語](README.ja.md)
-  - [Français](README.fr.md)
-  - [Español](README.es.md)
-  - [Русский](README.ru.md)
+  - [English](/)
+  - [简体中文 (1.x)](/README.zh.md)
+  - [日本語 (1.x)](/README.ja.md)
 
-- [Install](installation.md)
-- [Roadmap](Roadmap.md)
+- [Install](/installation.md)
+- [Roadmap](/Roadmap.md)
 - [GitHub ↗](https://github.com/snolab/CapsLockX)

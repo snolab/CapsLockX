@@ -1,86 +1,128 @@
 # CapsLockX Installation Guide
 
-## Quick Install (one-liner)
+This page is about version 2.1.0, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
 
-### macOS / Linux
+The one-line install scripts, npm and Chocolatey are not usable at the moment. Please use the files below.
+
+| You have | Download |
+|---|---|
+| Windows 10 or 11, 64 bit (x86_64) | [CapsLockX-setup-windows-x86_64.exe](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-windows-x86_64.exe) |
+| Windows, without installation | [CapsLockX-portable-windows-x86_64.zip](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-portable-windows-x86_64.zip) |
+| Mac with Apple chip | [CapsLockX-2.1.0-macos-arm64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) |
+| Mac with Intel chip | [CapsLockX-2.1.0-macos-x86_64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg) |
+| Linux, x86_64 (experimental) | [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb) |
+
+The old AutoHotkey program (1.x, Windows only) is in the [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). It is no longer developed, so please take 2.x for a new installation.
+
+Something does not work? See [Help](help.md).
+
+## Windows
+
+1. Start the downloaded `.exe`. It needs no administrator rights. It installs to `%LOCALAPPDATA%\CapsLockX` and adds CapsLockX to the Start menu and to the list of installed apps.
+2. Windows may show "Windows protected your PC". CapsLockX has no paid signing certificate yet, so Windows does not know the publisher. If you got the file from the releases page above, choose **More info**, then **Run anyway**.
+3. Start CapsLockX from the Start menu. Its icon appears next to the clock.
+
+Portable zip: extract it anywhere and start `clx.exe`. Do not use the `install.ps1` in the zip, it looks for a file that does not exist any more.
+
+## macOS
+
+You need macOS 13.4 or later.
+
+1. The 2.1.0 files use a library from [Homebrew](https://brew.sh). Without it CapsLockX does not start. Install it first:
+
+   ```bash
+   brew install openssl@3
+   ```
+
+2. Open the downloaded `.pkg`. macOS blocks it, because CapsLockX has no paid Apple certificate yet, so Apple has not checked the file. If you got it from the releases page above, open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+3. Start CapsLockX from the Applications folder. If macOS blocks it again, choose **Open Anyway** again.
+4. Give the permission to control the keyboard, see the next section.
+
+There are other files for the Mac. The `.zip` holds the same app. The `.dmg` and the `.tar.gz` are for Apple chips only and hold a bare program for the terminal, not an app. The `.tar.gz` has no voice and no chat. The `.dmg` has the voice part, but its chat does not work.
+
+### Permissions
+
+All of them are in **System Settings → Privacy & Security**.
+
+| Permission | What for |
+|---|---|
+| Accessibility | always. CapsLockX cannot see or press keys without it. |
+| Microphone | only for voice input. If [otoji](https://github.com/snomiao/otoji) is installed, otoji opens the microphone and asks for itself. |
+| Screen Recording | only for `clx agent`, `clx observe` and `clx ocr` |
+
+If you run one of these commands in a terminal, macOS asks for the permission of your terminal app.
+
+Newer versions of macOS use other names for Accessibility:
+
+| Your macOS | Name of the permission |
+|---|---|
+| up to 26 | Accessibility |
+| 27.0 to 27.2 | Device Control and Data Access |
+| 27.3 and later | System & App Protection Override |
+
+On macOS 27.3 and later the system shows several warnings and asks for your password. A keyboard tool needs the full permission, "Choose Apps" is not enough. A permission that you gave before the update stays.
+
+After an update of CapsLockX the permission may be lost, because macOS ties it to one exact build. [Help](help.md#permission-given-but-nothing-works) says what to do.
+
+### The `clx` command
+
+The app does not install a `clx` command. For commands such as `clx agent`, use the full path:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | bash
+/Applications/CapsLockX.app/Contents/MacOS/clx agent --tree
 ```
 
-### Windows (PowerShell)
+`clx ocr` also needs Python 3 with the package `pyobjc-framework-Vision`.
 
-```powershell
-irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
-```
+## Linux
 
-## Download from GitHub Releases
+The Linux version is experimental:
 
-Latest release: <https://github.com/snolab/CapsLockX/releases>
-
-### Windows
-
-| File | Description |
-|------|-------------|
-| `CapsLockX-setup-x86_64.exe` | **Recommended.** NSIS installer — adds to PATH, Start Menu, and Add/Remove Programs. |
-| `CapsLockX-windows-x86_64.zip` | Portable zip with `clx.exe`, `install.ps1`, and `uninstall.ps1`. |
-
-**Setup.exe** installs to `%LOCALAPPDATA%\CapsLockX` and registers in Add/Remove Programs for clean uninstall.
-
-**Portable zip**: extract anywhere and run `clx.exe`, or run `install.ps1` to install to the default location.
-
-### macOS
-
-| File | Description |
-|------|-------------|
-| `CapsLockX-macos-arm64.dmg` | **Recommended.** Drag-and-drop DMG containing `clx` binary and install script. |
-| `CapsLockX-macos-arm64.tar.gz` | Tarball with `clx` binary and `install.sh`. |
-
-After installing, grant **Accessibility** permission:
-> System Settings → Privacy & Security → Accessibility → enable `clx`
-
-Released binaries are ad-hoc signed, so macOS ties the permission to one version. After an update the CapsLockX app removes its own old entry and asks again.
-
-### Linux
-
-| File | Description |
-|------|-------------|
-| `CapsLockX-linux-x86_64.deb` | **Recommended for Debian/Ubuntu.** Installs `clx` to `/usr/local/bin/`. |
-| `CapsLockX-linux-x86_64.tar.gz` | Tarball with `clx` binary and `install.sh`. |
+- While it runs, digits, `Esc` and punctuation keys cannot be typed.
+- Scrolling is much too fast.
+- Window keys, virtual desktops, voice and AI do nothing. See the [key table](keys.md).
+- It needs glibc 2.39 or later, for example Ubuntu 24.04. It does not start on Debian 12 or Ubuntu 22.04.
 
 ```bash
-# Debian/Ubuntu
-sudo dpkg -i CapsLockX-linux-x86_64.deb
+sudo dpkg -i CapsLockX-setup-linux-x86_64.deb
+```
 
-# Or manual install
-tar xzf CapsLockX-linux-x86_64.tar.gz
+Or without a package, with [CapsLockX-portable-linux-x86_64.tar.gz](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-portable-linux-x86_64.tar.gz):
+
+```bash
+tar xzf CapsLockX-portable-linux-x86_64.tar.gz
 sudo cp CapsLockX-*/clx /usr/local/bin/
 ```
 
-Linux requires `evdev` access. Run as root or add your user to the `input` group:
+CapsLockX reads the keyboard and creates a virtual one, and your user needs the right to do both. Create the file `/etc/udev/rules.d/99-capslockx.rules`:
+
+```
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
+KERNEL=="event[0-9]*", SUBSYSTEM=="input", GROUP="input", MODE="0660"
+```
+
+Then load the rules and join the group:
+
 ```bash
+sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG input $USER
 # Log out and back in for the group change to take effect
 ```
 
-## Install a specific version
+From then on **every program that you start can read your keyboard**, not only CapsLockX. If you do not want that, do not use the Linux version yet.
 
-```bash
-# Unix
-CLX_VERSION=v2.0.0-beta.1 curl -fsSL .../install.sh | bash
-
-# Windows
-$env:CLX_VERSION="v2.0.0-beta.1"; irm .../install.ps1 | iex
-```
+Start it with `clx` in a terminal. `Ctrl+C` in that terminal ends it.
 
 ## Build from source
 
+You need [Rust](https://rustup.rs).
+
 ```bash
-git clone https://github.com/snolab/CapsLockX.git
+git clone --filter=blob:none https://github.com/snolab/CapsLockX.git   # leaves out old large files
 cd CapsLockX
 
-# macOS
-./build.sh
+# macOS: installs CMake if it is missing, then builds, signs and starts the app
+./scripts/setup-mac.sh
 
 # Windows
 cd rs && cargo build -p capslockx-windows --release
@@ -93,16 +135,42 @@ cd rs && cargo build -p capslockx-linux --release
 
 ## Uninstall
 
+End CapsLockX first: choose **Quit** in the menu of its icon, on Linux press `Ctrl+C` in its terminal.
+
+[Privacy](privacy.md) lists every place where CapsLockX keeps data.
+
 ### Windows
-- **Setup.exe**: Control Panel → Add/Remove Programs → CapsLockX → Uninstall
-- **Portable**: run `uninstall.ps1` or delete the folder and remove from PATH
 
-### macOS / Linux
-```bash
-sudo rm /usr/local/bin/clx
-```
+- **Setup.exe**: Settings → Apps → CapsLockX → Uninstall.
+- **Portable zip**: delete the folder.
 
-### Debian/Ubuntu
+Two things stay. Delete them yourself if you want them gone:
+
+- your settings: the folder `%APPDATA%\CapsLockX`
+- the start at login, if you switched it on. Run this in a terminal as administrator:
+
+  ```powershell
+  schtasks /delete /tn CapsLockX_Rust /f
+  ```
+
+### macOS
+
+1. Delete `CapsLockX` from the Applications folder.
+2. Delete the settings, recordings, speech models and logs:
+
+   ```bash
+   rm -f ~/Library/LaunchAgents/com.snomiao.capslockx.plist
+   rm -rf ~/Library/Application\ Support/CapsLockX ~/.capslockx ~/Library/Caches/capslockx ~/Library/Logs/CapsLockX
+   ```
+
+3. Remove CapsLockX from the lists in **System Settings → Privacy & Security**.
+4. Restart the Mac. That removes the temporary files and the old log.
+
+### Linux
+
 ```bash
-sudo dpkg -r capslockx
+sudo dpkg -r capslockx                           # installed from the .deb
+sudo rm /usr/local/bin/clx                       # installed from the .tar.gz
+sudo rm /etc/udev/rules.d/99-capslockx.rules
+sudo gpasswd -d $USER input                      # leave the input group
 ```

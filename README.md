@@ -2,11 +2,14 @@
 
 > Hold `CapsLock` or `Space` + a key. Navigate without leaving home row, dictate by voice, let an LLM drive your computer.
 
-**CapsLockX** is a cross-platform keyboard productivity layer in Rust. The original AutoHotkey 1.x script (Windows only) lives on in the [`legacy` branch](https://github.com/snolab/CapsLockX/tree/legacy); the `main` branch here is the 2.0 ground-up rewrite that runs on macOS, Linux, and Windows.
+**CapsLockX** is a cross-platform keyboard productivity layer in Rust. The original AutoHotkey 1.x script (Windows only) lives on as [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0); the `main` branch here is the 2.0 ground-up rewrite that runs on macOS and Windows, and experimentally on Linux.
 
 - 🌐 [capslockx.com](https://capslockx.com) — landing site
 - 📖 [snolab.github.io/CapsLockX](https://snolab.github.io/CapsLockX/) — docs (multi-language)
-- 📜 [Core trigger behaviors spec](https://snolab.github.io/CapsLockX/#/./2026-05-15-core-behaviors.html)
+- ⌨️ [All keys, per system](./docs/keys.md)
+- 🛟 [Help](./docs/help.md) — how to stop it, and what to do when something does not work
+- 🔒 [Privacy](./docs/privacy.md) — no telemetry; what is stored and what is sent
+- 📜 [Core trigger behaviors spec](https://snolab.github.io/CapsLockX/2026-05-15-core-behaviors.html)
 
 [![GitHub license](https://img.shields.io/github/license/snolab/CapsLockX)](./LICENSE.md)
 ![GitHub top language](https://img.shields.io/github/languages/top/snolab/CapsLockX)
@@ -24,17 +27,19 @@
 | `Space+HJKL` | Editing | Vim-style cursor motion (← ↓ ↑ →) |
 | `Space+YUIO` | Editing | Home / PageDown / PageUp / End |
 | `Space+G` / `Space+T` / `Space+N`/`P` | Editing | Enter / Delete / Tab / Shift+Tab |
-| `Space+WASD` / `QE` / `RF` | Mouse | Move (accelerated) / left+right click / scroll up+down |
-| `Space+Z` / `X` / `C` | Windows | Cycle / close / tile (Shift modifies) |
-| `Space+Alt+C` | Windows | Swap and save C / Shift+C modes, then arrange once using the new default |
-| `Space+1`–`9` | Windows | Switch virtual desktop |
-| `Space+V` | **AI** | Voice dictation (local STT + optional LLM polish) |
-| `Space+B` | **AI** | Brainstorm chat overlay |
-| `Space+M` | **AI** | LLM agent operates the UI |
-| `Space+CapsLock` (chord) | — | Lock into CLX mode until tapped again |
-| `Esc` | — | Dismiss overlays / kill running agent |
+| `Space+WASD` / `QE` / `RF` | Mouse | Move (accelerated) / right+left click / scroll up+down |
+| `Space+Z` / `X` / `C` | Windows | Cycle / close / tile (Shift modifies); on Linux only `X` |
+| `Space+Alt+C` | Windows | Swap and save C / Shift+C modes, then arrange once using the new default (since 2.2 beta) |
+| `Space+1`–`9` | Windows | Switch virtual desktop (Windows only) |
+| `Space+V` | **AI** | Voice dictation (macOS, needs [otoji](https://github.com/snomiao/otoji)) |
+| `Space+B` | **AI** | Brainstorm chat overlay (macOS, needs [Ollama](https://ollama.com)) |
+| `Space+M` | **AI** | Agent mode: shows a message only for now, use `clx agent` (macOS) |
+| `Space+CapsLock` (chord) | — | Lock into CLX mode until tapped again; while both are held, `1`–`0`, `-`, `=` are F1–F12 |
+| `Esc` | — | Dismiss overlays |
 
-CapsLock and Space are fully interchangeable as triggers. See the [trigger behaviors spec](https://snolab.github.io/CapsLockX/#/./2026-05-15-core-behaviors.html) for every edge case.
+CapsLock does the same as Space in this table. **Start with CapsLock**: it waits for the second key as long as you like, while Space needs it within 0.2 seconds, or it types spaces. The trigger goes down before Shift, Ctrl, Alt or Cmd.
+
+[All keys](./docs/keys.md) has a column for each system. The [trigger behaviors spec](https://snolab.github.io/CapsLockX/2026-05-15-core-behaviors.html) has the details.
 
 ---
 
@@ -42,43 +47,42 @@ CapsLock and Space are fully interchangeable as triggers. See the [trigger behav
 
 | Platform | Status | Adapter |
 |---|---|---|
-| **macOS** (Apple Silicon & Intel) | ✅ Available | `rs/adapters/macos` — CGEventTap + AppKit, code-signed binary |
-| **Linux** (Wayland & X11) | ✅ Available | `rs/adapters/linux` — evdev + uinput |
-| **Windows** (1.x AHK) | ✅ Available | [`legacy` branch](https://github.com/snolab/CapsLockX/tree/legacy) |
-| **Windows** (2.x Rust) | 🚧 In progress | `rs/adapters/windows` |
+| **macOS** (Apple Silicon & Intel) | ✅ Available | `rs/adapters/macos` — CGEventTap + AppKit, ad-hoc signed (no paid Apple certificate yet) |
+| **Windows** (2.x Rust, 10 and 11, x86_64) | ✅ Available | `rs/adapters/windows` — WH_KEYBOARD_LL + SendInput |
+| **Linux** (Wayland & X11, x86_64) | 🧪 Experimental: digits, `Esc` and punctuation cannot be typed while it runs | `rs/adapters/linux` — evdev + uinput |
+| **Windows** (1.x AHK) | Old version | [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0) |
 | **Browser** (WASM demo) | 🧪 Experimental | `rs/adapters/browser` |
 
 ---
 
 ## Quick start
 
+The one-line install scripts, npm and Chocolatey are not usable at the moment. Please download a file.
+
 ### macOS
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | bash
-clx                 # forks to background
-```
+1. Run `brew install openssl@3`. The 2.1.0 files need this library from [Homebrew](https://brew.sh).
+2. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
+3. Start CapsLockX from the Applications folder.
 
-Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). For `Space+V` voice features, also grant **Microphone**.
+Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). macOS 27 gives it [another name](./docs/installation.md#permissions). `Space+V` also needs **Microphone**: otoji asks for it, or CapsLockX if otoji is not installed.
 
-### Linux
+### Windows
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | bash
-clx
-```
+1. Download and open [CapsLockX-setup-windows-x86_64.exe](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-windows-x86_64.exe). Windows may warn you, because CapsLockX has no paid certificate yet: choose **More info**, then **Run anyway**.
+2. Start CapsLockX from the Start menu.
 
-### Windows 1.x (AutoHotkey)
+### Linux (experimental)
 
-```powershell
-irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
-```
+Download [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb). It needs a permission rule first, and digits, `Esc` and punctuation cannot be typed while it runs. Read [the Linux section](./docs/installation.md#linux) before you start it.
 
-See [docs/installation.md](./docs/installation.md) for portable zips, Chocolatey, npm, and source builds.
+See [docs/installation.md](./docs/installation.md) for the portable zip, permissions, source builds and how to uninstall.
 
 ---
 
 ## AI features
+
+These work only on a Mac, with the app from the `.pkg` or `.zip` file. To type what you say, `Space+V` needs the separate program [otoji](https://github.com/snomiao/otoji); without it, a tap shows live subtitles only. The Gemini fallback works only if you give it a key. [Privacy](./docs/privacy.md) says what each feature sends.
 
 ### `Space+V` — Voice dictation
 
@@ -91,11 +95,13 @@ Hold to talk push-to-talk style, tap to leave it on. The pipeline:
 
 ### `Space+B` — Brainstorm chat
 
-Streaming overlay panel to Gemini / OpenAI / Anthropic / Ollama / MLX. History preserved between sessions.
+Ask a question, and the answer appears in an overlay panel. It needs [Ollama](https://ollama.com) running on your Mac; cloud keys from Preferences are not used yet. The answer is also read aloud by a cloud voice, so its text leaves your Mac. The history is kept between sessions only if you tick "Keep histories".
 
-### `Space+M` (or `clx agent`) — LLM agent
+### `clx agent` — LLM agent
 
-Describe a task; the agent reads your screen (Apple Vision OCR + AX tree) and operates the UI via the CLX command language:
+`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. In 2.1.0 you must also have saved Preferences once; later versions take the key from Preferences too.
+
+Describe a task; the agent reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates the UI via the CLX command language:
 
 ```
 k a              tap key 'a'
@@ -106,17 +112,17 @@ wf "Save" 3s     wait up to 3 s for "Save" in the AX tree
 scan ID x y w h dark>N { k key }   60 Hz pixel reflex
 ```
 
-CLI without entering FN mode:
+The app installs no `clx` command, so use `/Applications/CapsLockX.app/Contents/MacOS/clx` instead of `clx`. `Ctrl+C` stops the agent.
 
 ```bash
 clx agent --tree                    # AX tree of frontmost app
 clx agent --prompt "open notes and write today's date"
 clx dino                            # auto-play Chrome Dino
 clx observe                         # screenshot + Gemini Vision description
-clx ocr                             # Apple Vision OCR
+clx ocr                             # Apple Vision OCR (needs Python with pyobjc-framework-Vision)
 ```
 
-The system prompt is editable at [`skills/clx-agent/SKILL.md`](./skills/clx-agent/SKILL.md) — no rebuild needed.
+In a source checkout, the system prompt is editable at [`skills/clx-agent/SKILL.md`](./skills/clx-agent/SKILL.md) — no rebuild needed.
 
 ---
 
@@ -132,13 +138,13 @@ rs/
   adapters/
     macos/                 CGEventTap hook + CGEventPost output + AppKit FFI
     linux/                 evdev hook + uinput output
-    windows/               WH_KEYBOARD_LL + SendInput (WIP)
+    windows/               WH_KEYBOARD_LL + SendInput
     browser/               WASM + Web APIs (experimental)
 lib/
   otoji/                   voice/STT/TTS engine (submodule)
   capslockx.com/           landing site (submodule)
 docs/                      docsify site, mirrored to snolab.github.io/CapsLockX
-skills/clx-agent/          agent system prompt + tool docs (editable at runtime)
+skills/clx-agent/          agent system prompt + tool docs (editable at runtime in a checkout)
 ```
 
 ---
@@ -171,10 +177,12 @@ does not. After setting up signing, grant permissions once for the new identity.
 
 ```bash
 cd rs && cargo build -p capslockx-linux --release
-sudo target/release/capslockx-linux        # uinput needs root or input group
+target/release/capslockx
 ```
 
-### Windows (2.x Rust, WIP)
+It needs the [permission rule](./docs/installation.md#linux) for the keyboard and uinput.
+
+### Windows
 
 ```powershell
 cd rs && cargo build -p capslockx-windows --release
@@ -186,12 +194,9 @@ Binary: `rs/target/release/clx.exe`.
 
 ## Docs in your language
 
-- 🇬🇧 **[English](./docs/README.en.md)** (recommended)
-- 🇨🇳 **[简体中文](./docs/README.zh.md)**
-- 🇯🇵 **[日本語](./docs/README.ja.md)**
-- 🇫🇷 **[Français](./docs/README.fr.md)**
-- 🇪🇸 **[Español](./docs/README.es.md)**
-- 🇷🇺 **[Русский](./docs/README.ru.md)**
+- 🇬🇧 **[English](./docs/README.md)** — 2.x. The [long English guide](./docs/README.en.md) is mostly about 1.x.
+- 🇨🇳 **[简体中文](./docs/README.zh.md)** — 1.x
+- 🇯🇵 **[日本語](./docs/README.ja.md)** — 1.x
 
 The docs site at [snolab.github.io/CapsLockX](https://snolab.github.io/CapsLockX/) has a sidebar, search, and deeper material on architecture / agent / roadmap.
 
@@ -201,8 +206,8 @@ The docs site at [snolab.github.io/CapsLockX](https://snolab.github.io/CapsLockX
 
 PRs welcome. Before opening one:
 
-- Read [`CLAUDE.md`](./CLAUDE.md) for the project's conventions (build, voice rules, agent language, macOS permission hazards).
-- For Rust changes: `cargo fmt && cargo clippy --workspace --all-targets` should be clean.
+- Read [CONTRIBUTING.md](./CONTRIBUTING.md) for the folders, the build and the tests, and [`CLAUDE.md`](./CLAUDE.md) for the project's conventions (build, voice rules, agent language, macOS permission hazards).
+- For Rust changes: run `cargo fmt` on the files that you changed, and add no new `cargo clippy` warnings.
 - For UI/voice features: include a brief test plan since unit tests don't cover them.
 
 Issues and feature requests: <https://github.com/snolab/CapsLockX/issues>.
