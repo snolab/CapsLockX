@@ -193,6 +193,19 @@ struct WindowEntry {
     display_id: u32, // CGDirectDisplayID of the screen this window is on
     cx: f64,         // center X in global screen coordinates
     cy: f64,         // center Y
+    arranges: bool,  // Space+C moves it, see `arranges`
+}
+
+/// Whether Space+C gives a window of this kind its own place. Bubbles, find bars,
+/// panels and dialogs belong to another window, so they stay where they are. Chrome
+/// reports its bubbles ("Restore pages?") as `AXUnknown` windows of a fixed size;
+/// frameless windows of other apps can be `AXUnknown` too, but those can be resized.
+fn arranges(subrole: &str, resizable: bool) -> bool {
+    match subrole {
+        "AXStandardWindow" | "" => true,
+        "AXDialog" | "AXSystemDialog" | "AXFloatingWindow" | "AXSystemFloatingWindow" => false,
+        _ => resizable,
+    }
 }
 
 /// Bucket size for position-based window ordering (pixels).
@@ -361,7 +374,12 @@ unsafe fn ax_windows_for_pid(pid: i32) -> Option<(AXUIElementRef, *mut std::ffi:
 
 /// Get the title of an AX window element.
 unsafe fn ax_window_title(win: *mut std::ffi::c_void) -> String {
-    let attr = CFString::new("AXTitle");
+    ax_string_attr(win, "AXTitle")
+}
+
+/// Read a text AX attribute. Empty on any error or when it is absent.
+unsafe fn ax_string_attr(win: *mut std::ffi::c_void, attr: &str) -> String {
+    let attr = CFString::new(attr);
     let mut value: *mut std::ffi::c_void = std::ptr::null_mut();
     let err = AXUIElementCopyAttributeValue(
         win,
@@ -380,7 +398,7 @@ unsafe fn ax_window_title(win: *mut std::ffi::c_void) -> String {
         ) -> *const std::ffi::c_char = std::mem::transmute(objc_msgSend as *const ());
         f(value, sel_utf8)
     };
-    let title = if !cstr.is_null() {
+    let text = if !cstr.is_null() {
         std::ffi::CStr::from_ptr(cstr)
             .to_string_lossy()
             .into_owned()
@@ -388,7 +406,22 @@ unsafe fn ax_window_title(win: *mut std::ffi::c_void) -> String {
         String::new()
     };
     CFRelease(value as *const _);
-    title
+    text
+}
+
+/// Whether the size of an AX window can be changed.
+unsafe fn ax_resizable(win: *mut std::ffi::c_void) -> bool {
+    extern "C" {
+        fn AXUIElementIsAttributeSettable(
+            element: AXUIElementRef,
+            attribute: CFStringRefRaw,
+            settable: *mut u8,
+        ) -> i32;
+    }
+    let attr = CFString::new("AXSize");
+    let mut settable = 0;
+    let name = attr.as_concrete_TypeRef() as CFStringRefRaw;
+    AXUIElementIsAttributeSettable(win as AXUIElementRef, name, &mut settable) == 0 && settable != 0
 }
 
 /// Determine which display contains the given point (center of a window).
@@ -528,6 +561,10 @@ unsafe fn collect_windows_for_pid(
                     display_id,
                     cx,
                     cy,
+                    arranges: arranges(
+                        &ax_string_attr(win as *mut _, "AXSubrole"),
+                        ax_resizable(win as *mut _),
+                    ),
                 });
             }
         }
@@ -869,14 +906,14 @@ unsafe fn find_ax_window(
     std::ptr::null()
 }
 
-/// Collect AXUIElementRef handles for all titled windows on the given display,
-/// sorted by (pid, window_id) for stable ordering (same order as cycle_windows).
+/// Collect AXUIElementRef handles for the windows to arrange on the given display,
+/// with their CGWindowIDs, in the configured order.
 /// The returned refs are retained — caller must CFRelease each one.
 /// Takes a pre-built window list to avoid a redundant list_all_windows() call.
 fn get_all_ax_window_refs_stable(
     display_id: u32,
     all_windows: &[WindowEntry],
-) -> Vec<AXUIElementRef> {
+) -> Vec<(AXUIElementRef, u32)> {
     unsafe {
         extern "C" {
             fn CFRetain(cf: *const std::ffi::c_void) -> *const std::ffi::c_void;
@@ -884,19 +921,19 @@ fn get_all_ax_window_refs_stable(
 
         let mut entries: Vec<WindowEntry> = all_windows
             .iter()
-            .filter(|w| w.display_id == display_id)
+            .filter(|w| w.display_id == display_id && w.arranges)
             .cloned()
             .collect();
         sort_windows_by_order(&mut entries, &get_arrange_order());
 
-        let mut refs: Vec<AXUIElementRef> = Vec::new();
+        let mut refs: Vec<(AXUIElementRef, u32)> = Vec::new();
 
         for entry in &entries {
             if let Some((app_ref, arr, count)) = ax_windows_for_pid(entry.pid as i32) {
                 let win = find_ax_window(arr as CFArrayRef, count, entry);
                 if !win.is_null() {
                     CFRetain(win);
-                    refs.push(win as AXUIElementRef);
+                    refs.push((win as AXUIElementRef, entry.window_id));
                 }
                 CFRelease(arr as *const _);
                 CFRelease(app_ref as *const _);
@@ -1934,6 +1971,7 @@ impl Platform for MacPlatform {
         }
 
         let mut frames: Vec<(AXUIElementRef, f64, f64, f64, f64)> = Vec::new();
+        let mut frame_wids: Vec<u32> = Vec::new();
 
         for (&display_id, _display_windows) in &displays {
             let t_ax = Instant::now();
@@ -1950,6 +1988,7 @@ impl Platform for MacPlatform {
             }
 
             let (ax, ay, aw, ah) = visible_work_area_for_display(display_id);
+            frame_wids.extend(windows.iter().map(|(_, wid)| wid));
 
             match mode {
                 ArrangeMode::Stacked => {
@@ -1959,7 +1998,7 @@ impl Platform for MacPlatform {
                     let dx = 72.0_f64.min(aw / n as f64);
                     let dy = (48.0_f64 * 2.0 / 3.0).min(ah / n as f64);
                     let h = (ah / 2.0).max(ah - 2.0 * dy - (n as f64 - 2.0) * dy + dy);
-                    for (k, win) in windows.iter().enumerate() {
+                    for (k, (win, _)) in windows.iter().enumerate() {
                         let x = ax + dx * k as f64;
                         let y = ay + dy * k as f64;
                         let w = (ax + aw) - x; // right edge pinned to display right edge
@@ -1978,7 +2017,7 @@ impl Platform for MacPlatform {
                     let rows = (n + cols - 1) / cols;
                     let cell_w = aw / cols as f64;
                     let cell_h = ah / rows as f64;
-                    for (k, win) in windows.iter().enumerate() {
+                    for (k, (win, _)) in windows.iter().enumerate() {
                         let col = k % cols;
                         let row = k / cols;
                         let x = ax + col as f64 * cell_w;
@@ -2018,21 +2057,11 @@ impl Platform for MacPlatform {
         // Current window = topmost, then alternating next/prev neighbors.
         // Example: windows [0,1,2,3,4], current=2 → raise order: 0,4,1,3,2 (2 raised last = top)
         //
-        // Find current window from cycle state.
+        // The cycle also has windows that are not arranged, so match by window ID.
         let n = frames.len();
         let current_idx = restore_entry
             .as_ref()
-            .and_then(|_e| {
-                // Use the cycle state index if valid
-                if let Ok(guard) = CYCLE.lock() {
-                    if let Some(ref s) = *guard {
-                        if s.index < n {
-                            return Some(s.index);
-                        }
-                    }
-                }
-                None
-            })
+            .and_then(|e| frame_wids.iter().position(|wid| *wid == e.window_id))
             .unwrap_or(0);
 
         // Build raise order: farthest from current first, current last (topmost).
@@ -2397,5 +2426,21 @@ mod movement_tests {
         assert_eq!(kind(0b010), CGEventType::RightMouseDragged as u32);
         assert_eq!(kind(0b100), CGEventType::OtherMouseDragged as u32);
         assert_eq!(kind(0b111), CGEventType::LeftMouseDragged as u32);
+    }
+}
+
+#[cfg(test)]
+mod arrange_tests {
+    use super::arranges;
+
+    #[test]
+    fn only_real_windows_are_arranged() {
+        assert!(arranges("AXStandardWindow", true));
+        assert!(arranges("AXStandardWindow", false), "Calculator");
+        assert!(arranges("AXUnknown", true), "a frameless window");
+        assert!(arranges("", false), "the app did not answer");
+        assert!(!arranges("AXUnknown", false), "Chrome's \"Restore pages?\"");
+        assert!(!arranges("AXDialog", true));
+        assert!(!arranges("AXFloatingWindow", true));
     }
 }
