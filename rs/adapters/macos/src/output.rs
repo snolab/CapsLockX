@@ -1725,15 +1725,6 @@ impl Platform for MacPlatform {
                 t0.elapsed().as_millis(),
                 windows.len()
             );
-            // Diagnostic: dump each entry so we can catch invisible/phantom
-            // windows sneaking into the cycle. Temporary — remove once the
-            // "clx+z goes to an invisible window" report is resolved.
-            for (i, w) in windows.iter().enumerate() {
-                eprintln!(
-                    "[clx+z]   [{i}] pid={} wid={} disp={} pos=({:.0},{:.0}) title={:?}",
-                    w.pid, w.window_id, w.display_id, w.cx, w.cy, w.title
-                );
-            }
             if windows.is_empty() {
                 return;
             }

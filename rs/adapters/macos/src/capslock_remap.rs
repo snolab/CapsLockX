@@ -134,8 +134,9 @@ fn install_cleanup_handlers() {
 }
 
 extern "C" fn signal_handler(sig: i32) {
-    // Best-effort. fork+exec+wait are async-signal-safe per POSIX; the
-    // alternative is a stale remap until reboot.
+    // Best-effort. fork+exec+wait are async-signal-safe per POSIX, but `Command`
+    // also allocates memory, which is not. The alternative is a stale remap until
+    // reboot.
     if APPLIED.swap(false, Ordering::SeqCst) {
         let _ = std::process::Command::new("hidutil")
             .args(["property", "--set", RESET_JSON])

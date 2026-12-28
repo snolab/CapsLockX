@@ -68,7 +68,7 @@ unsafe fn msg1_ptr(obj: *mut c_void, sel: *mut c_void, arg: *mut c_void) -> *mut
 
 /// Create an NSImage from raw PNG bytes, sized to 18x18 for the menu bar.
 /// If `template` is true, the image adapts to dark/light menu bar colors.
-unsafe fn nsimage_from_bytes_ex(bytes: &[u8], template: bool) -> *mut c_void {
+unsafe fn nsimage_from_bytes(bytes: &[u8], template: bool) -> *mut c_void {
     // NSData *data = [NSData dataWithBytes:bytes length:len];
     let nsdata_cls = cls(b"NSData\0");
     let sel_data = sel(b"dataWithBytes:length:\0");
@@ -117,9 +117,21 @@ unsafe fn nsimage_from_bytes_ex(bytes: &[u8], template: bool) -> *mut c_void {
     img
 }
 
-/// Convenience: create a template image (adapts to dark/light).
-unsafe fn nsimage_from_bytes(bytes: &[u8]) -> *mut c_void {
-    nsimage_from_bytes_ex(bytes, true)
+/// The menu bar picture for one state, made once and kept for the whole run.
+/// Null if it cannot be made. Main thread.
+unsafe fn icon(active: bool) -> *mut c_void {
+    static WHITE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static BLUE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    let (kept, bytes) = if active {
+        (&BLUE, ICON_BLUE)
+    } else {
+        (&WHITE, ICON_WHITE)
+    };
+    if kept.load(Ordering::Acquire).is_null() {
+        // Blue is not a template, or its colour would not show.
+        kept.store(nsimage_from_bytes(bytes, !active), Ordering::Release);
+    }
+    kept.load(Ordering::Acquire)
 }
 
 /// Create an NSString from a Rust string slice.
@@ -278,7 +290,7 @@ pub fn setup_tray() {
         STATUS_ITEM.store(item, Ordering::Release);
 
         // Set the initial icon (white = inactive).
-        let img = nsimage_from_bytes(ICON_WHITE);
+        let img = icon(false);
         if !img.is_null() {
             // [item.button setImage:img];
             let button = msg0(item, sel(b"button\0"));
@@ -503,7 +515,7 @@ pub fn update_tray_icon(active: bool) {
                 if item.is_null() {
                     return;
                 }
-                let img = nsimage_from_bytes_ex(ICON_BLUE, false); // not template — show blue color
+                let img = icon(true);
                 if img.is_null() {
                     return;
                 }
@@ -520,7 +532,7 @@ pub fn update_tray_icon(active: bool) {
                 if item.is_null() {
                     return;
                 }
-                let img = nsimage_from_bytes(ICON_WHITE);
+                let img = icon(false);
                 if img.is_null() {
                     return;
                 }
