@@ -273,7 +273,14 @@ jobs:
       # otoji submodule's release artifacts are wired in.
       - name: Build full variant
         working-directory: rs
-        run: cargo build -p capslockx-macos --release --bin capslockx --features full
+        # sherpa-rs-sys copies its dylibs into target/release/deps. It does not create
+        # that folder, and since Rust 1.100 Cargo does not either. It also panics on
+        # a read-only copy that rust-cache restored, so drop those first.
+        run: |
+          mkdir -p target/release/deps
+          rm -f target/release/deps/libonnxruntime*.dylib target/release/deps/libsherpa*.dylib \
+                target/release/libonnxruntime*.dylib target/release/libsherpa*.dylib
+          cargo build -p capslockx-macos --release --bin capslockx --features full
 
       - name: Bundle dylibs + sign full
         # The full binary links @rpath/libonnxruntime.*.dylib and
@@ -293,7 +300,9 @@ jobs:
         # Without bundling it, packaged builds silently lose OCR enrichment
         # that local build.sh users get for free.
         run: |
-          swiftc -O -o clx-ocr rs/adapters/macos/src/bin/clx-ocr.swift
+          # Without a target it would need the macOS of this runner. 13.4 is what
+          # the ONNX Runtime needs, as in scripts/package-mac.sh.
+          swiftc -O -target arm64-apple-macos13.4 -o clx-ocr rs/adapters/macos/src/bin/clx-ocr.swift
           codesign -s - --force --identifier "com.snomiao.capslockx.ocr" clx-ocr
 
       - name: Create .dmg (setup variant)

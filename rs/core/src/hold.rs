@@ -545,9 +545,9 @@ mod tests {
     #[test]
     fn nothing_is_pressed_when_the_owner_moves_before_the_start() {
         let p = at(0, 0);
-        let begin = Instant::now();
+        // On the way, not after a fixed time: a quick hand can press before that.
         let owner = || {
-            if begin.elapsed() > Duration::from_millis(200) {
+            if p.cursor_pos() != Some((0, 0)) {
                 *p.cursor.lock().unwrap() = Some((90, 300));
             }
             Ok(())
