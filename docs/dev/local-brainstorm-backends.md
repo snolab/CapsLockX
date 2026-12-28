@@ -1,11 +1,13 @@
 # Local Brainstorm Backends — Dropping the Ollama Dependency
 
+> **Status (2026-12-25):** option C was built on 2026-07-05 as the core feature `local-llm` (`rs/core/src/local_gguf.rs`, commit `a2a91ec`), but no release turns it on. The chat still needs Ollama.
+
 **Status:** design note · **Scope:** the text LLM behind `clx+B` (brainstorm) on
 Windows/macOS · **Question:** can we run local-first *without* requiring the user
 to install Ollama, and what do the alternative runtimes actually cost?
 
 > This is about the **text** LLM (chat/brainstorm). For the **vision/agent**
-> model zoo (screenshots → actions), see [LOCAL-AGENT-MODELS.md](/agent/LOCAL-AGENT-MODELS.md).
+> model zoo (screenshots → actions), see [LOCAL-AGENT-MODELS.md](../agent/LOCAL-AGENT-MODELS.md).
 
 ---
 
@@ -194,7 +196,7 @@ provider detection, GGUF tiering, and default routing.
 
 ## See also
 
-- [LOCAL-AGENT-MODELS.md](/agent/LOCAL-AGENT-MODELS.md) — vision/agent model zoo + inference stacks
-- [WINDOWS-BRAINSTORM-LOCAL-FIRST.md](/agent/WINDOWS-BRAINSTORM-LOCAL-FIRST.md) — current Ollama-based design
+- [LOCAL-AGENT-MODELS.md](../agent/LOCAL-AGENT-MODELS.md) — vision/agent model zoo + inference stacks
+- [WINDOWS-BRAINSTORM-LOCAL-FIRST.md](../agent/WINDOWS-BRAINSTORM-LOCAL-FIRST.md) — current Ollama-based design
 - `core/src/local_llm.rs` — hardware probe, `recommend_model()`, Ollama bootstrap
 - `core/src/modules/brainstorm.rs` — the `clx+B` turn loop + readiness gate

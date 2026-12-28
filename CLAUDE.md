@@ -48,26 +48,26 @@ docs/agent/               — comprehensive design docs for the agent system
 | WASD | Mouse movement | mouse.rs |
 | V | Voice input (hold=listen, tap=toggle) | voice.rs |
 | B | Brainstorm AI chat | brainstorm.rs |
-| M | Agent (LLM controls computer) | agent.rs |
+| M | Agent mode: shows a message only for now, use `clx agent` | agent.rs |
 | Z | Window cycle (Shift+Z = reverse) | window_manager.rs |
 | X | Close tab (Shift=window, Ctrl+Alt=kill) | window_manager.rs |
 | C | Tile windows (Shift=side-by-side) | window_manager.rs |
 | 1-9 | Switch virtual desktop | virtual_desktop.rs |
-| ESC | Dismiss overlays / kill agent (bare, no trigger needed) | engine.rs |
+| ESC | Dismiss overlays (bare, no trigger needed). Does not stop a running `clx agent`, use Ctrl+C | engine.rs |
 | Ctrl+Cmd+Shift+T | Toggle system Dark Mode (global, no trigger needed) | engine.rs → dark_mode.rs |
 | Ctrl+Alt+Shift ×2 | Send focused window to back — escape full-screen RDP/VM (global, no trigger needed) | engine.rs → rdp_escape.rs |
 
 **Chord layer** — hold *both* triggers (CapsLock **and** Space) and the number
-row becomes function keys: `1`-`0`, `-`, `=` emit F1-F12 (`fn_row.rs`). Held
-modifiers decorate them, so CapsLock+Space+Alt+`4` is a real Alt+F4. A single
-trigger keeps the virtual-desktop bindings above. Tapping the chord with no
-other key toggles CLX lock, which latches when both triggers
-come *up*.
+row becomes function keys: `1`-`0`, `-`, `=` emit F1-F12 (`fn_row.rs`). On Windows
+and Linux held modifiers decorate them, so CapsLock+Space+Alt+`4` is a real Alt+F4.
+A single trigger keeps the virtual-desktop bindings above. The chord also toggles CLX
+lock, which latches when both triggers come *up*, even after an F-key.
 
 ## Build (macOS)
-Use `./build.sh`: it builds, copies, code-signs and restarts clx. The signature
-is ad hoc, so macOS ties Accessibility and Screen Recording to the exact binary.
-A rebuild that changes the binary can lose both grants.
+Use `./build.sh`: it builds, copies, code-signs and restarts clx. It signs with the
+local certificate "CapsLockX Dev" if there is one (`./scripts/setup-mac.sh --signing`
+makes it), and Accessibility and Screen Recording then survive a rebuild. Without it
+the signature is ad hoc, and a rebuild that changes the binary can lose both grants.
 ```bash
 ./build.sh
 ```
@@ -146,7 +146,6 @@ Space pressed while any modifier is held bypasses CLX mode and goes to the OS:
 - Shift+Space → IME switching
 - Ctrl+Space → IME switching (like AHK)
 - Cmd+Space → Spotlight
-```
 
 ## No Claude Artifacts
 Never publish lab pages, reports, or any HTML from this repo as a Claude Artifact (the `Artifact` tool), and never suggest it. Lab pages are viewed from the local server (`bun lab/serve.ts` → http://localhost:4550/lab/, or via portless at https://capslockx.localhost/lab/) or from the published site (capslockx.com/lab, deployed from `main`). Content lives in git only.

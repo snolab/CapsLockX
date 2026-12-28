@@ -48,17 +48,26 @@ docs/agent/               — comprehensive design docs for the agent system
 | WASD | Mouse movement | mouse.rs |
 | V | Voice input (hold=listen, tap=toggle) | voice.rs |
 | B | Brainstorm AI chat | brainstorm.rs |
-| M | Agent (LLM controls computer) | agent.rs |
+| M | Agent mode: shows a message only for now, use `clx agent` | agent.rs |
 | Z | Window cycle (Shift+Z = reverse) | window_manager.rs |
 | X | Close tab (Shift=window, Ctrl+Alt=kill) | window_manager.rs |
 | C | Tile windows (Shift=side-by-side) | window_manager.rs |
 | 1-9 | Switch virtual desktop | virtual_desktop.rs |
-| ESC | Dismiss overlays / kill agent (bare, no trigger needed) | engine.rs |
+| ESC | Dismiss overlays (bare, no trigger needed). Does not stop a running `clx agent`, use Ctrl+C | engine.rs |
+| Ctrl+Cmd+Shift+T | Toggle system Dark Mode (global, no trigger needed) | engine.rs → dark_mode.rs |
+| Ctrl+Alt+Shift ×2 | Send focused window to back — escape full-screen RDP/VM (global, no trigger needed) | engine.rs → rdp_escape.rs |
+
+**Chord layer** — hold *both* triggers (CapsLock **and** Space) and the number
+row becomes function keys: `1`-`0`, `-`, `=` emit F1-F12 (`fn_row.rs`). On Windows
+and Linux held modifiers decorate them, so CapsLock+Space+Alt+`4` is a real Alt+F4.
+A single trigger keeps the virtual-desktop bindings above. The chord also toggles CLX
+lock, which latches when both triggers come *up*, even after an F-key.
 
 ## Build (macOS)
-Use `./build.sh`: it builds, copies, code-signs and restarts clx. The signature
-is ad hoc, so macOS ties Accessibility and Screen Recording to the exact binary.
-A rebuild that changes the binary can lose both grants.
+Use `./build.sh`: it builds, copies, code-signs and restarts clx. It signs with the
+local certificate "CapsLockX Dev" if there is one (`./scripts/setup-mac.sh --signing`
+makes it), and Accessibility and Screen Recording then survive a rebuild. Without it
+the signature is ad hoc, and a rebuild that changes the binary can lose both grants.
 ```bash
 ./build.sh
 ```
@@ -87,6 +96,7 @@ Never chain implement → build → commit → push in one shot.
 ## Voice Module Rules
 - Do not suppress or gate mic STT: both mic and sys tracks must always run and produce output, even if system audio is playing. The user wants to see both transcriptions simultaneously.
 - Echo/bleed in the mic track is acceptable; do not add energy gates, mic suppression, or silence-feeding to VAD when sys audio is active.
+- **The microphone belongs to otoji, not clx.** `otoji listen` opens the input device itself (`rs/core/src/modules/voice_otoji.rs`), so the Microphone TCC grant is otoji's. clx must NOT request mic permission — do not re-add a `check_and_request_mic_permission`-style call in `main.rs`. clx only *reads* the mic mode (query-only `active_microphone_mode()` in `mic_mode.rs`) for the tray label / Voice Isolation tip; that opens nothing and needs no grant.
 
 ## STT polish chain
 Default: `min-chars:15,min-duration:5s,mlx:qwen2.5-3b,llm-corrector,raw`. The two leading pseudo-stages short-circuit the chain (return raw text immediately) on short voice commands, where LLM polish makes CER about 6× worse — see [`lib/otoji/docs/2026-05-14-polish-bench.md`](lib/otoji/docs/2026-05-14-polish-bench.md). Long dictation still flows through MLX/llm-corrector. Stages are parsed in `rs/core/src/modules/voice.rs::polish_stt_with_chain`; callers can override via the otoji settings panel. Existing user configs are auto-migrated on load (`lib/otoji/src/config.rs::apply_migrations`).
@@ -136,4 +146,6 @@ Space pressed while any modifier is held bypasses CLX mode and goes to the OS:
 - Shift+Space → IME switching
 - Ctrl+Space → IME switching (like AHK)
 - Cmd+Space → Spotlight
-```
+
+## No Claude Artifacts
+Never publish lab pages, reports, or any HTML from this repo as a Claude Artifact (the `Artifact` tool), and never suggest it. Lab pages are viewed from the local server (`bun lab/serve.ts` → http://localhost:4550/lab/, or via portless at https://capslockx.localhost/lab/) or from the published site (capslockx.com/lab, deployed from `main`). Content lives in git only.

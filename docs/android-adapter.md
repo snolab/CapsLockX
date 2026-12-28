@@ -1,6 +1,10 @@
 # Android Adapter — Feasibility Notes
 
-> Status: **not started** — recorded for future reference.
+> **Status (2026-12-25):** not started, design note of 2026-02-28. One thing in
+> it is no longer true: the core does **not** fit without changes. Since then it
+> brings sound, C code and two script engines along, even in the smallest build.
+> It must be split into a small key engine and the rest first.
+> Of the two phone systems, this is the realistic one.
 
 ## What's achievable
 
@@ -122,8 +126,8 @@ user-configurable. This is a config change, not an architecture change.
 
 ## What does NOT need to change
 
-- `capslockx-core` — zero changes; `Platform` trait and `ClxEngine` are already
-  platform-agnostic.
+- The `Platform` trait and `ClxEngine`; they are already platform-agnostic. (The
+  plan said "`capslockx-core` — zero changes". See the status on top.)
 - `AccModel2D` — the background ticker thread runs as-is on NDK.
 - All physics, module logic, and key suppression logic.
 

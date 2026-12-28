@@ -1,11 +1,11 @@
 # CapsLockX - 💻 Get Hacker's Keyboard. 像**黑客**一样操作电脑
 
+> 本页介绍的是旧版 1.x（AutoHotkey，仅 Windows，[v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0)）。当前版本是 2.x，请看：[概览](README.md)、[安装](installation.md)、[按键表](keys.md)（英文）。
+
 CapsLockX is a modular hotkey script engine based on AutoHotkey. Allows you to easily operate the computer efficiently like a hacker in a movie without leaving the keyboard with both hands . There are a lot of functions that you can understand at a touch and are super easy to use: editing enhancement, virtual desktop and window management, mouse simulation, in-app hotkey enhancement, JS mathematical expression calculation, and other super multi-functions are waiting for you to personally define.
 
 其他语言：
-**[English README](./README.md)**
-
-**[See Any Language Docs (Google Translated)](https://capslockx.snomiao.com/)**
+**[English README](./README.en.md)**
 
 ## <!-- zh-hans >
 
@@ -27,20 +27,15 @@ CapsLockX 是一款基于 AutoHotkey 的模块化热键脚本引擎。 让你可
 <!-- build and publish status -->
 
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/snolab/CapsLockX)
-[![gh-pages](https://github.com/snolab/CapsLockX/actions/workflows/gh-pages-release.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/gh-pages-release.yml)
 ![GitHub all releases](https://img.shields.io/github/downloads/snolab/CapsLockX/total)
 [![jsdelivr_GITHUB](https://data.jsdelivr.com/v1/package/gh/snolab/capslockx/badge)](https://www.jsdelivr.com/package/gh/snolab/capslockx)
 
 [![npm](https://img.shields.io/npm/v/capslockx)](https://www.npmjs.com/capslockx)
-[![npm publish](https://github.com/snolab/CapsLockX/actions/workflows/npm-publish.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/npm-publish.yml)
 ![npm](https://img.shields.io/npm/dt/capslockx)
 ![jsDelivr hits (npm)](https://img.shields.io/jsdelivr/npm/hy/capslockx)
 
 [![Chocolatey version](https://img.shields.io/chocolatey/v/capslockx)](https://community.chocolatey.org/packages/CapsLockX/)
-[![Chocolatey Publish](https://github.com/snolab/CapsLockX/actions/workflows/choco-push.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/choco-push.yml)
 [![Chocolatey Downloads](https://img.shields.io/chocolatey/dt/CapsLockX)](https://community.chocolatey.org/packages/CapsLockX/)
-
-<!-- [![Packages Test](https://github.com/snolab/CapsLockX/actions/workflows/package-test.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/package-test.yml) -->
 
 ---
 
@@ -50,7 +45,7 @@ CapsLockX 是一款基于 AutoHotkey 的模块化热键脚本引擎。 让你可
 
 CapsLockX 有四大核心功能： **窗口管理**，**鼠标模拟**、**方向键模拟**、应用内热键，本入门教程将带你学会前 3 大核心功能。
 
-首先获取 CapsLockX ：下载这个压缩包： [下载 JSDelivrCDN-发布程序包.zip](https://cdn.jsdelivr.net/gh/snolab/CapsLockX@gh-pages/CapsLockX-latest.zip)
+首先获取 CapsLockX ：下载这个压缩包： [下载 GitHub-发布程序包.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
 
 解压之后，打开 CapsLockX 文件夹内的 `CapsLockX.exe`，过掉简单的新手教程，然后按照以下左右手功能区的依次试用来了解 CapsLockX 的功能。
 
@@ -59,11 +54,11 @@ CapsLockX 启动之后，并**不会影响**你键盘其它按键的功能，以
 左手功能区：
 
 - 窗口管理：`CapsLockX + 1234567890` 切换到第 `n` 个虚拟桌面，`CapsLockX + ZXCV` 窗口操作（窗口切换、窗口关闭，窗口排列，透明置顶）。
-- 鼠标模拟功能：按 `CapsLockX + WASD` 鼠标移动（像玩游戏的时候操作人物移动一样简单），按 `CapsLockX + QE` 鼠标左右键点击，`CapsLockX + RF` 滚轮上下滑动。
+- 鼠标模拟功能：按 `CapsLockX + WASD` 鼠标移动（像玩游戏的时候操作人物移动一样简单），按 `CapsLockX + E` 鼠标左键点击，`CapsLockX + Q` 鼠标右键点击，`CapsLockX + RF` 滚轮上下滑动。
 
 右手功能区：
 
-- 方向键模拟：打开任意一个编辑器（比如记事本），按 `HJKL` 光标移动，`YOUI` 页面移动
+- 方向键模拟：打开任意一个编辑器（比如记事本），按 `CapsLockX + HJKL` 光标移动，`CapsLockX + YUIO` 为 Home、PageDown、PageUp、End
 
 上手之后，如果想了解更多功能，则可参考下方速查手册。
 
@@ -77,26 +72,20 @@ CapsLockX 启动之后，并**不会影响**你键盘其它按键的功能，以
 
 源码打包就是软件本体，无需编译，纯绿色便携软件解压即用。源码 + 程序包，推荐第一个（最快）。
 
-1. [下载 JSDelivrCDN-发布程序包.zip](https://cdn.jsdelivr.net/gh/snolab/CapsLockX@gh-pages/CapsLockX-latest.zip)
-1. [备选下载 CloudFlareCDN-发布程序包.zip](https://capslockx.snomiao.com/CapsLockX-latest.zip)
-1. [备选下载 GitHub-发布程序包.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
-1. [备选下载 GitHub-仓库程序包.zip](https://github.com/snolab/CapsLockX/archive/master.zip)
-1. [备选下载 BitBucket-仓库程序包.zip](https://bitbucket.org/snomiao/capslockx/get/master.zip)
-1. [备选下载 中国大陆用户-Gitee-仓库程序包.zip （需登录）](https://gitee.com/snomiao/CapslockX/repository/archive/master.zip)
+1. [下载 GitHub-发布程序包.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
+1. [备选下载 GitHub-仓库程序包.zip](https://github.com/snolab/CapsLockX/archive/refs/tags/v1.35.0.zip)
+1. [备选下载 中国大陆用户-Gitee-仓库程序包.zip （需登录）](https://gitee.com/snomiao/CapslockX/repository/archive/main.zip)
 
 解压后使用即可，启动与自启动的方法： 双击 `CapsLockX.exe` 即可启动脚本，如需添加启动项，请在开始菜单 - 运行输入 shell:startup 然后给本程序创建快捷方式，扔进去就可以了。
 
-#### 命令行方式安装（进阶用户推荐，可自动更新）🖥️ Install by command
+#### 命令行方式安装（进阶用户）🖥️ Install by command
 
-以下几种任选其一，大陆地区用户推荐第 4 个
+**npm 和 Chocolatey 目前不可用**（2026 年 12 月）。请使用上面的压缩包，或者 [v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0)。1.x 已经不再开发，新安装请用 [2.x](installation.md)。
 
-1. `npx capslockx@latest`, -- NPX 直接运行，可以一直运行最新版，推荐（需要安装 NodeJS ）
-2. `choco update capslockx && capslockx` -- [Chocolatey](https://community.chocolatey.org/packages/CapsLockX/) 安装可使用 cup 自动更新，推荐
-3. `npm i -g capslockx && npx capslockx` -- npm 全局安装
-4. `git clone https://gitee.com/snomiao/CapslockX && .\CapsLockX\CapsLockX.exe` -- 大陆源码包（绿色软件包）解压使用，中国大陆地区用户推荐
-5. `git clone https://github.com/snolab/CapsLockX && .\CapsLockX\CapsLockX.exe` -- github 源码包（绿色软件包）解压使用
-6. `winget capslockx` -- TODO #40
-7. `scoop capslockx` -- TODO #41
+以下几种任选其一，大陆地区用户推荐第 1 个
+
+1. `git clone https://gitee.com/snomiao/CapslockX && .\CapsLockX\CapsLockX.exe` -- 大陆源码包（绿色软件包）解压使用，中国大陆地区用户推荐
+2. `git clone https://github.com/snolab/CapsLockX && .\CapsLockX\CapsLockX.exe` -- github 源码包（绿色软件包）解压使用
 
 ## 使用手册 📖 - Usage Manual
 
@@ -389,8 +378,8 @@ Anki 操作增强
 | ---------- | --------------------- | -------------------------------- |
 | 全局(基本) | `CapsLockX + h j k l` | 上下左右 方向键                  |
 | 全局(基本) | `CapsLockX + y o`     | Home End                         |
-| 全局(基本) | `CapsLockX + u i`     | PageUp PageDown                  |
-| 全局(基本) | `CapsLockX + [ ]`     | Shift+Tab 和 Tab                 |
+| 全局(基本) | `CapsLockX + u i`     | PageDown PageUp                  |
+| 全局(基本) | `CapsLockX + p n`     | Shift+Tab 和 Tab                 |
 | 全局(基本) | `CapsLockX + g`       | 回车                             |
 | 全局(进阶) | `CapsLockX + t`       | Delete                           |
 | 全局(进阶) | `CapsLockX + hl`      | hl 一起按选择当前词              |
@@ -413,7 +402,7 @@ Anki 操作增强
 | 全局             | 右 Ctrl 按一下                        | 会按一下 Menu 弹出菜单             |
 | 全局             | 按住右 Menu                           | 会按住 Ctrl，此时可以与其它键组合  |
 | Win 键模拟启用后 | ] 按住同时，[ 按下                    | 相当于按 Win 键                    |
-| Win 键模拟启用后 | RAlt+\| 相当于按 Alt+Tab 只不过在右手 |
+| Win 键模拟启用后 | RAlt + \\                              | 相当于按 Alt+Tab 只不过在右手      |
 
 <!-- 模块文件名：CLX-MediaKeys.ahk-->
 
@@ -497,7 +486,7 @@ Anki 操作增强
 ## 效果图
 
 - Alt + Tab 管理窗口增强
-  ![02-插件-窗口增强_Alt+Tab+WASD管理窗口.gif](./02-插件-窗口增强_Alt+Tab+WASD管理窗口.gif)
+  ![02-插件-窗口增强_Alt+Tab+WASD管理窗口.gif](./media/02-插件-窗口增强_Alt+Tab+WASD管理窗口.gif)
 - CapsLockX + C 一键排列窗口（这 GIF 是旧版本录的看起来比较卡，新版本优化过 API 就不卡了）
   ![02-插件-窗口增强_一键排列窗口.gif](./media/02-插件-窗口增强_一键排列窗口.gif)
 
@@ -652,14 +641,12 @@ Ctrl + Alt + 同上，但一般为全局热键
 以下几个仓库同步更新：
 
 - GitHub: [https://github.com/snolab/CapsLockX](https://github.com/snolab/CapsLockX)
-- Gitee: [https://gitee.com/snomiao/CapslockX](https://gitee.com/snomiao/CapslockX)k
-- Bitbucket: [https://bitbucket.org/snomiao/capslockx](https://bitbucket.org/snomiao/capslockx)
+- Gitee: [https://gitee.com/snomiao/CapslockX](https://gitee.com/snomiao/CapslockX)
 - Gitlab: [https://gitlab.com/snomiao/CapsLockX/](https://gitlab.com/snomiao/CapsLockX/)
 
 文档地址 📄
 
-- 自动翻译文档 Netlify CDN：[https://capslockx.netlify.com](https://capslockx.netlify.com)
-- 自动翻译文档 CloudFlare CDN：[https://capslockx.snomiao.com](https://capslockx.snomiao.com)
+- [https://snolab.github.io/CapsLockX/](https://snolab.github.io/CapsLockX/)
 
 星图 ⭐️
 
@@ -705,10 +692,8 @@ CapsLockX 相关答疑直接进群 [@雪星](tencent://message?uin=997596439) �
 7. 💰 欢迎在此捐助 CapsLockX 的开发，每一笔捐赠都会记录到下方的列表中：
    - 爱发电 ⚡️：[https://afdian.net/@snomiao](https://afdian.net/@snomiao)
    - PAYPAL: [https://paypal.me/snomiao](https://paypal.me/snomiao)
-   - 支付宝捐助账号： [snomiao@gmail.com （点击查看二维码）](./支付宝捐助.png)
+   - 支付宝捐助账号： [snomiao@gmail.com （点击查看二维码）](支付宝捐助.png ':ignore')
    - ETH： [0xdc2eece11a9e09c8db921989e54b30375446e49e](https://etherscan.io/address/0xdc2eece11a9e09c8db921989e54b30375446e49e)
-
-- [发展路线](#发展路线-roadmap)
 
 ### 捐赠记录(截至 20210821) 📄 Donate Records
 
@@ -716,7 +701,7 @@ CapsLockX 相关答疑直接进群 [@雪星](tencent://message?uin=997596439) �
 | ---------- | -------------------------------- | ----------- | ----------- | -------------------------------------------------------------- |
 | 2021-06-19 | \*\*煜                           | Alipay QR   | +50.00 CNY  | 小小資助，支持獨立開發者                                       |
 | 2023-05-12 | 卡拉翁                           | 微信转账    | +200.00 CNY | 🫡 (敬礼)                                                      |
-| 2023-06-09 | [@andriasw](github.com/andriasw) | Alipay 转账 | +66.66 CNY  | for CapsLockX-mac, 66.66 is good (https://github.com/andriasw) |
+| 2023-06-09 | [@andriasw](https://github.com/andriasw) | Alipay 转账 | +66.66 CNY  | for CapsLockX-mac, 66.66 is good (https://github.com/andriasw) |
 | 2023-12-19 | 慧蛋                             | QQ 红包     | +45.00 CNY  | 请开发者喝咖啡                                                 |
 
 ### 鸣谢 🙏🏻 Thanks
@@ -751,77 +736,6 @@ CapsLockX 相关答疑直接进群 [@雪星](tencent://message?uin=997596439) �
 - [我是职场达人，AutoHotKey 让我成为职场超人 - 知乎](https://zhuanlan.zhihu.com/p/60372361)
 - [AutoHotKey 中文网专栏 - 知乎](https://www.zhihu.com/column/autoahk)
 - [电脑一族如何防治“鼠标手” - 陕西日报](http://www.sxjkjy.com/uploadfiles/files/2017062110481454.pdf)
-
-## 页尾目录 - Table of Contents
-
-- [CapsLockX - 💻 Get Hacker's Keyboard. 像**黑客**一样操作电脑](#capslockx----get-hackers-keyboard-像黑客一样操作电脑)
-  - [版本墙 - 徽章墙 📛 Badges](#版本墙---徽章墙--badges)
-  - [新手快速入门教程 📖 Tutorial](#新手快速入门教程--tutorial)
-    - [简易入门教程（读完这一小节，便算是入门了 CapsLockX 的使用 ）](#简易入门教程读完这一小节便算是入门了-capslockx-的使用-)
-  - [进阶参考手册 🦽 Manual](#进阶参考手册--manual)
-    - [安装与使用 🛠 Installation](#安装与使用--installation)
-      - [绿色便携程序包（新手适用，稳定版） 📦 Packaged Bins](#绿色便携程序包新手适用稳定版--packaged-bins)
-      - [命令行方式安装（进阶用户推荐，可自动更新）🖥️ Install by command](#命令行方式安装进阶用户推荐可自动更新️-install-by-command)
-  - [使用手册 📖 - Usage Manual](#使用手册----usage-manual)
-    - [基础操作](#基础操作)
-    - [模块说明](#模块说明)
-    - [多任务工作的噩梦 - Nightmares of Multitasking](#多任务工作的噩梦---nightmares-of-multitasking)
-      - [虚拟桌面概述：情景模式、工作桌面、娱乐桌面、项目分类……](#虚拟桌面概述情景模式工作桌面娱乐桌面项目分类)
-      - [Windows 窗口切换的用户体验提升 - Win+tab](#windows-窗口切换的用户体验提升---wintab)
-      - [TODO-Docs](#todo-docs)
-      - [焦点数量：活动窗口、默认活动窗口、……](#焦点数量活动窗口默认活动窗口)
-      - [多屏幕的利用 - Multi-screening](#多屏幕的利用---multi-screening)
-      - [4K 时代的窗口排列 - Window arrange with 4k screen](#4k-时代的窗口排列---window-arrange-with-4k-screen)
-        - [Linux 与 Mac 窗口的管理 - Window Manager in Linux and mac](#linux-与-mac-窗口的管理---window-manager-in-linux-and-mac)
-        - [Android 与 iOS 的窗口管理 - Window Manage in android](#android-与-ios-的窗口管理---window-manage-in-android)
-    - [编辑操作的困扰](#编辑操作的困扰)
-      - [键入区与编辑控制区的疏远](#键入区与编辑控制区的疏远)
-      - [并击的概念](#并击的概念)
-    - [图形界面的困扰](#图形界面的困扰)
-    - [人类的速度认知](#人类的速度认知)
-    - [软件的热键缺陷](#软件的热键缺陷)
-    - [便携键盘的可用性](#便携键盘的可用性)
-    - [帮助模块](#帮助模块)
-  - [本模块功能见下](#本模块功能见下)
-    - [Anki 增强模块](#anki-增强模块)
-  - [常用功能/特性](#常用功能特性)
-  - [说明](#说明)
-    - [Figma Enhanced](#figma-enhanced)
-  - [常用功能/特性](#常用功能特性-1)
-  - [说明](#说明-1)
-    - [OneNote 2016 - 2019 增强](#onenote-2016---2019-增强)
-  - [雪星喵常用功能](#雪星喵常用功能)
-  - [按键分布设计（开发中）](#按键分布设计开发中)
-  - [详细按键表 / CheatSheet](#详细按键表--cheatsheet)
-    - [编辑增强插件（ TG YUIO HJKL ） 🌟](#编辑增强插件-tg-yuio-hjkl--)
-    - [Surface 笔记本扩充功能键](#surface-笔记本扩充功能键)
-    - [媒体键模块](#媒体键模块)
-    - [模拟鼠标插件（ WASD QERF ）](#模拟鼠标插件-wasd-qerf-)
-  - [功能](#功能)
-  - [使用方法如下](#使用方法如下)
-  - [操作细节](#操作细节)
-    - [JavaScript 计算 (建议安装 NodeJS )](#javascript-计算-建议安装-nodejs-)
-    - [窗口增强插件 (CLX + 1234567890 ZXCV)](#窗口增强插件-clx--1234567890-zxcv)
-  - [功能简述](#功能简述)
-  - [效果图](#效果图)
-  - [使用方法如下 ( Alt+Tab 与 CapsLockX )](#使用方法如下--alttab-与-capslockx-)
-    - [快捷输入](#快捷输入)
-    - [番茄时钟](#番茄时钟)
-    - [锁屏自动息屏](#锁屏自动息屏)
-  - [过去与未来 🛰](#过去与未来-)
-    - [制作背景 ( 2017 年秋) 🍁 Background](#制作背景--2017-年秋--background)
-    - [发展路线 🛰️ RoadMap](#发展路线-️-roadmap)
-    - [组合键含义设计 ⌨ Chore Design](#组合键含义设计--chore-design)
-    - [CapsLockX 与类似项目的功能对比 ⚔ Feat Compare Matrix](#capslockx-与类似项目的功能对比--feat-compare-matrix)
-      - [CapsLockX 地址 🔗 Project Urls](#capslockx-地址--project-urls)
-      - [相似项目地址 🔗 Similar Projects](#相似项目地址--similar-projects)
-  - [答疑相关 ❓ Questions](#答疑相关--questions)
-    - [隐私与安全性 🔒 Privacy](#隐私与安全性--privacy)
-  - [支持 ⭐️ Supports](#支持-️-supports)
-    - [捐赠记录(截至 20210821) 📄 Donate Records](#捐赠记录截至-20210821--donate-records)
-    - [鸣谢 🙏🏻 Thanks](#鸣谢--thanks)
-    - [相关话题 - Related Topics](#相关话题---related-topics)
-  - [页尾目录 - Table of Contents](#页尾目录---table-of-contents)
 
 ---
 

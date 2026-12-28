@@ -1,16 +1,22 @@
 # Agent Tool Test Matrix
 
+> **Status (2026-12-25):** test plan of March 2026 for the tools of the chat on
+> `CLX+B` (`rs/core/src/agent.rs`), which is another program than `clx agent`.
+> "Done" means that the tool is in the code and offered to the model. The
+> scenarios were not run again for this note. Not in the table: `js_eval`, `math_eval`, `read_file_range`,
+> `task_status`, `task_output`, `task_kill`, `task_list`, `speak` and `wait`.
+
 ## Tools (7)
 
 | # | Tool | Description | Status |
 |---|---|---|---|
 | 1 | `web_search` | DuckDuckGo search | Done |
 | 2 | `fetch_url` | Fetch webpage/API content | Done |
-| 3 | `screenshot` | Take screenshot, send to Gemini as image for analysis | TODO |
-| 4 | `read_screen` | Read visible text via accessibility API (AX) | TODO |
-| 5 | `run_shell` | Execute shell command, return stdout | TODO |
-| 6 | `read_clipboard` | Read current clipboard content | TODO |
-| 7 | `list_files` | List files in a directory | TODO |
+| 3 | `screenshot` | Take screenshot, send to Gemini as image for analysis | In part: takes the picture, returns only its metadata |
+| 4 | `read_screen` | Read visible text via accessibility API (AX) | In part: app name, title and number of windows |
+| 5 | `run_shell` | Execute shell command, return stdout | Removed. The model was never offered it |
+| 6 | `read_clipboard` | Read current clipboard content | Done |
+| 7 | `list_files` | List files in a directory | In the code (`list_files`), not offered to the model |
 
 ## Test Scenarios (7 × 7)
 
@@ -58,7 +64,7 @@
 | 4.6 | "Read the first paragraph of the current document" | read_screen | AX text content |
 | 4.7 | "What menu items are available?" | read_screen | AX menu bar |
 
-### Row 5: Shell Commands (requires `run_shell`)
+### Row 5: Shell Commands (requires `run_shell`, which was removed)
 | # | Prompt | Expected tool | Expected behavior |
 |---|---|---|---|
 | 5.1 | "What is my current directory?" | run_shell(pwd) | Return cwd |

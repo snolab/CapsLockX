@@ -4,7 +4,12 @@ Port the brainstorm feature (CLX+B) to Windows with a **local-first** LLM
 stack: prefer a locally-running Ollama model over any cloud API, and guide
 the user through a one-time Ollama bootstrap on first use.
 
-Status: **design only — not started.** Held until the in-flight merge lands.
+> **Status (2026-12-25):** design note of 2026-06-25. The parts were built
+> (`rs/core/src/local_llm.rs`, `prompt_window.rs` and `overlay.rs` in the
+> Windows adapter, the setup page), but `CLX+B` still cannot answer on Windows:
+> the adapter is built without the `ai` feature of the core. The windows for the
+> question and the settings use Slint and fall back to WebView2. "Current
+> state" below describes June 2026.
 
 Goal: make CLX+B on Windows feel like the AHK version (capture → ask →
 streamed answer → copied to clipboard), but with **no online API required**.

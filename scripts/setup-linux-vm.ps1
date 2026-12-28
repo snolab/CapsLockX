@@ -167,7 +167,7 @@ runcmd:
       User: dev / dev
       Repo: ~/CapsLockX
       Build: cd ~/CapsLockX/rs && cargo build -p capslockx-linux --release
-      Run:   sudo ./target/release/capslockx-linux
+      Run:   sudo ./target/release/capslockx
       Hint:  evdev needs root or "input" group.
     ============================================
 

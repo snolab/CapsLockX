@@ -60,6 +60,5 @@ Key design points:
 
 ## Future
 If a Win11 build ever ignores the Mouse Keys trick, fall back to bundling
-Oblita's Interception driver and routing CLX motion through it — see
-`docs/dev/cursor-visibility.md` Stage 2 in the original plan
-(`~/.claude/plans/velvety-twirling-whistle.md`).
+Oblita's Interception driver and routing CLX motion through it (stage 2 of the
+original plan).

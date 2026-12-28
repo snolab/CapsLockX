@@ -1,142 +1,94 @@
 # CapsLockX Roadmap
 
-## CapsLockX 2.0 — Rust Rewrite (In Progress)
+Three lists: what works now, what comes next, and what may come one day. Checked against the code on 2026-12-25. There are no fixed dates.
 
-CapsLockX 2.0 is a ground-up rewrite in Rust, targeting cross-platform support with a focus on macOS first. The Rust version adds AI-powered features (voice, brainstorm agent, TTS) while maintaining all the keyboard/mouse productivity features of the AHK original.
+[Keys](keys.md) lists the keys and the systems they work on. [TODO.md](https://github.com/snolab/CapsLockX/blob/main/TODO.md) has the open technical work.
 
-### Architecture
+## Works now
 
-```
-capslockx-core (Rust library, platform-agnostic)
-├── Engine (key event → module dispatch)
-├── Modules: Edit, Mouse, Media, VirtualDesktop, Voice, Brainstorm, WindowManager
-├── LLM Client (Gemini/OpenAI/Anthropic/Ollama/MLX)
-├── Agent (tool-use loop with web search, JS eval, TTS, etc.)
-├── STT (SenseVoice local + Gemini cloud)
-├── TTS (ElevenLabs → Gemini → OpenAI → msedge-tts → native)
-└── Platform trait (adapters implement per-OS)
+Version 2.1.0 (2026-09-14) is the newest stable release for Windows, macOS and Linux. "2.2 beta" means the pre-releases since 2026-12-18, which have files for Windows and Linux only.
 
-Adapters:
-├── capslockx-macos  (CGEventTap + Core Graphics + AppKit FFI)
-├── capslockx-windows (WH_KEYBOARD_LL + SendInput) [stub]
-├── capslockx-linux  (evdev + uinput) [stub]
-└── capslockx-browser (WASM + Web APIs)
-```
-
-### Status: What's Done (v2.0-beta)
-
-| Category | Feature | Status |
+| Area | What works | Where |
 |---|---|---|
-| **Core** | Trigger keys (CapsLock/Space/Insert/RAlt) | ✅ |
-| | AccModel physics (smooth acceleration) | ✅ |
-| | Preferences UI (WKWebView) | ✅ |
-| | Launch at login (LaunchAgent) | ✅ |
-| | Tray icon (NSStatusBar) | ✅ |
-| | Config persistence (JSON) | ✅ |
-| **Editing** | Cursor HJKL, Page YUIO, Tab PN | ✅ |
-| | Shift/Ctrl/Alt passthrough modifiers | ✅ |
-| | Enter without break | ✅ |
-| **Mouse** | WASD movement, QE click | ✅ |
-| | RF vertical scroll | ✅ |
-| | Shift+RF horizontal scroll | ✅ |
-| | Mouse clamp to screen bounds | ✅ |
-| **Window** | Cycle windows Z (CGWindowID-based) | ✅ |
-| | Arrange/cascade C | ✅ |
-| | Close tab/window X | ✅ |
-| | Topmost toggle | ✅ |
-| **Virtual Desktop** | Switch desktop 1-9 | ✅ |
-| **Media** | Volume, play/pause, next/prev | ✅ |
-| **Voice (NEW)** | SenseVoice local STT (95% accuracy) | ✅ |
-| | Gemini cloud STT polish (100% JA accuracy) | ✅ |
-| | MLX local LLM STT correction | ✅ |
-| | Dual-track recording (mic + system audio) | ✅ |
-| | Echo cancellation (VPIO + NLMS) | ✅ |
-| | Voice note (WebM + SRT) | ✅ |
-| | Voice overlay (waveform + subtitle) | ✅ |
-| | Overlay drag/resize/close on hover | ✅ |
-| | Hidden from screen sharing | ✅ |
-| **Brainstorm (NEW)** | Agent with chat history (Space+B) | ✅ |
-| | Direct LLM streaming (SSE) | ✅ |
-| | 4 providers (Gemini/OpenAI/Anthropic/Ollama+MLX) | ✅ |
-| | Auto model discovery from provider APIs | ✅ |
-| | Tools: web_search, fetch_url, js_eval, math_eval | ✅ |
-| | Tools: speak, read_screen, read_clipboard, screenshot | ✅ |
-| | Task manager (background tasks with timeout) | ✅ |
-| | Context compaction (auto-summarize long conversations) | ✅ |
-| | Large output → file paging (read_file_range) | ✅ |
-| **TTS (NEW)** | Fallback: ElevenLabs→Gemini→OpenAI→msedge→say | ✅ |
-| | Speech queue (serial, no overlap) | ✅ |
-| | Auto-speak on translations | ✅ |
-| **JS Engine (NEW)** | rquickjs (native, 126 tok/s) | ✅ |
-| | boa_engine (WASM fallback) | ✅ |
-| **Math Engine (NEW)** | Woxi (Wolfram Language subset) | ✅ |
-| **Browser (NEW)** | WASM adapter with keyboard hooks | ✅ |
-| | SenseVoice WASM voice input | ✅ |
-| | Server-mode STT streaming | ✅ |
+| **Triggers** | CapsLock and Space; Insert, ScrollLock and right Alt can be switched on | all |
+| | Movement that speeds up smoothly while you hold the key | all |
+| | Both triggers together: F1 to F12, and the lock for CLX mode | all |
+| **Editing** | Cursor `HJKL`, pages and lines `YUIO`, Tab `NP`, Enter `G`, Delete `T`; Shift, Ctrl and Alt can be added | all |
+| **Mouse** | Move `WASD`, click `QE`, scroll `RF`, sideways with Shift; the pointer stays on the screen | all, but scrolling is too fast on Linux |
+| | Middle click with `R` and `F` together | macOS, Linux |
+| **Windows** | Next window `Z`, arrange `C`, close `X` | Windows, macOS; on Linux only `X`, which closes the tab |
+| | Go to virtual desktop 1 to 10, move a window there | Windows |
+| **Media** | Volume, play and pause, next and previous track | Windows, Linux |
+| **The program** | Preferences window, tray icon, start at login, saved settings | Windows, macOS |
+| | Switch the system between light and dark | macOS |
+| | Setup window for the permissions | macOS, not in a release yet |
+| **Voice** | `V` with the separate program [otoji](https://github.com/snomiao/otoji), subtitles on the screen, voice notes | macOS app |
+| **Chat** | `B`: questions to a local model through [Ollama](https://ollama.com), with history, web search, a calculator (Woxi) and JavaScript; the answer is read aloud | macOS app |
+| **Agent** | `clx agent`: reads the window, asks Google Gemini, presses keys and moves the mouse | macOS app |
+| **Extensions** | `clx plugin <program>`: a program prints commands, CapsLockX performs them | Windows, 2.2 beta; macOS in the code, not tried yet |
+| | `.js` scripts, and typed triggers such as `#dpw#` | Windows, 2.2 beta |
+| | Calculate the selected text with `=` and `-` | Windows, 2.2 beta; macOS in the code |
+| | `clx-do`: send commands to the CapsLockX that is running, see [clx-do](dev/clx-do.md) | in the code, not in a release yet |
 
-### What's Missing vs AHK
+What is not finished in these parts:
 
-| Feature | Priority | Notes |
-|---|---|---|
-| Screenshot input for brainstorm | Medium | AHK has GDIp capture |
-| Image input (multipart) | Medium | |
-| Move window to desktop | Low | macOS Spaces API is limited |
-| PinchZoom | Low | macOS-specific |
-| Userscripts | Low | Could use js_eval |
-| LaptopKeyboardFix | Low | Platform-specific |
-| Windows adapter | High | Stub exists, needs implementation |
-| Linux adapter | High | Stub exists, needs implementation |
+- **Linux:** digits, `Esc` and punctuation keys cannot be typed while CapsLockX runs. There is no Preferences window, no tray icon and no window keys.
+- **Own key bindings:** the built-in keys win, and they use nearly every key, so your own binding for a key does not fire. Typed triggers work, if Shift stays down from the first `#` to the last.
+- **Agent key `M`:** it only shows a message. The command `clx agent` works.
+- **Chat:** keys for cloud models can be saved, but the chat does not use them.
+- **Browser version:** the WebAssembly build has been broken since 2026-03.
 
-### Roadmap: Next Steps
+## Next
 
-#### v2.0 Stable
-- [ ] Windows adapter (WH_KEYBOARD_LL + SendInput)
-- [ ] Linux adapter (evdev + uinput)
-- [ ] Fix Ollama on M5 Max (Metal shader compat)
-- [ ] Resize grip via main-thread dispatch
-- [ ] Auto-resize overlay to content
+- [ ] Linux: let every key through that CapsLockX does not use
+- [ ] A 2.2 release with files for macOS too
+- [ ] Repair the browser version and test it on every change
+- [ ] Own key bindings that can replace a built-in key, on every system
+- [ ] Windows: bring back a lost keyboard hook without false alarms
+- [ ] macOS: a real drag while the mouse button is held (`E` with `WASD`)
+- [ ] Media keys on macOS, middle click on Windows
+- [ ] Window keys and virtual desktops on Linux
+- [ ] Cloud models in the chat
+- [ ] Voice input outside CapsLockX: the voice code moves to [otoji](https://github.com/snomiao/otoji), and `V` only starts it ([#159](https://github.com/snolab/CapsLockX/pull/159))
+- [ ] A voice task for the agent key `M`
 
-#### v2.1
-- [ ] Screenshot input for brainstorm (Gemini vision)
-- [ ] Gemini Live API streaming STT (WebSocket)
-- [ ] Plugin system (user scripts in JS via rquickjs)
-- [ ] Multi-model brainstorm (switch models mid-conversation)
+## Maybe
 
-#### v2.2
-- [ ] Android adapter (AccessibilityService)
-- [ ] iOS adapter (if possible)
-- [ ] Cross-device sync (settings, history)
-- [ ] Voice commands ("open browser", "switch to terminal")
+Ideas without a decision. Older ones are kept here so that they are not lost.
 
-### Performance Benchmarks
+Chat and agent:
 
-| Metric | Value |
-|---|---|
-| Speech → first text | ~180ms |
-| SenseVoice inference (1s audio) | ~30ms |
-| SenseVoice accuracy (English) | 95.6% |
-| SenseVoice accuracy (Japanese) | 94.7% |
-| Gemini cloud STT accuracy (Japanese) | 100% |
-| MLX local LLM (Qwen2.5 3B) | 126 tok/s |
-| JS eval (rquickjs, factorial 20) | <1ms |
-| Binary size (macOS) | ~25MB |
-| RAM usage (idle) | ~50MB |
-| RAM usage (voice active) | ~500MB (SenseVoice model) |
+- [ ] Screenshots and images as input for the chat (the screenshot tool exists, but the model does not see the picture)
+- [ ] Change the model in the middle of a conversation
+- [ ] Speech to text with the Gemini Live API (WebSocket)
+- [ ] Spoken commands, for example "open browser" or "switch to terminal"
+- [ ] Ollama on Macs with the M5 Max chip (Metal shader problem)
 
-### Build
+Windows and overlays:
 
-```bash
-# macOS
-cd rs && cargo build -p capslockx-macos --release
+- [ ] A grip to resize the overlay, and an overlay that fits its text
+- [ ] Keep a window on top with a key (the code for it exists on Windows, no key uses it)
+- [ ] Virtual desktops on macOS (Apple's Spaces interface is limited)
+- [ ] PinchZoom, a module of the 1.x version
 
-# Browser (WASM)
-wasm-pack build --target web rs/adapters/browser
+Extensions and settings:
 
-# Standalone agent CLI
-cargo build -p capslockx-core --release --bin clx-agent
-```
+- [ ] A store for scripts, see the [design note](https://capslockx.com/lab/script-store/)
+- [ ] The `.clx` language for key patterns, see the [playground](https://capslockx.com/lab/clx-lang/)
+- [ ] The same settings and history on all your devices
+- [ ] LaptopKeyboardFix, a module of the 1.x version for laptop keyboards
 
-### Links
+Other systems:
+
+- [ ] [Android](android-adapter.md) (AccessibilityService)
+- [ ] [iOS](ios-adapter.md), if it is possible at all
+
+## Build
+
+The commands for each system are in [rs/README.md](https://github.com/snolab/CapsLockX/blob/main/rs/README.md).
+
+## More for developers
+
 - [Window Cycle Stability](dev/window-cycle-stability.md)
 - [Dual-Track STT Architecture](dev/dual-track-stt.md)
 - [Agent Tool Test Matrix](dev/agent-test-matrix.md)

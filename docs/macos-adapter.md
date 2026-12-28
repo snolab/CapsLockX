@@ -1,8 +1,29 @@
 # macOS Adapter — Feasibility Notes
 
-> Status: **not started** — recorded for future reference.
+> **Status (2026-12-25):** design note of 2026-02-28. The adapter was built in
+> March 2026 and is part of the stable release 2.1.0: `rs/adapters/macos/`. To
+> install it, see [Installation](installation.md). The text below is the plan and stays
+> as it was. These points turned out differently:
 >
-> **TL;DR**: macOS is achievable with ~90–95% feature parity using
+> - **CapsLock light:** it no longer toggles. `capslock_remap.rs` maps CapsLock to
+>   F18 with `hidutil` while clx runs and undoes that at exit. No root, no
+>   driver.
+> - **Mouse:** moves are posted as mouse events, not with
+>   `CGWarpMouseCursorPosition`. Dragging with the keyboard does not move a window
+>   until the button is released.
+> - **Own events** carry the tag `SELF_INJECT_TAG` in the user-data field, and the
+>   event tap ignores them. The tap stays on while clx sends keys.
+> - **Media keys** are not built: `key_map.rs` has no code for them.
+> - **Password fields:** macOS switches the event tap off there. clx then releases
+>   all held keys and switches the tap on again.
+> - **Permissions:** Accessibility for the keys and windows, Screen Recording for
+>   the agent and for reading the screen.
+> - **Signing:** releases have an ad hoc signature. They are not notarized, and
+>   there is no Homebrew package.
+> - **Size:** about 17,000 lines, because window management, overlays, preferences
+>   and the agent are part of it.
+>
+> **TL;DR of the plan**: macOS is achievable with ~90–95% feature parity using
 > `CGEventTap` (no root, Accessibility permission required from the user).
 > The architecture mirrors the Windows adapter closely. Main constraints are
 > the Accessibility permission prompt and CapsLock LED management.

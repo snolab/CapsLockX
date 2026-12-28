@@ -2,19 +2,21 @@
 
 > Hold `CapsLock` or `Space` + a key. Navigate without leaving home row, dictate by voice, let an LLM drive your computer.
 
-CapsLockX is a cross-platform keyboard productivity layer, **rewritten in Rust** for 2.0. The original AutoHotkey script (1.x, Windows only) is preserved on the `legacy` branch; this page documents the current Rust implementation that runs on macOS, Linux, and (in progress) Windows.
+This is the old long guide. Only the first part is about 2.x; everything from [Legacy 1.x reference](#legacy-1x-reference-autohotkey) on describes the old AutoHotkey program (1.x). For 2.x, start with the [Overview](README.md), [Installation](installation.md) and [Keys](keys.md).
+
+CapsLockX is a cross-platform keyboard productivity layer, **rewritten in Rust** for 2.0. The original AutoHotkey script (1.x, Windows only) is preserved as [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). The Rust version runs on macOS and Windows, and experimentally on Linux.
 
 What it does:
 
 - **Vim-style navigation** anywhere (`HJKL` cursor, `YUIO` page, `G` enter, `T` delete, `N`/`P` tab)
-- **Mouse simulation** with physics-based acceleration (`WASD` move, `QE` click, `RF` scroll)
-- **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile, `1`–`9` desktops)
-- **Voice dictation** (`Space+V`) — local SenseVoice / whisper.cpp, with optional LLM polish
-- **Brainstorm chat** (`Space+B`) — streaming overlay to Gemini / OpenAI / Anthropic / Ollama / MLX
-- **LLM agent** (`Space+M` or `clx agent`) — describe a task in natural language and it operates the UI for you
+- **Mouse simulation** with physics-based acceleration (`WASD` move, `E` click, `Q` right click, `RF` scroll)
+- **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile; `1`–`9` desktops, on Windows only)
+- **Voice dictation** (`Space+V`) — macOS only, needs [otoji](https://github.com/snomiao/otoji) to type what you say
+- **Brainstorm chat** (`Space+B`) — macOS only, a local model in an overlay, needs [Ollama](https://ollama.com)
+- **LLM agent** (`clx agent`) — macOS only: describe a task in natural language and it operates the UI for you
 
 Languages:
-**[English](./README.en.md)** · **[简体中文](./README.zh.md)** · **[日本語](./README.ja.md)** · **[Français](./README.fr.md)** · **[Español](./README.es.md)** · **[Русский](./README.ru.md)**
+**[English](./README.en.md)** · **[简体中文](./README.zh.md)** · **[日本語](./README.ja.md)**
 
 Repository 🏠: <https://github.com/snolab/CapsLockX>
 
@@ -24,16 +26,16 @@ Repository 🏠: <https://github.com/snolab/CapsLockX>
 
 `Space+V` toggles voice input; hold to talk push-to-talk style, tap to leave it on. The pipeline:
 
-1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud as fallback. Both mic and system-audio tracks are transcribed in parallel, so you can dictate over a meeting without losing either side.
+1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud only if you give it a key. Both mic and system-audio tracks are transcribed in parallel, so you can dictate over a meeting without losing either side.
 2. **Polish chain** (configurable) — short utterances (≤15 chars or ≤5 s) return raw to avoid LLM-induced CER regressions; longer dictation flows through MLX (Qwen 2.5-3B local) or an LLM corrector for punctuation, capitalisation, and disfluency cleanup.
 3. **Translation** (optional) — presets for learning, interpreter, chat, and conversation modes.
 4. **TTS** — ElevenLabs → Gemini → OpenAI → msedge-tts → native system, with automatic fallback.
 
-All settings live in the otoji preferences panel (`clx prefs`).
+The voice settings are in otoji.
 
 ## LLM agent
 
-The agent (`Space+M` or `clx agent --prompt "…"`) operates your computer via the CLX command language:
+The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.0 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
 
 ```
 k a                  tap key 'a'
@@ -49,7 +51,7 @@ S screen region x y w h   set the capture region
 ? screen             one-shot screenshot
 ```
 
-CLI commands available without entering FN mode:
+The app installs no `clx` command, so use `/Applications/CapsLockX.app/Contents/MacOS/clx` instead of `clx`:
 
 ```bash
 clx agent --tree            # dump the frontmost app's AX tree
@@ -58,16 +60,16 @@ clx agent --prompt "open notes and write today's date"
 clx agent "open notes"      # shorthand
 clx dino                    # auto-play Chrome Dino with a 60 Hz pixel reflex
 clx observe                 # screenshot + Gemini Vision description
-clx ocr                     # Apple Vision OCR (full screen or region)
+clx ocr                     # Apple Vision OCR (full screen or region), needs Python with pyobjc-framework-Vision
 ```
 
-The agent system prompt is editable at [`skills/clx-agent/SKILL.md`](https://github.com/snolab/CapsLockX/blob/main/skills/clx-agent/SKILL.md) — no rebuild needed.
+In a source checkout, the agent system prompt is editable at [`skills/clx-agent/SKILL.md`](https://github.com/snolab/CapsLockX/blob/main/skills/clx-agent/SKILL.md) — no rebuild needed.
 
 ---
 
 ## Legacy 1.x reference (AutoHotkey)
 
-The sections below describe the original AutoHotkey 1.x build. They still apply to users running CapsLockX 1.x on Windows; on the Rust 2.0 build, see [Installation](installation.md), the [hotkey map above](#hotkey-map), and the [core trigger behaviors spec](2026-05-15-core-behaviors.html) instead.
+The sections below describe the original AutoHotkey 1.x build. They still apply to users running CapsLockX 1.x on Windows; on the Rust 2.x build, see [Installation](installation.md), the [key tables](keys.md), and the [core trigger behaviors spec](2026-05-15-core-behaviors.html) instead.
 
 ---
 
@@ -85,20 +87,15 @@ The sections below describe the original AutoHotkey 1.x build. They still apply 
 <!-- build and publish status -->
 
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/snolab/CapsLockX)
-[![gh-pages](https://github.com/snolab/CapsLockX/actions/workflows/gh-pages-release.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/gh-pages-release.yml)
 ![GitHub all releases](https://img.shields.io/github/downloads/snolab/CapsLockX/total)
 [![jsdelivr_GITHUB](https://data.jsdelivr.com/v1/package/gh/snolab/capslockx/badge)](https://www.jsdelivr.com/package/gh/snolab/capslockx)
 
 [![npm](https://img.shields.io/npm/v/capslockx)](https://www.npmjs.com/capslockx)
-[![npm publish](https://github.com/snolab/CapsLockX/actions/workflows/npm-publish.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/npm-publish.yml)
 ![npm](https://img.shields.io/npm/dt/capslockx)
 ![jsDelivr hits (npm)](https://img.shields.io/jsdelivr/npm/hy/capslockx)
 
 [![Chocolatey version](https://img.shields.io/chocolatey/v/capslockx)](https://community.chocolatey.org/packages/CapsLockX/)
-[![Chocolatey Publish](https://github.com/snolab/CapsLockX/actions/workflows/choco-push.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/choco-push.yml)
 [![Chocolatey Downloads](https://img.shields.io/chocolatey/dt/CapsLockX)](https://community.chocolatey.org/packages/CapsLockX/)
-
-<!-- [![Packages Test](https://github.com/snolab/CapsLockX/actions/workflows/package-test.yml/badge.svg)](https://github.com/snolab/CapsLockX/actions/workflows/package-test.yml) -->
 
 ---
 
@@ -108,7 +105,7 @@ The sections below describe the original AutoHotkey 1.x build. They still apply 
 
 CapsLockX has four core functions: **window management**, **mouse emulation**, **arrow key emulation**, and application-specific hotkeys. This beginner tutorial will teach you the first three core functions.
 
-First, get CapsLockX: download this zip file: [Download JSDelivrCDN - Release Package.zip](https://cdn.jsdelivr.net/gh/snolab/CapsLockX@gh-pages/CapsLockX-latest.zip)
+First, get CapsLockX: download this zip file: [Download GitHub - Release Package.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
 
 After unzipping, open `CapsLockX.exe` within the CapsLockX folder, get past the simple beginner tutorial, and then try out the following functions in the left and right-hand feature areas to understand the capabilities of CapsLockX.
 
@@ -117,11 +114,11 @@ Once CapsLockX is started, it will **not affect** the functionality of other key
 Left-hand feature area:
 
 - Window management: `CapsLockX + 1234567890` switches to the `n`th virtual desktop, `CapsLockX + ZXCV` for window operations (window switching, window closing, window arranging, transparency top-most).
-- Mouse emulation function: Press `CapsLockX + WASD` to move the mouse (as simple as moving a character while playing a game), press `CapsLockX + QE` for left and right mouse clicks, `CapsLockX + RF` for scrolling up and down.
+- Mouse emulation function: Press `CapsLockX + WASD` to move the mouse (as simple as moving a character while playing a game), press `CapsLockX + E` for a left click and `CapsLockX + Q` for a right click, `CapsLockX + RF` for scrolling up and down.
 
 Right-hand feature area:
 
-- Arrow key emulation: Open any text editor (such as Notepad), press `HJKL` to move the cursor, `YOUI` to move the page
+- Arrow key emulation: Open any text editor (such as Notepad), press `CapsLockX + HJKL` to move the cursor, `CapsLockX + YUIO` for Home, Page Down, Page Up and End
 
 After familiarizing yourself with the basic features, consult the quick reference guide below for more advanced functionalities.
 
@@ -135,26 +132,20 @@ After familiarizing yourself with the basic features, consult the quick referenc
 
 The source code package is the software itself, no need to compile, just unzip and use the green portable software. Source code + program package, the first one is recommended (the fastest).
 
-1. [Download JSDelivrCDN - Release Package.zip](https://cdn.jsdelivr.net/gh/snolab/CapsLockX@gh-pages/CapsLockX-latest.zip)
-2. [Alternative Download CloudFlareCDN - Release Package.zip](https://capslockx.snomiao.com/CapsLockX-latest.zip)
-3. [Alternative Download GitHub - Release Package.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
-4. [Alternative Download GitHub - Repository Program Package.zip](https://github.com/snolab/CapsLockX/archive/master.zip)
-5. [Alternative Download BitBucket - Repository Program Package.zip](https://bitbucket.org/snomiao/capslockx/get/master.zip)
-6. [Alternative Download for Mainland China Users - Gitee - Repository Program Package.zip (login required)](https://gitee.com/snomiao/CapslockX/repository/archive/master.zip)
+1. [Download GitHub - Release Package.zip](https://github.com/snolab/CapsLockX/raw/gh-pages/CapsLockX-latest.zip)
+2. [Alternative Download GitHub - Repository Program Package.zip](https://github.com/snolab/CapsLockX/archive/refs/tags/v1.35.0.zip)
+3. [Alternative Download for Mainland China Users - Gitee - Repository Program Package.zip (login required)](https://gitee.com/snomiao/CapslockX/repository/archive/main.zip)
 
 You can use it after unzipping. Methods to start and set to auto-start: Double-click `CapsLockX.exe` to start the script. To add a startup item, enter shell:startup in the start menu - run, then create a shortcut for this program, and throw it in.
 
-#### Command Line Installation (recommended for advanced users, can be updated automatically) 🖥️ Install by command
+#### Command Line Installation (for advanced users) 🖥️ Install by command
 
-Choose any of the following, the 4th one is recommended for users in mainland China
+**npm and Chocolatey do not work at the moment** (December 2026). Please use a zip file from above, or the [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). 1.x is no longer developed: for a new installation, please take [2.x](installation.md).
 
-1. `npx capslockx@latest`, -- Directly run with NPX, always run the latest version, recommended (requires installation of NodeJS)
-2. `choco update capslockx && capslockx` -- Use [Chocolatey](https://community.chocolatey.org/packages/CapsLockX/) to install and use cup for automatic updates, recommended
-3. `npm i -g capslockx && npx capslockx` -- npm global installation
-4. `git clone https://gitee.com/snomiao/CapslockX && .\CapsLockX\CapsLockX.exe` -- Mainland China source code package (green software package) unzip and use, recommended for mainland China users
-5. `git clone https://github.com/snolab/CapsLockX && .\CapsLockX\CapsLockX.exe` -- GitHub source code package (green software package) unzip and use
-6. `winget capslockx` -- TODO #40
-7. `scoop capslockx` -- TODO #41
+Choose any of the following, the 1st one is recommended for users in mainland China
+
+1. `git clone https://gitee.com/snomiao/CapslockX && .\CapsLockX\CapsLockX.exe` -- Mainland China source code package (green software package) unzip and use, recommended for mainland China users
+2. `git clone https://github.com/snolab/CapsLockX && .\CapsLockX\CapsLockX.exe` -- GitHub source code package (green software package) unzip and use
 
 ## User Manual 📖 - Usage Manual
 
@@ -271,7 +262,7 @@ TODO: FN key, arrow keys, editing operations, 61-key layout vs 87-key layout,
 <!-- MODULE_HELP_BEGIN -->
 <!-- MODULE_FILE: @Help.ahk-->
 
-…[### 帮助模块
+### 帮助模块
 
 如果你想学习如何开发 CapsLockX 的插件，请：
 
@@ -287,11 +278,10 @@ TODO: FN key, arrow keys, editing operations, 61-key layout vs 87-key layout,
 | 全局   | CapsLockX + Alt + /   | 🔗 打开 CapsLockX 的完整文档页面 |
 | 全局   | CapsLockX + Shift + / | 🕷 提交 bug、建议等              |
 
-]
 
 <!-- MODULE_FILE: App-AnkiEnhanced.ahk-->
 
-…[### Anki 增强模块
+### Anki 增强模块
 
 Anki 操作增强
 
@@ -321,11 +311,10 @@ Anki 操作增强
 | 在 Anki-学习界面     |   `Alt + i`    | 快速导入剪贴版的内容（按 Tab 分割） / 比如可以从 Excel 复制 |
 | 在 Anki-添加卡片界面 |   `Alt + s`    | 按下 添加 按钮                                              |
 
-]
 
 <!-- MODULE_FILE: App-OneNote2019.ahk-->
 
-…[### OneNote 2016 - 2019 增强
+### OneNote 2016 - 2019 增强
 
 朴素地增强 OneNote 2016 - 2019 的键盘操作，便捷地使用键盘来：换笔，制作链接，整理页面，调整视图……
 
@@ -392,11 +381,10 @@ Anki 操作增强
 | OneNote2019 创建链接窗口 | `Alt + Shift + s`            | 编辑：复制当前所有搜索结果页面的链接并粘贴                                |
 | OneNote2019 剪贴板笔记   | `Ctrl + C`                   | 编辑：⭐ 追加复制的内容到名称中含有 "Clipboard" 或 "剪贴板" 的笔记        |
 
-]
 
 <!-- MODULE_FILE: App-XunFeiSwitching.ahk-->
 
-…[### 讯飞输入法悬浮窗插件
+### 讯飞输入法悬浮窗插件
 
 #### 用法
 
@@ -414,7 +402,7 @@ Anki 操作增强
 
 <!-- MODULE_FILE: CLX-Brainstorm.ahk-->
 
-…[### CLX - Brainstorm 大脳风暴
+### CLX - Brainstorm 大脳风暴
 
 任何時間，任何輸入框，按下 `CLX+b` 鍵，開始使用 AI 輔助輸入。
 
@@ -437,11 +425,10 @@ Anki 操作增强
 
 1. 任何輸入框内，选中你想要翻譯的文字
 2. 然後全選按下 `CLX+b`，`to chinese:` AI 自動幫你輸入成中文。
-   ]
 
 <!-- MODULE_FILE: CLX-Edit.ahk-->
 
-…[### 编辑增强插件（ TG YUIO HJKL ） 🌟
+### 编辑增强插件（ TG YUIO HJKL ） 🌟
 
 这个世界上还有比 Vim 模式的 HJKL 移动光标更棒的东西吗？
 这个必须有！
@@ -453,19 +440,18 @@ Anki 操作增强
 | ---------- | --------------------- | -------------------------------- |
 | 全局(基本) | `CapsLockX + h j k l` | 上下左右 方向键                  |
 | 全局(基本) | `CapsLockX + y o`     | Home End                         |
-| 全局(基本) | `CapsLockX + u i`     | PageUp PageDown                  |
-| 全局(基本) | `CapsLockX + [ ]`     | Shift+Tab 和 Tab                 |
+| 全局(基本) | `CapsLockX + u i`     | PageDown PageUp                  |
+| 全局(基本) | `CapsLockX + p n`     | Shift+Tab 和 Tab                 |
 | 全局(基本) | `CapsLockX + g`       | 回车                             |
 | 全局(进阶) | `CapsLockX + t`       | Delete                           |
 | 全局(进阶) | `CapsLockX + hl`      | hl 一起按选择当前词              |
 | 全局(进阶) | `CapsLockX + kj`      | kj 一起按选择当前行              |
 | 全局(进阶) | `CapsLockX + h + t`   | 移位后删：大部分情况可代替退格键 |
 
-]
 
 <!-- MODULE_FILE: CLX-LaptopKeyboardFix.ahk-->
 
-…[### Surface 笔记本扩充功能键
+### Surface 笔记本扩充功能键
 
 专治各种笔记本残破键盘
 
@@ -479,13 +465,12 @@ Anki 操作增强
 | 全局             | 右 Ctrl 按一下                        | 会按一下 Menu 弹出菜单             |
 | 全局             | 按住右 Menu                           | 会按住 Ctrl，此时可以与其它键组合  |
 | Win 键模拟启用后 | ] 按住同时，[ 按下                    | 相当于按 Win 键                    |
-| Win 键模拟启用后 | RAlt+\| 相当于按 Alt+Tab 只不过在右手 |
+| Win 键模拟启用后 | RAlt + \\                              | 相当于按 Alt+Tab 只不过在右手      |
 
-]
 
 <!-- MODULE_FILE: CLX-MediaKeys.ahk-->
 
-…[### 媒体键模块
+### 媒体键模块
 
 | 作用于 | 媒体键模块        | 说明                                        |
 | ------ | ----------------- | ------------------------------------------- |
@@ -501,11 +486,10 @@ Anki 操作增强
 | 全局   | `CapsLockX + F10` | 音量减                                      |
 | 全局   | `CapsLockX + F11` | 静音                                        |
 
-]
 
 <!-- MODULE_FILE: CLX-Mouse.ahk-->
 
-…[### 模拟鼠标插件（ WASD QERF ）
+### 模拟鼠标插件（ WASD QERF ）
 
 > 一直以来，我总是以键盘控自居，应该是在从前做模型的时候伤到了手指关节开始，成为键盘重度用户的。各种键盘加速工具，主动去记住各种快捷键，力求少用鼠标，甚至去学习了 vim 和 emacs。但是，很多时候，鼠标是无可替代的，尤其是在图形界面大行其道时候。
 
@@ -538,22 +522,20 @@ Anki 操作增强
 #### 操作细节
 
 快速连按 AD 步进
-]
 
 <!-- MODULE_FILE: CLX-NodeEval.ahk-->
 
-…[### JavaScript 计算 (建议安装 NodeJS )
+### JavaScript 计算 (建议安装 NodeJS )
 
 | 作用于 | 按键            | 效果                                   |
 | ------ | --------------- | -------------------------------------- |
 | 全局   | `CapsLockX + -` | 计算当前选区 JavaScript 表达式，并替换 |
 | 全局   | `CapsLockX + =` | 计算当前选区 JavaScript 表达式，并替换 |
 
-]
 
 <!-- MODULE_FILE: CLX-WindowManager.ahk-->
 
-…[### 窗口增强插件 (CLX + 1234567890 ZXCV)
+### 窗口增强插件 (CLX + 1234567890 ZXCV)
 
 #### 功能简述
 
@@ -609,11 +591,10 @@ Anki 操作增强
 > 以 CapsLock 为抓手,打通底层逻辑,拉齐 Windows 和 Linux WM,解决了 Windows 难用的痛点
 
 (20220313) 对于两端都是 Windows 的情况，也可以考虑使用 [RemoteApp Tool - Kim Knight](http://www.kimknight.net/remoteapptool) 来代替远程桌面。
-]
 
 <!-- MODULE_FILE: QuickInput.ahk-->
 
-…[### 快捷输入
+### 快捷输入
 
 | 模式 | 快捷输入 | 说明                                            |
 | ---- | -------- | ----------------------------------------------- |
@@ -625,11 +606,10 @@ Anki 操作增强
 | 全局 | `#WPW#`  | 随机输入数字字母密码如： `FtD5BB1m5H98eY7Y`     |
 | 全局 | `#SPW#`  | 随机输入数字字母符号密码如： `/})y+xK]z~>XKQ+p` |
 
-]
 
 <!-- MODULE_FILE: TomatoLife.ahk-->
 
-…[### 番茄时钟
+### 番茄时钟
 
 25 分钟固定循环休息提醒。
 
@@ -650,14 +630,12 @@ Anki 操作增强
 注：如果只需要声音而不需要自动切换桌面的话，也可试试这款 Chrome 插件 [Tomato Life - Chrome 网上应用店](https://chrome.google.com/webstore/detail/25min-tomato-life/kkacpbmkhbljebmpcopjlgfgbgeokbhn)
 
 注注: 本插件已经分离出一个独立项目，如果你喜欢番茄工作法的话可以参见雪星的 tomato-life 项目： [snomiao/tomato-life](https://github.com/snomiao/tomato-life)
-]
 
 <!-- MODULE_FILE: TurnOffScreenWhenLock.ahk-->
 
-…[### 锁屏自动息屏
+### 锁屏自动息屏
 
 按 Win + L 锁屏时，立即关闭屏幕，适用于准备睡觉的时候自动把电脑屏幕关掉，不让它在睡觉的时候刺眼……
-]
 
 <!-- MODULE_HELP_END -->
 
@@ -731,13 +709,11 @@ The following repositories are updated synchronously:
 
 - GitHub: [https://github.com/snolab/CapsLockX](https://github.com/snolab/CapsLockX)
 - Gitee: [https://gitee.com/snomiao/CapslockX](https://gitee.com/snomiao/CapslockX)
-- Bitbucket: [https://bitbucket.org/snomiao/capslockx](https://bitbucket.org/snomiao/capslockx)
 - Gitlab: [https://gitlab.com/snomiao/CapsLockX/](https://gitlab.com/snomiao/CapsLockX/)
 
 Document Address 📄
 
-- Automatic Translation Document Netlify CDN: [https://capslockx.netlify.com](https://capslockx.netlify.com)
-- Automatic Translation Document CloudFlare CDN: [https://capslockx.snomiao.com](https://capslockx.snomiao.com)
+- [https://snolab.github.io/CapsLockX/](https://snolab.github.io/CapsLockX/)
 
 Star Chart ⭐️
 
@@ -784,10 +760,8 @@ How to help CapsLockX survive? If CapsLockX has been helpful to you:
 7. 💰 Welcome to donate to the development of CapsLockX, each donation will be recorded in the list below:
    - Love Send Electric ⚡️：[https://afdian.net/@snomiao](https://afdian.net/@snomiao)
    - PAYPAL: [https://paypal.me/snomiao](https://paypal.me/snomiao)
-   - Alipay donation account： [snomiao@gmail.com （click to view QR code）](./支付宝捐助.png)
+   - Alipay donation account： [snomiao@gmail.com （click to view QR code）](支付宝捐助.png ':ignore')
    - ETH： [0xdc2eece11a9e09c8db921989e54b30375446e49e](https://etherscan.io/address/0xdc2eece11a9e09c8db921989e54b30375446e49e)
-
-- [Development Roadmap](#发展路线-roadmap)
 
 ### Donation Records (as of 20210821) 📄 Donate Records
 
@@ -795,7 +769,7 @@ How to help CapsLockX survive? If CapsLockX has been helpful to you:
 | ------------- | -------------------------------- | --------------- | ----------- | -------------------------------------------------------------- |
 | 2021-06-19    | \*\*Yu                           | Alipay QR       | +50.00 CNY  | A little support, in favor of independent developers           |
 | 2023-05-12    | Karawen                          | WeChat Transfer | +200.00 CNY | 🫡 (Salute)                                                    |
-| 2023-06-09    | [@andriasw](github.com/andriasw) | Alipay Transfer | +66.66 CNY  | for CapsLockX-mac, 66.66 is good (https://github.com/andriasw) |
+| 2023-06-09    | [@andriasw](https://github.com/andriasw) | Alipay Transfer | +66.66 CNY  | for CapsLockX-mac, 66.66 is good (https://github.com/andriasw) |
 | 2023-12-19    | Huidan                           | QQ Red Packet   | +45.00 CNY  | Buy the developer a coffee                                     |
 
 ### Acknowledgements 🙏🏻 Thanks
@@ -836,77 +810,6 @@ How to help CapsLockX survive? If CapsLockX has been helpful to you:
   - [QZ——Arrary – AutoAHK](https://www.autoahk.com/archives/4133)
   - [CapsLockX - 像黑客一样操作电脑！ - AutoHotkey Community](https://www.autohotkey.com/boards/viewtopic.php?f=28&t=88593)
 - [(10) What are some good career alternatives for a computer programmer with RSI? - Quora](https://www.quora.com/Repetitive-Strain-Injury-RSI/What-are-some-good-career-alternatives-for-a-computer-programmer-with-RSI)
-
-## Footer Catalog - Table of Contents
-
-- [CapsLockX - 💻 Get Hacker's Keyboard. Operate your computer like a **hacker**](#capslockx----get-hackers-keyboard-operate-your-computer-like-a-hacker)
-  - [Version Wall - Badge Wall 📛 Badges](#version-wall---badge-wall--badges)
-  - [Beginner's Quick Start Tutorial 📖 Tutorial](#beginners-quick-start-tutorial--tutorial)
-    - [Simple Introduction Tutorial (Once you read this section, you're considered to have started using CapsLockX)](#simple-introduction-tutorial-once-you-read-this-section-youre-considered-to-have-started-using-capslockx-)
-  - [Advanced Reference Manual 🦽 Manual](#advanced-reference-manual--manual)
-    - [Installation and Usage 🛠 Installation](#installation-and-usage--installation)
-      - [Green Portable Package (Suitable for beginners, stable version) 📦 Packaged Bins](#green-portable-package-suitable-for-beginners-stable-version--packaged-bins)
-      - [Command Line Installation (Recommended for advanced users, supports auto-update)🖥️ Install by command](#command-line-installation-recommended-for-advanced-users-supports-auto-update️-install-by-command)
-  - [Usage Manual 📖 - Usage Manual](#usage-manual----usage-manual)
-    - [Basic Operations](#basic-operations)
-    - [Module Descriptions](#module-descriptions)
-    - [Nightmares of Multitasking](#nightmares-of-multitasking)
-      - [Virtual Desktop Overview: Scenarios Mode, Work Desktop, Entertainment Desktop, Project Categorization...](#virtual-desktop-overview-scenarios-mode-work-desktop-entertainment-desktop-project-categorization)
-      - [Improvement of User Experience in Windows Window Switching - Win+tab](#improvement-of-user-experience-in-windows-window-switching---wintab)
-      - [TODO-Docs](#todo-docs)
-      - [Focus Amount: Active Window, Default Active Window,...](#focus-amount-active-window-default-active-window)
-      - [Utilization of Multiple Screens - Multi-screening](#utilization-of-multiple-screens---multi-screening)
-      - [Window Arrangement in the 4K Era - Window arrange with 4k screen](#window-arrangement-in-the-4k-era---window-arrange-with-4k-screen)
-        - [Window Management in Linux and Mac - Window Manager in Linux and Mac](#window-management-in-linux-and-mac---window-manager-in-linux-and-mac)
-        - [Window Management in Android and iOS - Window Management in Android](#window-management-in-android-and-ios---window-management-in-android)
-    - [Troubles with Edit Operations](#troubles-with-edit-operations)
-      - [Estrangement between Typing Area and Editing Control Area](#estrangement-between-typing-area-and-editing-control-area)
-      - [The Concept of Chording](#the-concept-of-chording)
-    - [Troubles with Graphic User Interface](#troubles-with-graphic-user-interface)
-    - [Human Perception of Speed](#human-perception-of-speed)
-    - [Hotkey Flaws of Software](#hotkey-flaws-of-software)
-    - [Usability of Portable Keyboards](#usability-of-portable-keyboards)
-    - [Help Module](#help-module)
-  - [Functions of this module as follows](#functions-of-this-module-as-follows)
-    - [Anki Enhancement Module](#anki-enhancement-module)
-  - [Common Features/Characteristics](#common-featurescharacteristics)
-  - [Explanations](#explanations)
-    - [Figma Enhanced](#figma-enhanced)
-  - [Common Features/Characteristics](#common-featurescharacteristics-1)
-  - [Explanations](#explanations-1)
-    - [OneNote 2016 - 2019 Enhancement](#onenote-2016---2019-enhancement)
-  - [Common Features Used by XuexingMiao](#common-features-used-by-xuexingmiao)
-  - [Key Distribution Design (Under Development)](#key-distribution-design-under-development)
-  - [Detailed Key Table / CheatSheet](#detailed-key-table--cheatsheet)
-    - [Editing Enhancement Plugin (TG YUIO HJKL) 🌟](#editing-enhancement-plugin-tg-yuio-hjkl--)
-    - [Expanded Function Keys for Surface Laptops](#expanded-function-keys-for-surface-laptops)
-    - [Media Key Module](#media-key-module)
-    - [Mouse Simulation Plugin (WASD QERF)](#mouse-simulation-plugin-wasd-qerf-)
-  - [Features](#features)
-  - [How to Use as follows](#how-to-use-as-follows)
-  - [Operational Details](#operational-details)
-    - [JavaScript Calculation (Installation of NodeJS Recommended)](#javascript-calculation-installation-of-nodejs-recommended-)
-    - [Window Enhancement Plugin (CLX + 1234567890 ZXCV)](#window-enhancement-plugin-clx--1234567890-zxcv)
-  - [Brief Description of the Features](#brief-description-of-the-features)
-  - [Effect Pictures](#effect-pictures)
-  - [How to Use as follows (Alt+Tab and CapsLockX)](#how-to-use-as-follows-alttab-and-capslockx-)
-    - [Quick Input](#quick-input)
-    - [Pomodoro Timer](#pomodoro-timer)
-    - [Auto Screen Off when Locking Screen](#auto-screen-off-when-locking-screen)
-  - [Past and Future 🛰](#past-and-future-)
-    - [Creation Background (Autumn 2017) 🍁 Background](#creation-background-autumn-2017--background)
-    - [Development Path 🛰️ RoadMap](#development-path-️-roadmap)
-    - [Combination Key Meaning Design ⌨ Chore Design](#combination-key-meaning-design--chore-design)
-    - [Feature Comparison of CapsLockX and Similar Projects ⚔ Feat Compare Matrix](#feature-comparison-of-capslockx-and-similar-projects--feat-compare-matrix)
-      - [CapsLockX Project Urls 🔗 Project Urls](#capslockx-project-urls--project-urls)
-      - [Urls of Similar Projects 🔗 Similar Projects](#urls-of-similar-projects--similar-projects)
-  - [FAQs Related ❓ Questions](#faqs-related--questions)
-    - [Privacy and Security 🔒 Privacy](#privacy-and-security--privacy)
-  - [Support ⭐️ Supports](#support-️-supports)
-    - [Donation Records (Up to 20210821) 📄 Donate Records](#donation-records-up-to-20210821--donate-records)
-    - [Acknowledgements 🙏🏻 Thanks](#acknowledgements--thanks)
-    - [Related Topics](#related-topics)
-  - [Footer Catalog - Table of Contents](#footer-catalog---table-of-contents)
 
 ---
 

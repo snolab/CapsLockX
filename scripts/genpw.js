@@ -1,8 +1,11 @@
 // Generate a password and type it — the AHK #DPW# family, as a script.
 //
-//   scripts/bindings.clx:
-//     p         script C:/Users/snomi/CapsLockX/scripts/genpw.js dpw
-//     space+[   script C:/Users/snomi/CapsLockX/scripts/genpw.js qpw
+//   bindings.clx, in the folder of the CapsLockX settings (Windows):
+//     #dpw#   script C:/CapsLockX/scripts/genpw.js dpw
+//     #qpw#   script C:/CapsLockX/scripts/genpw.js qpw
+//
+// Type #dpw# with Shift held down all the time, and the password takes its place.
+// A single key (`p  script …`) does not work here: the built-in keys win.
 //
 // This replaces clx-genpw.exe. Same output, no compiled binary: nothing to build
 // per platform, nothing unsigned for an antivirus heuristic to find, and you can

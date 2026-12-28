@@ -1,5 +1,9 @@
 # Timescale-Split Agent Architecture
 
+> **Status (2026-12-25):** design note of 2026-04-23, not built. The only fast
+> rules that exist are the `scan` lines of the agent; they live in memory and
+> check the brightness of a screen region.
+
 Two layers running at different speeds, sharing a rule table.
 Fast layer reacts; slow layer learns and rewrites the rules.
 

@@ -1,5 +1,12 @@
 # MVP — Minimum Viable Agent Loop
 
+> **Status (2026-12-25):** plan of 2026-03-23, built in another way. The loop
+> exists in `rs/adapters/macos/src/bin/clx-agent.rs`: read the accessibility
+> tree and a screenshot, ask Gemini, run the lines, look again, at most ten
+> rounds. It starts with `clx agent --prompt`. The key is `CLX+M`, not
+> `CLX+A`, and it does not hand speech to the agent yet. `winnow` and the
+> folder `rs/core/src/agent/` do not exist.
+
 ## Goal
 
 A working voice+screen→LLM→action loop:

@@ -1,5 +1,8 @@
 # Game Input Patterns — Complete Reference
 
+> **Status (2026-12-25):** notes of 2026-03-23, never used in code. `fork`,
+> `react` and `p` in the templates do not exist.
+
 ## Summary Table
 
 | Genre | Channels | Inputs/sec | Timing | Analog | LLM Tier |

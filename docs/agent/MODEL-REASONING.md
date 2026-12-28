@@ -1,5 +1,9 @@
 # MODEL-REASONING — High-Quality Planning Models
 
+> **Status (2026-12-25):** survey of 2026-03-23. The agent uses one model for
+> everything, there is no separate planning model. Speeds and prices are from
+> that time and change often.
+
 Models optimized for complex reasoning, multi-step planning, and deep
 scene understanding. Used for **strategy** — analyzing screenshots,
 planning action sequences, and making high-level decisions.

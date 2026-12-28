@@ -6,21 +6,25 @@ CapsLockX uses Space as a trigger key. When Space is pressed, the CGEventTap int
 
 - **Cmd+Space** — Spotlight / input method switcher
 - **Shift+Space** — input method switching (CJK)
+- **Ctrl+Space** — input method switching
+- **Alt+Space** — window menu (Windows)
 - **Win+Space** — input language switcher (Windows)
 
-## Solution: Three-layer bypass
+## Solution: Four-layer bypass
 
 ### Layer 1: Detect modifier+Space in `clx_dn`
 
-When Space is pressed as a trigger key, `clx_dn()` checks if Shift or Cmd/Win is currently held by inspecting `held_keys`. If so, it returns `true` (bypass) instead of entering FN mode.
+When Space is pressed as a trigger key, `clx_dn()` checks if any modifier (Shift, Ctrl, Alt, Cmd/Win) is currently held by inspecting `held_keys`. If so, it returns `true` (bypass) instead of entering FN mode.
 
 ```rust
 let bypass = if code == KeyCode::Space {
-    shift_held || win_held
+    modifier_held
 } else {
     non_modifier_held
 };
 ```
+
+The rule is only for Space. CapsLock starts FN mode even with a modifier, and is passed through only while a normal key is held. If CapsLock is already held when Space goes down, it is the chord of both triggers and not a shortcut.
 
 ### Layer 2: Sync CGEvent modifier flags (macOS-specific)
 
@@ -73,7 +77,7 @@ On macOS, the CGEventTap hook always passes through `FlagsChanged` events (modif
 
 Add `eprintln!` in these locations to diagnose bypass issues:
 
-1. `clx_dn` — log `shift_held`, `win_held`, `bypass`, `held_keys`
+1. `clx_dn` — log `modifier_held`, `non_modifier_held`, `bypass`, `held_keys`
 2. `hook.rs` FlagsChanged handler — log keycode, pressed state
 3. `hook.rs` KeyDown handler — log CGEvent flags (`event.get_flags().bits()`)
 

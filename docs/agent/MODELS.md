@@ -1,5 +1,8 @@
 # Models Overview
 
+> **Status (2026-12-25):** survey of 2026-03-23. The agent uses one Gemini
+> model for everything. The pipeline with several models was never built.
+
 Three categories of models serve different roles in the CLX Agent system.
 The right model depends on the task's latency, quality, and cost requirements.
 

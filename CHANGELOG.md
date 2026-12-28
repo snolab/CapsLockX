@@ -2,6 +2,62 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## CapsLockX 2.x
+
+CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. The AutoHotkey program ended with 1.35.0. The 2.x entries are written by hand; everything before them comes from the commit messages.
+
+### Not released yet
+
+- **macOS:** a setup window leads you through both permissions, and opens again after macOS restarts CapsLockX.
+- **New program `clx-do`:** sends key and mouse commands to the CapsLockX that is running, and reads the screen on macOS. See [clx-do](docs/dev/clx-do.md).
+- **macOS:** reading text from the screen, for voice input and `clx-do`, finds Chinese and Japanese.
+- **macOS:** the calculator keys `=` and `-` and the command `clx plugin`. On Windows they are in the 2.2 beta.
+- **Fixed:** API keys are no longer written into the logs. On macOS a held key no longer repeats without end in a password field, and typed text no longer picks up a held shortcut key.
+- **Fixed on macOS:** saving Preferences no longer resets the settings that the page does not show. The menu bar icon no longer takes more memory with each press of a trigger, and `Z` no longer writes window titles into the log.
+- **macOS:** `clx agent` and `clx observe` take the Gemini key from Preferences too. Without a Gemini key they stop and say so.
+- **Fixed for Intel Macs, not tried on one yet:** the chat window and the key map should no longer end the program.
+- **Fixed:** the web search of the chat also works with Chinese and Japanese words, and a long agent log with such text no longer stops the display.
+- **macOS:** the app needs macOS 13.4 or later. Until now it said 12, which was wrong.
+
+### 2.2 beta (2.2.0-beta.0 to beta.3, 2026-12-18 to 2026-12-20)
+
+Pre-releases for Windows and Linux; beta.0 is only for Linux. There are no macOS files. What is listed here is in no stable release.
+
+- **Windows:** select a calculation and press trigger + `=` or trigger + `-`, and the result takes its place. If the selected text ends in `=`, trigger + `=` keeps it and adds the result after it.
+- **Windows:** your own scripts. A line in `%APPDATA%\CapsLockX\bindings.clx` starts a `.js` file or a program when you type a word such as `#dpw#`.
+- **Windows:** `Z` goes through the windows of all virtual desktops, and trigger + `Alt` + `C` changes what `C` and `Shift` + `C` do.
+- **Windows:** press left Ctrl, Alt and Shift together twice to get out of a full-screen remote desktop.
+- **Windows:** the portable version is one file, there is a box "Run as administrator" in Preferences, and `clx quit` and `clx unstick` help when keys hang.
+- **Fixed on Windows:** CapsLockX finds out that Windows has dropped its keyboard hook and starts a new one (beta.3). A key that was let go unseen no longer moves the pointer or the windows for ever.
+
+### [2.1.0](https://github.com/snolab/CapsLockX/releases/tag/v2.1.0) (2026-09-14)
+
+The first stable release of 2.x, for Windows, macOS and Linux. There was no stable 2.0.0: only a tag from 2026-03-02 has this name.
+
+New since 1.x:
+
+- **macOS and Linux.** Linux is experimental: digits, `Esc` and punctuation keys cannot be typed while it runs.
+- **Function keys:** hold `CapsLock` and `Space` together, and the number row is F1 to F12.
+- **macOS:** voice input with [otoji](https://github.com/snomiao/otoji), a chat with a local model, and `clx agent`. They need the `.pkg` or the `.zip`. Ctrl+Cmd+Shift+T switches between light and dark.
+- **Windows and macOS:** a new Preferences window, and a box for the start at login.
+- **macOS and Linux:** `R` and `F` together are the middle mouse button.
+
+New since 2.0.0-beta.5: the function keys, the start at login, the light and dark key, the middle button and the new Preferences window on Windows. Shift with `H J K L` selects text on Windows, and the keys for virtual desktops work again there.
+
+Not in 2.x: the modules for single programs such as OneNote and Anki. They are only in 1.x, which is no longer developed.
+
+Known problem: the macOS files need `brew install openssl@3`.
+
+### 2.0.0-beta.1 to beta.5 (2026-03-25 to 2026-07-03)
+
+Pre-releases of the new program.
+
+- **beta.1:** the first files for all three systems.
+- **beta.2:** speed settings.
+- **beta.3:** the key map on the screen (`/`). Voice and AI became an extra part, and the Windows and Linux files do not have it since then.
+- **beta.4:** the first macOS app, as `.pkg` and `.zip`.
+- **beta.5:** Windows and Linux only.
+
 ## [1.35.0](https://github.com/snolab/CapsLockX/compare/v1.34.12...v1.35.0) (2025-10-21)
 
 ### Features

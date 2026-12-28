@@ -83,6 +83,12 @@
   part that deserves genuine caution.
 </p>
 
+<div class="callout ok">
+  <h4>Status (2026-12-25): stages 1 to 3 are shipped on Windows, the store is open</h4>
+  <p>Scripts, key bindings and typed triggers were built on 2026-09-27 (commits <code>0c26aff</code>, <code>11f37bd</code>, <code>c3e7349</code>). Only the Windows version loads <code>bindings.clx</code>. Stages 4 and 5, the store itself, do not exist.</p>
+  <p>The examples below are the draft, not the real format. A script has no <code>export default</code>: the value of its last expression is the result. The host offers <code>clx.random(n)</code> and <code>clx.args</code>; <code>clx.now()</code> does not exist, use <code>new Date()</code>. The built-in keys win over your own, so a letter that CLX already uses never fires; a typed trigger such as <code>#dpw#</code> does, if Shift stays down from the first <code>#</code> to the last. For the working form see <code>scripts/genpw.js</code> and <code>rs/core/src/bindings.rs</code>.</p>
+</div>
+
 <nav class="toc"><strong>Contents</strong>
 <ol>
   <li><a href="#why">Why not another exe</a></li>
@@ -389,8 +395,7 @@ export default function (args) {
 </div>
 
 <footer>
-  CapsLockX lab · design note, nothing here is implemented yet ·
-  the blocker is stage 1
+  CapsLockX lab · design note of 2026-09-27 · what exists today is in the box at the top
 </footer>
 
 </div>

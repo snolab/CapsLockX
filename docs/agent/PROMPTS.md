@@ -1,5 +1,9 @@
 # System Prompts for CLX Agent
 
+> **Status (2026-12-25):** draft of 2026-03-23. The prompt in use is
+> `skills/clx-agent/SKILL.md`. The parts about gamepad, MIDI and voice
+> describe things that were never built.
+
 ## Core System Prompt
 
 ```

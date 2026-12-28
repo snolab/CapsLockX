@@ -1,5 +1,12 @@
 # Implementation Roadmap
 
+> **Status (2026-12-25):** plan of 2026-03-23. The boxes were never kept up to
+> date. Phase 0 and 1 exist in another shape in
+> `rs/adapters/macos/src/bin/clx-agent.rs`, without `winnow` and without
+> `rs/core/src/agent/`. From phase 3, screenshots and the repeated loop exist.
+> Gamepad, MIDI, smooth mouse movement, the Gemini Live API, recording and a
+> web page were never built. The key is `CLX+M`, not `CLX+A`.
+
 ## Phase 0 — Foundation (1-2 weeks)
 
 ### 0.1 Parser prototype

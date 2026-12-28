@@ -1,40 +1,56 @@
-# CapsLockX – Rust core
+# CapsLockX – Rust workspace
 
-A Rust reimplementation of the CapsLockX keyboard enhancer, split into a
-**platform-agnostic core library** and **per-platform adapters**.
+CapsLockX 2.x: a **platform-agnostic core library** and one **adapter per system**.
 
-## Project structure
+## Crates
 
-```
-rs/
-  core/                      ← capslockx-core  (pure Rust, no OS APIs)
-    src/
-      key_code.rs            KeyCode enum + Modifiers
-      platform.rs            Platform trait (what adapters implement)
-      state.rs               CLX mode state machine
-      acc_model.rs           AccModel2D physics (std::time::Instant)
-      engine.rs              ClxEngine – processes key events, calls Platform
-      modules/
-        edit.rs              HJKL cursor / YUIO page / PN tab
-        mouse.rs             WASD mouse / QE buttons / RF scroll
-        media.rs             F5-F11 media keys
-        window_manager.rs    Z/X/C/V window management (dispatches to Platform)
-  adapters/
-    windows/                 ← capslockx-windows  (Win32)
-      src/
-        main.rs              Win32 message loop entry point
-        hook.rs              WH_KEYBOARD_LL hook → ClxEngine
-        output.rs            WinPlatform impl (SendInput + Win32 window APIs)
-        vk.rs                Windows VK ↔ KeyCode mapping
-```
+| Folder | Crate | What it is |
+|---|---|---|
+| `core/` | `capslockx-core` | the engine, the key modules, the `Platform` trait, and optional voice and AI code |
+| `ipc/` | `clx-ipc` | the local socket of a running CapsLockX, and the small client `clx-do` |
+| `autostart/` | `clx-autostart` | start at login on Windows (Task Scheduler) |
+| `adapters/windows/` | `capslockx-windows` | keyboard hook `WH_KEYBOARD_LL`, output with `SendInput` |
+| `adapters/macos/` | `capslockx-macos` | keyboard hook `CGEventTap`, output with `CGEventPost` |
+| `adapters/linux/` | `capslockx-linux` | input with `evdev`, output with `uinput` |
+| `adapters/browser/` | `capslockx-browser` | WebAssembly demo; the build has been broken since 2026-03 |
+| `tools/screen-reader/` | `clx-screen-reader` | reads the text of all visible windows on Windows, a tool for developers (`clx.exe read-screen-text`) |
+| `tools/clx-prompt-slint/`, `tools/clx-prefs-slint/` | same as the folder | the question and Preferences windows on Windows, built into `clx.exe` |
 
-## Building
+The core compiles for every system. Most of it calls no system functions; the voice modules are the exception.
+
+Where to look first: `core/src/engine.rs` (every key event passes through it), `core/src/state.rs` (settings and modes), `core/src/modules/` (one file per group of keys), `core/src/platform.rs` (what an adapter must do).
+
+## Features
+
+| Feature | What it adds |
+|---|---|
+| (none) | keys, mouse and windows only. This is the default. |
+| `stt` | voice input: whisper.cpp, SenseVoice, voice detection |
+| `ai` | the parts that talk to a language model over the network: chat, agent, cloud speech to text |
+| `local-llm` | a language model inside the program (llama.cpp); `-cuda`, `-vulkan` and `-metal` use the graphics chip |
+
+The macOS adapter has one feature, `full`, for `stt` and `ai` together. The other adapters have none.
+
+## Build and test
+
+Run these in `rs/`. [ci-rust.yml](../.github/workflows/ci-rust.yml) runs the same checks.
 
 ```sh
-# Windows adapter (produces capslockx.exe)
-cargo build -p capslockx-windows
+# Windows: makes target/release/clx.exe
 cargo build -p capslockx-windows --release
+cargo build -p capslockx-windows --profile release-fast   # quicker to build, for trying things out
+cargo test -p clx-ipc -p capslockx-core -p capslockx-windows
+
+# Linux: makes target/release/capslockx
+sudo apt-get install libasound2-dev pkg-config
+cargo build -p capslockx-linux --release
+cargo test -p clx-ipc -p capslockx-core -p capslockx-linux
+
+# macOS: test here, but build from the top folder, see below
+cargo test -p clx-ipc -p capslockx-core -p capslockx-macos
 ```
+
+On macOS use the scripts in the top folder. They also sign the program, and macOS ties its permissions to the signature: `./scripts/setup-mac.sh` the first time, `./build.sh` after that. Both restart CapsLockX.
 
 ## How adapters work
 
@@ -44,11 +60,11 @@ Each platform adapter is responsible for **three things**:
 
 | Platform | Mechanism |
 |----------|-----------|
-| **Windows** | `WH_KEYBOARD_LL` (low-level hook) or `RegisterHotKey` |
+| **Windows** | `WH_KEYBOARD_LL` (low-level hook) |
 | **macOS** | `CGEventTap` |
-| **Linux** | `evdev` / `XGrabKey` / `uinput` |
+| **Linux** | `evdev` and `uinput` |
 | **Browser** | `window.addEventListener('keydown', handler, {capture:true})` compiled to WASM |
-| **Android** | `AccessibilityService` / `InputMethodService` |
+| **Android** (not built) | `AccessibilityService` / `InputMethodService` |
 
 ### 2. Converting native keys and calling the engine
 
@@ -75,59 +91,8 @@ impl Platform for MyPlatform {
 Window management methods have default no-op implementations, so adapters
 that don't support them (e.g. browser) compile without extra code.
 
-## Hotkeys
+## Keys
 
-### CLX-Edit (HJKL)
+[docs/keys.md](../docs/keys.md) lists the keys and the systems they work on.
 
-| CLX + | Action |
-|-------|--------|
-| H / J / K / L | ← ↓ ↑ → (with acceleration) |
-| Y / O | Home / End |
-| U / I | Page Up / Page Down |
-| G | Enter |
-| T | Delete |
-| N / P | Tab / Shift+Tab |
-
-### CLX-Mouse (WASD)
-
-| CLX + | Action |
-|-------|--------|
-| W / A / S / D | Mouse ↑ ← ↓ → (with acceleration) |
-| E / Q | Left / Right mouse button |
-| R / F | Scroll up / down |
-
-### CLX-MediaKeys
-
-| CLX + | Action |
-|-------|--------|
-| F5 | Play / Pause |
-| F6 / F7 | Prev / Next track |
-| F8 | Stop |
-| F9 / F10 | Volume + / − |
-| F11 | Mute |
-
-### CLX-WindowManager
-
-| CLX + | Action |
-|-------|--------|
-| Z / Shift+Z | Cycle windows forward / backward |
-| X | Close tab (Ctrl+W) |
-| Shift+X | Close window & cycle |
-| Ctrl+Alt+X | Kill process & cycle |
-| C / Shift+C | Arrange cascaded / side-by-side |
-| V (hold) | Transparent + always-on-top |
-| V (release) | Restore |
-| Shift+V | Toggle always-on-top |
-
-## Trigger keys
-
-| Key | Default |
-|-----|---------|
-| CapsLock | ✓ on |
-| Space | ✓ on |
-| Insert | off |
-| ScrollLock | off |
-| Right Alt | off |
-
-Single-tap restores native key function (toggle caps / type space).
-CapsLock+Space together locks CLX mode until any trigger tap.
+`CapsLock` and `Space` are triggers from the start. `Insert`, `ScrollLock` and right `Alt` can be switched on in the settings. A short tap on a trigger gives its normal key (Caps Lock on or off, or a space). `CapsLock` and `Space` together make the number row F1 to F12, and lock CLX mode when both are up again. A tap on either trigger ends the lock.

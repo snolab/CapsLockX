@@ -1,5 +1,11 @@
 # SENSE — Input Signals to the Agent LLM
 
+> **Status (2026-12-25):** design note of 2026-03-23. Of all these signals the
+> agent gets three: the accessibility tree, a screenshot and the size of the
+> display. After each round it gets the changes in the tree and a new
+> screenshot. Keyboard, mouse, gamepad, MIDI, audio, clipboard, time and
+> system signals were never built.
+
 Everything the LLM can perceive. The agent is not just an output machine —
 it has a rich sensory input loop. All sensor data is formatted for token
 efficiency and streamed to the LLM as context.

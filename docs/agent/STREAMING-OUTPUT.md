@@ -1,5 +1,9 @@
 # Streaming Output — Async Execution Design
 
+> **Status (2026-12-25):** design note of 2026-03-23, not built. The agent
+> still runs each line while the answer arrives, so `w` and `wf` stop the
+> reading, as described under "Problem".
+
 ## Problem
 
 When the LLM streams output, the token parser currently blocks on

@@ -58,6 +58,9 @@ These all "work" for *continuous* selection but fall apart on the transitions
    device (excludes injected events) — but in our process it delivered **zero
    `WM_INPUT`** despite `RegisterRawInputDevices` succeeding, even in a minimal
    no-Tauri, shown-window build. Left unsolved; not needed by the final fix.
+   (Later, for another purpose: `raw_input.rs` receives `WM_INPUT` with a
+   message-only window and `RIDEV_INPUTSINK`. Keys that the hook suppresses
+   still never arrive there.)
 
 ## The fix: scancode + extended-key injection (AHK's `{Blind}`)
 

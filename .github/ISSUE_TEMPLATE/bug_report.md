@@ -1,40 +1,38 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Something does not work as it should
 title: ""
 labels: ""
 assignees: ""
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+<!-- 可以用中文填写。 日本語でも大丈夫です。 -->
+<!-- A security problem? Please do not write it here, see SECURITY.md. -->
 
-**To Reproduce**
-Steps to reproduce the behavior:
+**What happens**
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**What should happen**
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+**Steps**
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+1.
+2.
+3.
 
-**Desktop (please complete the following information):**
+**Your computer**
 
-- OS: [e.g. iOS]
-- Browser [e.g. chrome, safari]
-- Version [e.g. 22]
+- System and version: [e.g. Windows 11 24H2, macOS 15.5, Ubuntu 24.04]
+- CapsLockX version, or the name of the file that you downloaded: [e.g. CapsLockX-setup-windows-x86_64.exe from 2.1.0]
+- Keyboard layout: [e.g. US, German, Japanese JIS]
+- Input method: [e.g. none, Microsoft Pinyin, Rime]
+- Other tools that change keys or the mouse: [e.g. none, AutoHotkey, Karabiner-Elements, PowerToys]
+- The window that was in front, and is it a remote desktop, a game or run as administrator?
 
-**Smartphone (please complete the following information):**
+**What you have tried**
 
-- Device: [e.g. iPhone6]
-- OS: [e.g. iOS8.1]
-- Browser [e.g. stock browser, safari]
-- Version [e.g. 22]
+- [ ] I have read [Help](https://github.com/snolab/CapsLockX/blob/main/docs/help.md)
+- [ ] It also happens without the other key tools
 
-**Additional context**
-Add any other context about the problem here.
+**Pictures or log**
+
+A log can hold private text and API keys. Look through it before you add it.

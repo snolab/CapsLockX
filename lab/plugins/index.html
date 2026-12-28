@@ -74,6 +74,11 @@
   whoever asked for it. This is what falls out of taking that seriously.
 </p>
 
+<div class="callout ok">
+  <h4>Status (2026-12-25): the runner is shipped, the questions in §4 are partly open</h4>
+  <p>A plugin runner and the shared effects language were built on 2026-09-24, commit <code>554713b</code> (<code>rs/core/src/plugin.rs</code>, <code>rs/core/src/effects.rs</code>). <code>clx plugin &lt;program&gt;</code> works on Windows; it is in the macOS program too, but was not tried there yet. Speech input does not use it: <code>voice_otoji.rs</code> is still special code inside CLX.</p>
+</div>
+
 <nav class="toc"><strong>Contents</strong>
 <ol>
   <li><a href="#already">otoji is already a plugin — informally</a></li>
@@ -230,10 +235,10 @@ require no change to CLX at all — only a <code>.clx</code> binding and a
 program that writes effects to stdout.</p>
 
 <footer>
-  Design only. Nothing here is implemented. The first piece of work it implies —
+  Design note of 2026-09. The first piece of work it implies —
   lifting the effect executor out of the macOS agent binary into
-  <code>rs/core</code> — is worth doing on its own merits, since the
-  <a href="/lab/clx-lang/">.clx</a> action half needs the same executor.
+  <code>rs/core</code> — is only half done: the effects language is there, but
+  the macOS agent still has its own command reader.
 </footer>
 
 </div>

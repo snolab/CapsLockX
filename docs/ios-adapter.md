@@ -1,6 +1,10 @@
 # iOS Adapter — Feasibility Notes
 
-> Status: **not started** — recorded for future reference.
+> **Status (2026-12-25):** not started, design note of 2026-02-28. One thing in
+> it is no longer true: the core does **not** fit without changes. Since then it
+> brings sound, C code and two script engines along, even in the smallest build.
+> It must be split into a small key engine and the rest first.
+> Of the two phone systems, Android is the realistic one.
 >
 > **TL;DR**: iOS is significantly more constrained than Android. There is no
 > system-wide keyboard hook available to App Store apps. The viable path is a
@@ -207,8 +211,8 @@ Good candidates for a physical keyboard on iPadOS:
 
 ## What does NOT need to change
 
-- `capslockx-core` — zero changes; `Platform` trait and `ClxEngine` are
-  platform-agnostic.
+- The `Platform` trait and `ClxEngine`; they are platform-agnostic. (The plan
+  said "`capslockx-core` — zero changes". See the status on top.)
 - `AccModel2D` — ticker thread runs unchanged on iOS.
 - All physics, module logic, and key suppression logic.
 

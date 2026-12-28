@@ -1,5 +1,11 @@
 # Architecture — CLX Agent Language
 
+> **Status (2026-12-25):** design note of 2026-03-23, not built in this shape.
+> The agent of today is one file, `rs/adapters/macos/src/bin/clx-agent.rs`: it
+> splits the answer of the model into lines and runs each line at once. The
+> folder `rs/core/src/agent/`, the real-time thread, gamepad, MIDI and lerp do
+> not exist.
+
 ## Overview
 
 ```

@@ -1,5 +1,9 @@
 # Local Multimodal Agent Models — Full Comparison
 
+> **Status (2026-12-25):** survey of 2026-04-23. None of these models is
+> connected to `clx agent`, which talks to Gemini only. Sizes, scores and
+> speeds come from the linked sources of that time and were not measured here.
+
 Open-source models that run **locally** (no API), accept **images natively**
 (screenshots), and are either **trained for agentic tasks** or serve as a
 **multimodal base** for agent scaffolds.

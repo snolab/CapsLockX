@@ -1,5 +1,10 @@
 # Preprocessing vs Native LLM Input
 
+> **Status (2026-12-25):** survey of 2026-03-23. YOLO and object tracking were
+> never built. The agent sends the accessibility tree as text and a small
+> screenshot. Text recognition exists on macOS as `clx ocr` and `clx-do '?
+> ocr'`, but the agent does not use it.
+
 Should we preprocess with YOLO/STT/OCR before the LLM, or let the LLM
 handle raw input natively? **Answer: hybrid — preprocess the hot path,
 go native for the hard stuff.**

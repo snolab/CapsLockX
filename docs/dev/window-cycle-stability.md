@@ -1,5 +1,16 @@
 # Window Cycle Stability (macOS)
 
+> **Status (2026-12-25):** these are the problems and fixes of March 2026. Two
+> things are different today, both in `rs/adapters/macos/src/output.rs`:
+>
+> - **Order:** by position, not by window ID. The default is `y,x` (the centre
+>   of the window, from top to bottom, then from left to right), see
+>   `sort_windows_by_order`. `Space+Z` and `Space+C` have separate settings with
+>   the same default. The order by ID is still there as `id`.
+> - **Cache:** the list for `Space+Z` is taken again after 1 second without use
+>   (`cycle_windows`), not after 5. A background thread refreshes the window
+>   list every 500 ms (`start_window_cache_warmer`), so the key never waits.
+
 ## Problem
 
 `Space+Z` (cycle windows) and `Space+C` (arrange/cascade windows) used different
@@ -107,7 +118,7 @@ list_all_windows()
   ├── NSWorkspace.runningApplications (off-screen GUI apps)
   └── AX windows per pid (_AXUIElementGetWindow for CGWindowID)
   │
-  └── sorted by window_id → stable ordering
+  └── sorted by sort_windows_by_order() → stable ordering
           │
           ├── cycle_windows(): advance index, activate_window()
           └── arrange_windows(): cascade/tile in same order, restore focus

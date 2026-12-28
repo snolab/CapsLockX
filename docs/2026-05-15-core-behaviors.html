@@ -69,6 +69,7 @@
   .pill.passthrough { background: #e8f5e9; color: #2e7d32; }
   .pill.native  { background: #fff3e0; color: #ef6c00; }
   .pill.warn    { background: #ffebee; color: #c62828; }
+  .pill.plan    { background: #eceff1; color: #455a64; }
   ul.notes { margin: .5em 0; padding-left: 1.4em; }
   ul.notes li { margin: .25em 0; }
   .meta {
@@ -84,7 +85,8 @@
 <body>
 
 <h1>CapsLockX — Core Trigger Behaviors</h1>
-<p class="sub">Specification of all CapsLock &amp; Space key-combination cases. 2026-05-15.</p>
+<p class="sub">Specification of all CapsLock &amp; Space key-combination cases. 2026-05-15, compared with the engine on 2026-12-25.</p>
+<p>Each row says what the engine does today. A row marked <span class="pill plan">planned</span> says what is intended, and its note says what happens until then.</p>
 
 <h2>1. Solo trigger taps</h2>
 <table>
@@ -103,8 +105,9 @@
       <td class="idx">2</td>
       <td>Space hold &gt; 200&nbsp;ms (no other key)</td>
       <td class="seq">Space↓ &nbsp;(held)</td>
-      <td><span class="pill native">native</span> Space character emitted, then auto-repeats at the OS key-repeat rate until release. Behaves identically to a normal Space key.</td>
-      <td>200&nbsp;ms timeout closes the chord-detect window; engine then injects <code>key_down(Space)</code> and lets the OS auto-repeat, emitting <code>key_up(Space)</code> on release.</td>
+      <td><span class="pill native">native</span> One space character, then more at the key-repeat rate until release. The first repeat comes as quickly as the others, so a hold of 300&nbsp;ms already types several spaces.</td>
+      <td>After 200&nbsp;ms the engine leaves FN mode and sends <code>key_tap(Space)</code> again and again. macOS reports its repeat rate; Windows and Linux use 33&nbsp;ms. From here on, other keys type normally until Space is released. The timeout does not run while a modifier is held.
+      <br><span class="pill plan">planned</span> The first repeat waits as long as it does with a normal Space key.</td>
     </tr>
     <tr>
       <td class="idx">3</td>
@@ -134,19 +137,20 @@
       <td>Space + action key (HJKL, WASD, V, B, M, Z, 1–9, …)</td>
       <td class="seq">Space↓ → key↓ → key↑ → Space↑</td>
       <td><span class="pill fn">FN</span> Action runs (e.g.&nbsp;cursor left for H). No space character emitted on release.</td>
-      <td><code>fn_acted=true</code> suppresses native passthrough on Space↑.</td>
+      <td>The action key must go down within 200&nbsp;ms, see #2. <code>fn_acted=true</code> suppresses native passthrough on Space↑. Every key counts here, also Shift: Space↓ → Shift↓ → Space↑ types no space.</td>
     </tr>
     <tr>
       <td class="idx">6</td>
       <td>CapsLock + action key</td>
       <td class="seq">CapsLock↓ → key↓ → key↑ → CapsLock↑</td>
       <td><span class="pill fn">FN</span> Same as #5. AlphaShift is <em>not</em> toggled.</td>
-      <td>Space and CapsLock are interchangeable as triggers.</td>
+      <td>The actions are the same as with Space. CapsLock has no 200&nbsp;ms limit (#4), and modifiers do not bypass it (#14).</td>
     </tr>
   </tbody>
 </table>
 
-<h2>3. Chord — Space + CapsLock (CLX LOCK mode)</h2>
+<h2>3. Chord — Space + CapsLock (F1–F12 and CLX LOCK mode)</h2>
+<p>The chord starts when both triggers are down and ends when both are up. The order of the keys never matters.</p>
 <table>
   <thead><tr>
     <th class="idx">#</th><th>Input</th><th>Sequence</th><th>Result</th><th>Notes</th>
@@ -155,23 +159,31 @@
     <tr>
       <td class="idx">7</td>
       <td>Space then CapsLock</td>
-      <td class="seq">Space↓ → CapsLock↓</td>
-      <td><span class="pill lock">LOCK</span> Enter LOCK mode. AlphaShift unchanged.</td>
-      <td>Chord detected in <code>clx_dn</code>; <code>fn_acted=true</code> prevents either key emitting on release.</td>
+      <td class="seq">Space↓ → CapsLock↓ → both ↑</td>
+      <td><span class="pill lock">LOCK</span> Enter LOCK mode when both keys are up again. AlphaShift unchanged.</td>
+      <td>Chord detected in <code>clx_dn</code>, lock set in <code>clx_up</code>; <code>fn_acted=true</code> prevents either key emitting on release.</td>
     </tr>
     <tr>
       <td class="idx">8</td>
       <td>CapsLock then Space</td>
-      <td class="seq">CapsLock↓ → Space↓</td>
+      <td class="seq">CapsLock↓ → Space↓ → both ↑</td>
       <td><span class="pill lock">LOCK</span> Same as #7 — order doesn't matter.</td>
       <td>Symmetric chord detection.</td>
     </tr>
     <tr>
       <td class="idx">9</td>
       <td>Inside LOCK: tap Space or CapsLock alone</td>
-      <td class="seq">Space↑ &nbsp;or&nbsp; CapsLock↑</td>
-      <td><span class="pill native">unlock</span> Exit LOCK mode. AlphaShift unchanged.</td>
-      <td>The unlock path in <code>clx_up</code> takes precedence over native passthrough.</td>
+      <td class="seq">trigger↓ → trigger↑</td>
+      <td><span class="pill native">unlock</span> Exit LOCK mode. No native key, AlphaShift unchanged.</td>
+      <td>The unlock path in <code>clx_up</code> takes precedence over native passthrough. A trigger with an action key and a second chord also end LOCK mode.</td>
+    </tr>
+    <tr>
+      <td class="idx">21</td>
+      <td>Chord + number row (<code>1</code>–<code>0</code>, <code>-</code>, <code>=</code>)</td>
+      <td class="seq">both ↓ → 1↓ → 1↑ → both ↑</td>
+      <td><span class="pill fn">FN</span> <code>1</code>–<code>9</code> send F1–F9, <code>0</code> F10, <code>-</code> F11, <code>=</code> F12. LOCK mode is toggled afterwards, as in #7.</td>
+      <td><code>fn_row.rs</code>. With one trigger these keys keep their other actions. On macOS a held Shift, Ctrl, Alt or Cmd is not added to the F-key.
+      <br><span class="pill plan">planned</span> A chord that sent an F-key does not toggle LOCK mode.</td>
     </tr>
   </tbody>
 </table>
@@ -188,7 +200,7 @@
       <td>Shift + Space</td>
       <td class="seq">Shift↓ → Space↓</td>
       <td><span class="pill passthrough">bypass</span> OS receives Shift+Space (IME switching on macOS).</td>
-      <td>Down and up both pass through.</td>
+      <td>Down and up both pass through. If CapsLock is held as well, the chord wins (#7).</td>
     </tr>
     <tr>
       <td class="idx">11</td>
@@ -231,20 +243,50 @@
       <td class="idx">15</td>
       <td>Non-modifier key already held when Space is pressed</td>
       <td class="seq">A↓ → Space↓</td>
-      <td><span class="pill passthrough">bypass</span> OS receives a normal Space.</td>
-      <td>Protects fast-typing scenarios. Triggered by <code>non_modifier_held</code> check.</td>
+      <td><span class="pill plan">planned</span> <span class="pill passthrough">bypass</span> OS receives a normal Space.</td>
+      <td>Today the check exists for CapsLock only. Space enters FN mode even if A is still down, so the next key within 200&nbsp;ms runs an action. A Space tap alone still types a space.</td>
     </tr>
     <tr>
       <td class="idx">16</td>
       <td>Non-modifier key already held when CapsLock is pressed</td>
       <td class="seq">A↓ → CapsLock↓</td>
-      <td><span class="pill passthrough">bypass</span> OS receives a normal CapsLock (toggles AlphaShift).</td>
-      <td>Same protection for CapsLock.</td>
+      <td><span class="pill passthrough">bypass</span> The key goes to the OS and does not start FN mode.</td>
+      <td>Protects fast typing. Triggered by the <code>non_modifier_held</code> check. With the hidutil remap on macOS the OS receives F18, so AlphaShift does not change.</td>
     </tr>
   </tbody>
 </table>
 
-<h2>6. Lifecycle &amp; safety</h2>
+<h2>6. Global keys (no trigger needed)</h2>
+<table>
+  <thead><tr>
+    <th class="idx">#</th><th>Input</th><th>Sequence</th><th>Result</th><th>Notes</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td class="idx">22</td>
+      <td>Escape while agent mode is on or the chat window is open</td>
+      <td class="seq">Esc↓</td>
+      <td><span class="pill fn">FN</span> Agent mode ends, or the chat window closes. The app does not receive Escape.</td>
+      <td>Otherwise Escape goes to the app as usual.</td>
+    </tr>
+    <tr>
+      <td class="idx">23</td>
+      <td>Ctrl + Cmd + Shift + T</td>
+      <td class="seq">mods↓ → T↓</td>
+      <td><span class="pill fn">FN</span> Switches the system between light and dark.</td>
+      <td>macOS only. All three modifiers are required. On Windows and Linux (Ctrl+Win+Shift+T) nothing happens, but the app does not receive the T.</td>
+    </tr>
+    <tr>
+      <td class="idx">24</td>
+      <td>Left Ctrl + left Alt + left Shift, twice</td>
+      <td class="seq">all three ↓↑ → all three ↓↑</td>
+      <td><span class="pill fn">FN</span> The focused window goes behind the others. This leaves a full-screen remote desktop or virtual machine.</td>
+      <td>Windows only. The second release must come within 200&nbsp;ms of the first, and no other key may be pressed. The modifiers still reach the app. See <code>rdp_escape.rs</code>.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>7. Lifecycle &amp; safety</h2>
 <table>
   <thead><tr>
     <th class="idx">#</th><th>Event</th><th>Behavior</th><th>Notes</th>
@@ -281,13 +323,13 @@
 <ul class="notes">
   <li>The OS AlphaShift state changes <strong>only</strong> on a CapsLock single tap (case&nbsp;#3 / #4). Chords, action combinations, and lock/unlock operations never alter it.</li>
   <li>The Space character is emitted <strong>only</strong> on a Space single tap (case&nbsp;#1) or Space hold &gt; 200&nbsp;ms (case&nbsp;#2). Chords and action combinations suppress it via <code>fn_acted</code>.</li>
-  <li>Modifier + Space (cases&nbsp;#10–13) always bypasses, regardless of CLX state. A locked CLX session does not consume system shortcuts.</li>
+  <li>Modifier + Space (cases&nbsp;#10–13) bypasses, also in LOCK mode, unless CapsLock is held at the same time. A locked CLX session does not consume these shortcuts.</li>
   <li>CGEvent-injected keystrokes are tagged with <code>SELF_INJECT_TAG</code> and ignored by the hook, preventing feedback loops.</li>
 </ul>
 
 <p class="meta">
   Source of truth: <code>rs/core/src/engine.rs</code> (state machine), <code>rs/adapters/macos/src/output.rs</code> (key injection), <code>rs/adapters/macos/src/capslock_remap.rs</code> (hidutil + IOKit).
-  Last updated 2026-05-15.
+  Last updated 2026-12-25.
 </p>
 
 </body>

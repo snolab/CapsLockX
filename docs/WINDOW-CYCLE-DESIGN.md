@@ -1,6 +1,18 @@
 # Window Cycle (Space+Z) — Cross-Monitor + Cross-Space Design
 
-## Current behavior (broken)
+> **Status (2026-12-25):** design note of 2026-03-24, built in part.
+>
+> - **macOS:** `Space+Z` walks through the windows of all displays in one list
+>   and starts again at the end. Switching to the next Space at the end of the
+>   list was built in 67a3919 and is no longer in the code. The order comes from
+>   the position of the windows, see
+>   [window-cycle-stability.md](dev/window-cycle-stability.md).
+> - **Windows:** as in "AHK behavior" below: one monitor after the other, then
+>   the next virtual desktop.
+> - **Card deck** (`Space+C`): built on both.
+> - **Linux:** `Space+Z` and `Space+C` do nothing.
+
+## Behavior before this design (broken)
 - Only cycles windows on **current display**
 - Wraps at boundary (never leaves current screen)
 - 11 Chrome windows = stuck cycling Chrome forever

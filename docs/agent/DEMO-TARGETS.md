@@ -1,5 +1,11 @@
 # Demo Targets — Real-Time Games for Agent Showcase
 
+> **Status (2026-12-25):** ideas of 2026-03-23. The agent was never made to
+> play any of these games. The only game that works is the Chrome dinosaur
+> (`clx dino`). `fork`, `react` and `p` in the examples do not exist. Several
+> of these games are played against other people: check the rules of a game
+> first, many forbid programs that play.
+
 Games selected for: complex real-time strategy, multiple simultaneous
 channels, free/easy setup on macOS, and "wow factor" when an LLM plays them.
 

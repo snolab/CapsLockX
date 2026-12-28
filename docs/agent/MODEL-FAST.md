@@ -1,5 +1,8 @@
 # MODEL-FAST — High-Speed Streaming Models
 
+> **Status (2026-12-25):** survey of 2026-03-23. `clx agent` talks to Gemini
+> only. Speeds and prices are from that time and change often.
+
 Models optimized for raw throughput and minimal time-to-first-token.
 Used as the **primary command generation engine** — they receive
 structured sensor data and stream CLX commands in real-time.

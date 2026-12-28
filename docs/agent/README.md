@@ -1,5 +1,31 @@
 # CLX Agent Language — Real-Time LLM-to-Input Control System
 
+> **Status (2026-12-25).** These pages are design notes, most of them from
+> March 2026. Only a small part was built. Each page starts with a line that
+> says what exists.
+>
+> **What exists**, on macOS only:
+>
+> - `clx agent --prompt "task"` reads the accessibility tree of the front
+>   window and takes a screenshot of the screen, asks Gemini, runs the answer
+>   line by line and looks again, at most ten rounds. It needs a Gemini key,
+>   from Preferences or from `GEMINI_API_KEY`.
+> - `clx agent --tree` prints the accessibility tree. `clx agent --exec` runs
+>   lines from the standard input. `clx dino` plays the Chrome dinosaur game.
+> - The lines it understands: `k`, `m`, `w`, `wf`, `scan`, `scan_stop`, `S`, `?`.
+> - Code: `rs/adapters/macos/src/bin/clx-agent.rs`. Prompt:
+>   `skills/clx-agent/SKILL.md`.
+> - `CLX+M` switches an agent mode on and off, but speech does not reach the
+>   agent yet.
+>
+> **What was never built:** gamepad and MIDI output, several agents at the same
+> time (`fork`, `tell`), `react` rules, YOLO, the `winnow` parser, the queue for
+> running commands, realtime connections, and an agent for Windows or Linux.
+>
+> Two other parts look similar and are separate: the chat on `CLX+B`
+> (`rs/core/src/agent.rs`), and the lines of `clx do` and plugins
+> (`rs/core/src/effects.rs`, see [clx-do](../dev/clx-do.md)).
+
 A token-efficient, streaming DSL designed for LLMs to operate computers in
 real-time: keyboard, mouse, gamepad sticks, MIDI, and more.
 

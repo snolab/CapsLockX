@@ -1,5 +1,10 @@
 # Games — Multi-Channel Agent Architecture
 
+> **Status (2026-12-25):** design note of 2026-03-23. Agent swarms, `fork`,
+> `tell`, `react` and continuous output were never built. The nearest thing
+> today is `scan`: a rule that watches a screen region and presses a key
+> without the model.
+
 ## The Core Problem
 
 Games need **simultaneous continuous inputs** on multiple channels.

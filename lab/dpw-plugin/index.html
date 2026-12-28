@@ -92,6 +92,12 @@
   fixed before the second one is built.
 </p>
 
+<div class="callout warn">
+  <h4>Status (2026-12-25): the generator is shipped, stored passwords are not built</h4>
+  <p>The generator is <code>scripts/genpw.js</code>, and typing <code>#dpw#</code> with Shift held down starts it (<code>rs/core/src/hotstring.rs</code>, commit <code>c3e7349</code>, 2026-09-27). Only the Windows version loads such triggers. <code>clx plugin</code> is in the macOS program too, but was not tried there yet. Nothing in CLX stores or reads a saved password; §6 and Q1 are still open.</p>
+  <p>Section 3 describes the program before that commit: the rows about hotstrings, about macOS and about bindings are no longer true.</p>
+</div>
+
 <nav class="toc"><strong>Contents</strong>
 <ol>
   <li><a href="#ahk">What <code>#DPW#</code> actually does</a></li>
@@ -603,7 +609,7 @@ by accident inside a word.</p>
 </div>
 
 <footer>
-  Research only — nothing here is implemented, by request. The one finding
+  Research note of 2026-09. The one finding
   that is independent of any decision above:
   <code>rs/core/src/effects.rs:428-434</code> echoes an unparsed effect line
   verbatim to inherited stderr, so a quoting bug in <em>any</em> plugin

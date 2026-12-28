@@ -1,5 +1,7 @@
 # Porting CapsLockX to QMK / VIA — Feasibility Notes
 
+> **Status (2026-12-25):** an idea. Nothing of it was built.
+
 ## TL;DR
 **Partial port is feasible and interesting; full port is not.** Roughly the
 input-remapping ~60% of CapsLockX could live in keyboard firmware (QMK +

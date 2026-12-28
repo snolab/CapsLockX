@@ -85,6 +85,11 @@ footer{margin-top:3.5rem;padding-top:1.4rem;border-top:1px solid var(--line);
   <p class="sub">Writing the recognizer changed what the design question even is. Five options, compared in the language rather than in prose.</p>
 </header>
 
+<div class="callout warn">
+  <h4>Status (2026-12-25): decided for option B, not for D</h4>
+  <p>This page recommends D. The option that shipped is B, <kbd>CapsLock</kbd>+<kbd>Space</kbd> held together, on 2026-09-05, commit <code>546d680</code>. The two triggers still do the same thing, so the unused layer that this page describes is still free.</p>
+</div>
+
 <div class="callout ok">
   <h4>The short version</h4>
   <p>Building the parser settled the chord's safety question — an empty body is <em>structurally</em> distinct from a non-empty one, so the lock toggle can never collide with the F-layer and needs no timeout. But it also made the alternation <code class="g">(space|capslock)</code> visible on the page, and once you can see it you have to ask why it is there: <strong>the two triggers are redundant, and that redundancy is an entire unused layer.</strong> Spending it is cheaper than the chord and needs no state-machine surgery at all.</p>

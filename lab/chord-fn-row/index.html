@@ -118,13 +118,19 @@ kbd.k-tap{border-bottom-width:3px;border-color:var(--ink);font-weight:700}
 
 <header>
   <h1><span class="gest"><span class="grp"><kbd class="k-hold">CapsLock</kbd><span class="plus">+</span><kbd class="k-hold">Space</kbd></span><span class="br">[</span><kbd class="k-tap">number row</kbd><span class="br">]</span></span> <span style="color:var(--muted)">&mdash; F1&ndash;F12</span></h1>
-  <p class="sub">Using the two-trigger chord as the layer selector instead of Alt. Full edge-case audit and blast radius. <strong>Nothing implemented yet.</strong></p>
+  <p class="sub">Using the two-trigger chord as the layer selector instead of Alt. Full edge-case audit and blast radius.</p>
   <div class="meta">
     <span>CapsLockX 2.0 · branch <code>beta</code></span>
     <span>Rust core + Windows adapter</span>
     <span>2026-09-04</span>
   </div>
 </header>
+
+<div class="callout ok">
+  <h4>Status (2026-12-25): shipped</h4>
+  <p>The chord layer was built on 2026-09-05, commit <code>546d680</code> (<code>rs/core/src/modules/fn_row.rs</code>), and is in every release since 2.1.0. The text below was written before that, so its &ldquo;today&rdquo; is the program before the change.</p>
+  <p>Two things differ from this design. The lock also toggles after the chord was used for an F-key: any chord toggles it when both triggers are up again. On macOS a held modifier does not reach the F-key.</p>
+</div>
 
 <div class="callout ok">
   <h4>The idea is better than the Alt variant — three whole problem classes vanish</h4>

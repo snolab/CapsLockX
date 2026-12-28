@@ -1,5 +1,8 @@
 # MODEL-REALTIME — Bidirectional Streaming Models
 
+> **Status (2026-12-25):** survey of 2026-03-23. No realtime connection was
+> built. Speeds and prices are from that time and change often.
+
 Models with persistent WebSocket connections that accept continuous
 audio/video input and stream text/audio output. Used for the **feedback
 loop** — the model sees the screen and hears the user in real-time.

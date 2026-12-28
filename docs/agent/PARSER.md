@@ -1,5 +1,9 @@
 # Streaming Parser Design
 
+> **Status (2026-12-25):** design note of 2026-03-23, not built. `parse_line`
+> in `rs/adapters/macos/src/bin/clx-agent.rs` splits the stream into lines by
+> hand and does not use `winnow`.
+
 ## Technology Choice: **winnow** with `Partial<&str>`
 
 ### Why winnow?

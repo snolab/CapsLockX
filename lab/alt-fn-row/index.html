@@ -98,13 +98,18 @@ footer{margin-top:4rem;padding-top:1.5rem;border-top:1px solid var(--line);
 
 <header>
   <h1>CLX + Alt + number row → F1–F12</h1>
-  <p class="sub">Edge-case audit, blast radius on the existing hotkey layers, and a recommended implementation plan. <strong>Nothing implemented yet.</strong></p>
+  <p class="sub">Edge-case audit, blast radius on the existing hotkey layers, and a recommended implementation plan.</p>
   <div class="meta">
     <span>CapsLockX 2.0 · branch <code>beta</code></span>
     <span>Rust core + Windows adapter</span>
     <span>2026-09-04</span>
   </div>
 </header>
+
+<div class="callout danger">
+  <h4>Status (2026-12-25): replaced, not built</h4>
+  <p>The Alt variant was not built. The two-trigger chord from <a href="/lab/chord-fn-row/">chord-fn-row</a> took its place on 2026-09-05, commit <code>546d680</code>. The audit below stays as the reason.</p>
+</div>
 
 <div class="callout danger">
   <h4>Two findings dominate everything else</h4>

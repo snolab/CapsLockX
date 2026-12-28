@@ -1,5 +1,9 @@
 # Input Injection APIs
 
+> **Status (2026-12-25):** notes of 2026-03-23. Keyboard and mouse input exist
+> in the adapters. Gamepad, MIDI and a continuous screen stream were never
+> built; the agent takes single screenshots.
+
 ## Keyboard
 
 ### macOS

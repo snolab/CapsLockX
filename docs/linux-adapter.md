@@ -1,8 +1,21 @@
 # Linux Adapter — Feasibility Notes
 
-> Status: **not started** — recorded for future reference.
+> **Status (2026-12-25):** design note of 2026-02-28. The first version was built on
+> the same day and is in every 2.x release for x86_64: `rs/adapters/linux/`. To
+> install it, see [Installation](installation.md). The text below is the plan and
+> stays as it was, except for the section about permissions. These points turned
+> out differently:
 >
-> **TL;DR**: Linux is the most capable non-Windows target. `evdev` + `uinput`
+> - **Works less than planned:** the cursor, mouse, media and F1–F12 keys are
+>   built. The window keys `Z`, `C` and `Shift+X`, the virtual desktops, the
+>   clipboard, voice, chat and the agent are not. "Feature parity ~95–100%" is
+>   the hope of the plan, not a measurement.
+> - **No hotplug:** a keyboard that is plugged in while clx runs is not picked up,
+>   and one that disconnects is lost until clx starts again.
+> - **No settings:** the adapter uses the built-in defaults and reads no
+>   `config.json`.
+>
+> **TL;DR of the plan**: Linux is the most capable non-Windows target. `evdev` + `uinput`
 > gives full feature parity with the Windows adapter — including global keyboard
 > hook, mouse movement, scroll, and media keys — with no root required (only a
 > `udev` group rule). Works on both X11 and Wayland.
@@ -142,7 +155,13 @@ let uinput = VirtualDeviceBuilder::new()?
 ## Permissions (no root required)
 
 By default, `/dev/input/event*` and `/dev/uinput` require root. A `udev` rule
-grants access to any user in the `input` group:
+grants access to any user in the `input` group. This is the recommended way; do
+not run clx as root for it.
+
+**Know what you allow:** every program of a user in the `input` group can read all
+key presses on this computer, passwords included, and with this rule it can also
+type. Add only your own account, and only on a computer where you trust the
+programs that you run.
 
 ```udev
 # /etc/udev/rules.d/99-capslockx.rules
@@ -155,10 +174,9 @@ sudo usermod -aG input $USER   # add user to input group
 # re-login (or: newgrp input)
 ```
 
-Alternatively, grant via `setcap`:
-```bash
-sudo setcap cap_dac_read_search,cap_dac_override+eip /usr/bin/capslockx
-```
+Load the new rule with
+`sudo udevadm control --reload-rules && sudo udevadm trigger`, or restart. If
+`/dev/uinput` does not exist, load the module with `sudo modprobe uinput`.
 
 ## Key-code mapping
 
