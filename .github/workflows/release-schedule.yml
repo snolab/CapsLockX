@@ -340,7 +340,8 @@ jobs:
           # working the number out. Setting it again is harmless and makes this step
           # correct on its own if the two are ever reordered.
           npm version "$NEXT" --no-git-tag-version --allow-same-version
-          for manifest in rs/core/Cargo.toml rs/adapters/*/Cargo.toml; do
+          for manifest in rs/core/Cargo.toml rs/ipc/Cargo.toml rs/adapters/*/Cargo.toml \
+                          rs/tools/screen-reader/Cargo.toml; do
             [ -f "$manifest" ] || continue
             # Only the package's own version line, which is the first one.
             perl -0pi -e 's/^version = "[^"]*"/version = "'"$NEXT"'"/m' "$manifest"
@@ -348,8 +349,8 @@ jobs:
           # Cargo.lock records workspace member versions too, so without this the
           # tag ships manifests saying $NEXT and a lock still saying the old one —
           # which any `--locked` build rejects. `--workspace` touches only our own
-          # packages, never dependency versions.
-          cargo update --workspace --quiet || echo "could not refresh Cargo.lock"
+          # packages, never dependency versions. A failure stops the release here.
+          cargo update --workspace --quiet --manifest-path rs/Cargo.toml
           git add -A
           git commit -m "chore(release): $NEXT"
           git tag "v$NEXT"

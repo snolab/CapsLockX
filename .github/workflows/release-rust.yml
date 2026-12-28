@@ -162,7 +162,7 @@ jobs:
   build-linux:
     name: Build Linux (x86_64-unknown-linux-gnu)
     needs: create-release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # clx needs at least the glibc of the system it is built on
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -196,6 +196,8 @@ jobs:
           cp rs/target/release/capslockx "$STAGE/clx"
           cp scripts/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/clx" "$STAGE/install.sh"
+          # Another Linux may have another OpenSSL, so clx must bring its own.
+          if ldd "$STAGE/clx" | grep -E 'ssl|crypto|not found'; then exit 1; fi
           tar czf "CapsLockX-portable-linux-x86_64.tar.gz" "$STAGE"
 
       - name: Package .deb
@@ -266,6 +268,7 @@ jobs:
           cp rs/target/release/capslockx "$STAGE/clx"
           cp scripts/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/clx" "$STAGE/install.sh"
+          scripts/check-mac-libs.sh "$STAGE"
           tar czf "CapsLockX-portable-macos-arm64.tar.gz" "$STAGE"
 
       # ── Full / setup: stt + ai features, larger binary. Same packaging
@@ -273,7 +276,14 @@ jobs:
       # otoji submodule's release artifacts are wired in.
       - name: Build full variant
         working-directory: rs
-        run: cargo build -p capslockx-macos --release --bin capslockx --features full
+        # sherpa-rs-sys copies its dylibs into target/release/deps. It does not create
+        # that folder, and since Rust 1.100 Cargo does not either. It also panics on
+        # a read-only copy that rust-cache restored, so drop those first.
+        run: |
+          mkdir -p target/release/deps
+          rm -f target/release/deps/libonnxruntime*.dylib target/release/deps/libsherpa*.dylib \
+                target/release/libonnxruntime*.dylib target/release/libsherpa*.dylib
+          cargo build -p capslockx-macos --release --bin capslockx --features full
 
       - name: Bundle dylibs + sign full
         # The full binary links @rpath/libonnxruntime.*.dylib and
@@ -293,7 +303,9 @@ jobs:
         # Without bundling it, packaged builds silently lose OCR enrichment
         # that local build.sh users get for free.
         run: |
-          swiftc -O -o clx-ocr rs/adapters/macos/src/bin/clx-ocr.swift
+          # Without a target it would need the macOS of this runner. 13.4 is what
+          # the ONNX Runtime needs, as in scripts/package-mac.sh.
+          swiftc -O -target arm64-apple-macos13.4 -o clx-ocr rs/adapters/macos/src/bin/clx-ocr.swift
           codesign -s - --force --identifier "com.snomiao.capslockx.ocr" clx-ocr
 
       - name: Create .dmg (setup variant)
@@ -311,6 +323,7 @@ jobs:
           cp rs/target/release/libsherpa-onnx-cxx-api.dylib "$APP_DIR/" 2>/dev/null || true
           cp scripts/install.sh "$APP_DIR/install.sh"
           chmod +x "$APP_DIR/clx" "$APP_DIR/clx-ocr" "$APP_DIR/install.sh"
+          scripts/check-mac-libs.sh "$APP_DIR"
           create-dmg \
             --volname "CapsLockX ${VERSION}" \
             --window-pos 200 120 \
