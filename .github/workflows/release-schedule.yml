@@ -123,6 +123,8 @@ jobs:
       - name: Promote the newest released beta
         id: promote
         if: steps.what.outputs.channel == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # checkout@v4 fetched this branch and its tags; `beta` is a different ref
           # and has to be asked for by name.
@@ -146,6 +148,14 @@ jobs:
           #                          Discarding that quietly is the one unacceptable
           #                          outcome, so this is the only case that fails.
           target="$(git rev-parse "$tag^{commit}")"
+          # A beta that lacks a package never reached the users of that system.
+          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          for end in macos-arm64.pkg macos-x86_64.pkg setup-windows-x86_64.exe setup-linux-x86_64.deb; do
+            if ! grep -q -- "$end\$" <<<"$assets"; then
+              echo "$tag has no $end, so it cannot become the stable release" >&2
+              exit 1
+            fi
+          done
           if [ "$(git rev-parse HEAD)" = "$target" ]; then
             echo "ok=false" >> "$GITHUB_OUTPUT"
             echo "prod is already at $tag — nothing new to promote"
@@ -174,12 +184,14 @@ jobs:
         if: steps.promote.outputs.ok != 'false'
         run: |
           channel="${{ steps.what.outputs.channel }}"
+          # Beta tags have to be left out for prod: HEAD is a beta tag at this point,
+          # and against that one there is never anything new.
           if [ "$channel" = "prod" ]; then
-            pattern='v[0-9]*.[0-9]*.[0-9]*'
+            which=(--match 'v[0-9]*' --exclude '*-*')
           else
-            pattern='v*-beta.*'
+            which=(--match 'v*-beta.*')
           fi
-          last="$(git describe --tags --abbrev=0 --match "$pattern" 2>/dev/null || true)"
+          last="$(git describe --tags --abbrev=0 "${which[@]}" 2>/dev/null || true)"
           if [ -z "$last" ]; then
             echo "no previous $channel tag — releasing the first one"
             echo "go=true" >> "$GITHUB_OUTPUT"
