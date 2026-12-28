@@ -118,7 +118,10 @@ echo "[pkg] fixing rpath…"
 CLX="$APP/Contents/MacOS/clx"
 chmod u+w "$CLX"
 install_name_tool -delete_rpath "$ROOT/rs/target/release" "$CLX" 2>/dev/null || true
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CLX"
+for b in "$CLX" "$APP/Contents/MacOS/clx-agent"; do
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$b"
+done
+"$ROOT/scripts/check-mac-libs.sh" "$APP/Contents"
 
 # ── 5. Info.plist ────────────────────────────────────────────────────────────
 cat > "$APP/Contents/Info.plist" <<PLIST
