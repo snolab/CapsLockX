@@ -162,7 +162,7 @@ jobs:
   build-linux:
     name: Build Linux (x86_64-unknown-linux-gnu)
     needs: create-release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # clx needs at least the glibc of the system it is built on
     if: github.repository == 'snolab/CapsLockX'
     permissions:
       contents: write
@@ -196,6 +196,8 @@ jobs:
           cp rs/target/release/capslockx "$STAGE/clx"
           cp scripts/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/clx" "$STAGE/install.sh"
+          # Another Linux may have another OpenSSL, so clx must bring its own.
+          if ldd "$STAGE/clx" | grep -E 'ssl|crypto|not found'; then exit 1; fi
           tar czf "CapsLockX-portable-linux-x86_64.tar.gz" "$STAGE"
 
       - name: Package .deb

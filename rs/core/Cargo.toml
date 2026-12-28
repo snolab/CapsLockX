@@ -92,6 +92,11 @@ encoding_rs  = { version = "0.8", optional = true }
 
 # web-time provides a wasm32-compatible Instant (via performance.now()).
 # On native targets this dep is unused.
+# Build OpenSSL into clx. The curl of msedge-tts would else link the one of the build
+# machine, and clx would not start where that version is missing.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+openssl-sys = { version = "0.9", features = ["vendored"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = "1"
 
