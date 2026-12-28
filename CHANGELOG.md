@@ -13,6 +13,7 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 - **macOS:** trigger + `1` to `9` and `0` goes to that desktop, and with Shift the window comes along. Desktops that are missing are added. With one display, going from one desktop to another takes about half a second instead of one second for each desktop on the way, also for `Z`.
 - **macOS:** the first line of the menu says whether the keys work, and "Troubleshooting…" what to do if not. If macOS refuses the keyboard hook, CapsLockX keeps trying and no longer ends.
 - **Fixed on macOS:** a capital letter typed with the right Shift key no longer stops Space from working as a trigger. The same happened after another program had sent a shortcut.
+- **macOS:** otoji's icon no longer comes when CapsLockX starts. It comes when you use voice input or open its settings, and goes 30 seconds after a voice note has ended. It stays if you started otoji yourself, and one that an older CapsLockX has started stays until you quit it.
 - **Fixed on macOS:** `Z` no longer starts again too early when a window has a bubble such as "Restore pages?", and `C` leaves bubbles, find bars and dialogs where they are.
 - **macOS:** `clx agent` and `clx observe` take the Gemini key from Preferences too. Without a Gemini key they stop and say so.
 - **Fixed for Intel Macs, not tried on one yet:** the chat window and the key map should no longer end the program.

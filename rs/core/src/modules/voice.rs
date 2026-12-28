@@ -700,6 +700,12 @@ impl VoiceModule {
         self.otoji_idle_gen.fetch_add(1, Ordering::Relaxed);
         // Immediate (<1ms) tray feedback, before the otoji subprocess spawn.
         super::voice_otoji::notify_tray(super::voice_otoji::TrayState::Starting);
+        // The tray comes with voice and leaves with it. On a thread of its own, because
+        // neither the keyboard nor the microphone should wait for it.
+        std::thread::Builder::new()
+            .name("otoji-tray-launch".into())
+            .spawn(super::voice_otoji::ensure_tray_running)
+            .ok();
         // Prefer otoji as external STT backend (cached check — no subprocess).
         if self.otoji_available {
             if !self.otoji.is_running() {
@@ -851,6 +857,14 @@ impl VoiceModule {
                             platform.hide_voice_overlay();
                         }
                         bg_stop.store(true, Ordering::Relaxed);
+                        let idle = || idle_gen.load(Ordering::Relaxed) == my_gen;
+                        while idle()
+                            && !super::voice_otoji::stop_tray_if_idle(idle, |pid| {
+                                platform.pid_has_window(pid)
+                            })
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(IDLE_MS));
+                        }
                         return;
                     }
                 }

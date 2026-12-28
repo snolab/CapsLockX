@@ -341,6 +341,13 @@ pub trait Platform: Send + Sync + 'static {
     /// Update the menu bar tray icon to reflect PTT / voice state.
     fn set_ptt_tray_state(&self, _state: PttTrayState) {}
 
+    /// Whether process `pid` has a window on any desktop, or its menu open. Used to
+    /// avoid quitting the otoji tray while it's in use.
+    /// Default `false` on platforms that can't tell.
+    fn pid_has_window(&self, _pid: i32) -> bool {
+        false
+    }
+
     /// Fire a brief haptic tap on the trackpad (Taptic Engine), e.g. to signal
     /// "mic is ready, start speaking". Default no-op on platforms without one.
     fn haptic_feedback(&self) {}

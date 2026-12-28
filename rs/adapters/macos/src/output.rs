@@ -392,6 +392,48 @@ pub(crate) fn focus_window(pid: i32, window_id: u32) {
     });
 }
 
+/// Whether a program has a window on any desktop or in the Dock, or its menu open.
+fn has_window(pid: i32) -> bool {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::CFType;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_graphics::window::{
+        copy_window_info, kCGNullWindowID, kCGWindowIsOnscreen, kCGWindowLayer,
+        kCGWindowListOptionAll, kCGWindowNumber, kCGWindowOwnerPID,
+    };
+    /// Up to macOS 15 the icon in the menu bar is a window of its program.
+    const MENU_BAR_ICON: i32 = 25;
+    let Some(windows) = copy_window_info(kCGWindowListOptionAll, kCGNullWindowID) else {
+        // Nobody can tell, so do not count on it that there is none.
+        return true;
+    };
+    let on_desktops = crate::spaces::windows();
+    let is_shown = windows.iter().any(|window| {
+        let window: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(*window as _) };
+        let number = |key| window.find(key)?.downcast::<CFNumber>()?.to_i32();
+        let (owner, layer, id, is_on_screen) = unsafe {
+            (
+                number(kCGWindowOwnerPID),
+                number(kCGWindowLayer),
+                number(kCGWindowNumber),
+                window.find(kCGWindowIsOnscreen).is_some(),
+            )
+        };
+        // The full list also has the hidden helpers of the program.
+        let shows = || is_on_screen || id.is_some_and(|id| on_desktops.contains(&(id as u32)));
+        owner == Some(pid) && layer != Some(MENU_BAR_ICON) && shows()
+    });
+    // In that list a minimized window looks like a closed one. Accessibility knows only the
+    // minimized one.
+    let listed = || {
+        let app = crate::ax::app(pid).filter(|_| crate::permission::may_control())?;
+        crate::ax::attribute(&app, "AXWindows")?.downcast::<CFArray>()
+    };
+    is_shown || listed().is_some_and(|windows| !windows.is_empty())
+}
+
 /// Get the CGWindowID of the frontmost (topmost layer-0) window.
 /// Returns 0 if unable to determine.
 fn frontmost_window_id() -> u32 {
@@ -2284,6 +2326,10 @@ impl Platform for MacPlatform {
             NoteMode => TrayState::ListenSilent,
         };
         notify_tray(ts);
+    }
+
+    fn pid_has_window(&self, pid: i32) -> bool {
+        has_window(pid)
     }
 
     fn haptic_feedback(&self) {

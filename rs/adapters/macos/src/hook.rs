@@ -312,11 +312,6 @@ pub fn install_and_run() {
     // Force engine initialisation.
     Lazy::force(&ENGINE);
 
-    // Ensure otoji-tray is running so the mic menu bar icon is always present.
-    // Must be called here (after GUI session is established via setup_tray) so
-    // the spawned process inherits CLX's WindowServer connection.
-    capslockx_core::modules::voice_otoji::ensure_tray_running();
-
     // Watch otoji config for changes and hot-reload voice settings.
     // Polls every 3s; on mtime change re-reads and calls ENGINE.update_config().
     std::thread::Builder::new()

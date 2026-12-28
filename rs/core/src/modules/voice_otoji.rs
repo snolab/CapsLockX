@@ -171,35 +171,26 @@ fn write_wav_header(w: &mut impl Write) -> std::io::Result<()> {
     w.flush()
 }
 
+/// What clx starts the tray with. `--no-listen`: it must not open a microphone of its own.
+/// By the mark, which the tray ignores, clx knows later that it may quit this one.
+const TRAY_ARGS: [&str; 2] = ["--no-listen", TRAY_MARK];
+const TRAY_MARK: &str = "--started-by-clx";
+
+/// Held while the tray is being started or quit, so that voice never ends up without one.
+static TRAY: Mutex<()> = Mutex::new(());
+
 /// Spawn `otoji-tray` once (detached) if not already running. Best-effort.
 /// The tray is a separate binary that owns the macOS menu bar item and
 /// reads `notes.jsonl` independently — its lifecycle is not tied to the
 /// listen child, so a sensevoice crash here doesn't take it down.
+/// Takes some tenths of a second.
 pub fn ensure_tray_running() {
-    // Detect a running tray *specifically* — the bare process name `otoji`
-    // is also used by `otoji listen`, `otoji kws`, etc., so a `pgrep -x
-    // otoji` match would mean "any otoji subprocess is alive" and skip
-    // launching the tray when wake-word is enabled. Match either:
-    //   - the legacy `otoji-tray` binary (basename), or
-    //   - the .app bundle whose command line contains
-    //     `.app/Contents/MacOS/otoji`.
-    let patterns = [
-        // -x: full basename match (catches the standalone binary).
-        ("-x", "otoji-tray"),
-        // -f + regex: full command-line match for the .app bundle path.
-        ("-f", r"\.app/Contents/MacOS/otoji"),
-    ];
-    for (flag, pat) in patterns {
-        let running = Command::new("pgrep")
-            .args([flag, pat])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if running {
-            return;
-        }
+    if spawn_disabled() {
+        return;
+    }
+    let _turn = TRAY.lock().unwrap_or_else(|e| e.into_inner());
+    if !trays().is_empty() {
+        return;
     }
     // Prefer launching the .app bundle — only that has Contents/Resources
     // with the calligraphy tray-icon PNGs next to the binary. The legacy
@@ -217,7 +208,8 @@ pub fn ensure_tray_running() {
         for app in app_paths {
             if std::path::Path::new(app).exists() {
                 let _ = Command::new("open")
-                    .args(["-g", app])
+                    .args(["-g", app, "--args"])
+                    .args(TRAY_ARGS)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -249,11 +241,119 @@ pub fn ensure_tray_running() {
         "otoji-tray".into()
     };
 
-    let _ = Command::new(&tray_bin)
+    let tray = Command::new(&tray_bin)
+        .args(TRAY_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+    if let Ok(mut tray) = tray {
+        // Until somebody waits for it, a child that has ended still counts as running.
+        std::thread::spawn(move || tray.wait());
+    }
+}
+
+/// Tests start no real programs and end none.
+fn spawn_disabled() -> bool {
+    cfg!(test) || std::env::var_os("CLX_DISABLE_OTOJI_SPAWN").is_some()
+}
+
+fn pgrep(args: &[&str]) -> Vec<i32> {
+    let found = Command::new("pgrep")
+        .args(args)
+        .stderr(Stdio::null())
+        .output();
+    let found = found.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let pids = found.unwrap_or_default();
+    pids.lines()
+        .filter_map(|pid| pid.trim().parse().ok())
+        .collect()
+}
+
+/// The trays that run, whoever started them. The bare name `otoji` is not enough, because
+/// `otoji listen` and `otoji kws` have it too. But up to October 2026 the tray in `otoji.app`
+/// had that name.
+fn trays() -> Vec<i32> {
+    let mut trays = pgrep(&["-x", "otoji-tray"]);
+    trays.extend(pgrep(&[
+        "-f",
+        r"\.app/Contents/MacOS/otoji( --no-listen.*)?$",
+    ]));
+    trays
+}
+
+pub fn tray_pid() -> Option<i32> {
+    trays().first().copied()
+}
+
+/// Quit the tray that clx started, because voice is not in use. The next Space+V starts it
+/// again. A tray that the user or a LaunchAgent has started stays, and so does ours with
+/// `CLX_KEEP_OTOJI_TRAY=1`.
+///
+/// False while the tray itself is in use, so ask again later. `idle` is asked last, right
+/// before the tray is quit.
+pub fn stop_tray_if_idle(idle: impl Fn() -> bool, has_window: impl Fn(i32) -> bool) -> bool {
+    let keep = std::env::var("CLX_KEEP_OTOJI_TRAY");
+    let keep = keep.is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "on"));
+    if keep || spawn_disabled() {
+        return true;
+    }
+    let _turn = TRAY.lock().unwrap_or_else(|e| e.into_inner());
+    // An editor can have the mark in its arguments too, so it has to be in both lists.
+    let marked = pgrep(&["-f", "--", TRAY_MARK]);
+    // Only the menu of the tray can stop an `otoji listen` that it has started.
+    let busy = || !pgrep(&["-f", "^[^ ]*/?otoji listen( |$)"]).is_empty() || is_downloading();
+    let Some(trays) = idle_trays(trays(), &marked, busy, has_window) else {
+        return false;
+    };
+    #[cfg(unix)]
+    if !trays.is_empty() && idle() {
+        eprintln!("[CLX] voice: idle, quitting the otoji tray {trays:?}");
+        let is_there = |pid: &i32| unsafe { libc::kill(*pid, 0) } == 0;
+        for pid in &trays {
+            unsafe { libc::kill(*pid, libc::SIGTERM) };
+        }
+        for _ in 0..50 {
+            if !trays.iter().any(is_there) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (trays, idle);
+    true
+}
+
+/// Of these trays the ones that clx may quit now, that is its own. None while one is in use.
+fn idle_trays(
+    trays: Vec<i32>,
+    marked: &[i32],
+    busy: impl Fn() -> bool,
+    has_window: impl Fn(i32) -> bool,
+) -> Option<Vec<i32>> {
+    let ours: Vec<i32> = trays
+        .into_iter()
+        .filter(|pid| marked.contains(pid))
+        .collect();
+    let in_use = !ours.is_empty() && (busy() || ours.iter().any(|pid| has_window(*pid)));
+    (!in_use).then_some(ours)
+}
+
+/// Whether a model is being downloaded or unpacked. The tray does that, also without a
+/// window, and begins from the start again if it is quit.
+fn is_downloading() -> bool {
+    let home = || std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let cache = std::env::var_os("OTOJI_CACHE_DIR").map(Into::into);
+    let files = std::fs::read_dir(cache.unwrap_or_else(|| home().join(".cache/otoji")));
+    let is_in_work = |file: std::fs::DirEntry| {
+        let changed = file.metadata().and_then(|about| about.modified());
+        let age = changed.ok().and_then(|at| at.elapsed().ok());
+        let path = file.path();
+        let kind = path.extension().and_then(|kind| kind.to_str());
+        matches!(kind, Some("partial" | "bz2")) && age.is_some_and(|age| age.as_secs() < 300)
+    };
+    files.into_iter().flatten().flatten().any(is_in_work)
 }
 
 /// Resolve the `otoji` executable via PATH, following symlinks so the result
@@ -412,16 +512,9 @@ impl OtojiBackend {
         // explicitly disabled. Without this, tests that touch VoiceModule
         // would fork dozens of `otoji listen` (and the tray) processes
         // that survive the test binary, polluting the user's session.
-        if cfg!(test) || std::env::var_os("CLX_DISABLE_OTOJI_SPAWN").is_some() {
+        if spawn_disabled() {
             return false;
         }
-
-        // Best-effort: launch the otoji menu-bar tray once so the user
-        // gets a status icon + recent-notes menu without having to know
-        // about a separate `otoji-tray` binary. Idempotent via pgrep, and
-        // intentionally outside the early-return guard so a tray that
-        // was killed externally gets respawned on the next start() call.
-        ensure_tray_running();
 
         let mut guard = self.child.lock().unwrap();
         if guard.is_some() {
@@ -1158,6 +1251,24 @@ fn run_whisper_cli(model: &str, lang: &str, pcm_bytes: &[u8]) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_tray_of_clx_is_quit_and_not_while_it_is_in_use() {
+        let (mine, of_the_user) = (7, 8);
+        let quits = |trays: &[i32], busy: bool, window: Option<i32>| {
+            idle_trays(trays.to_vec(), &[mine], || busy, |pid| Some(pid) == window)
+        };
+        assert_eq!(quits(&[mine], false, None), Some(vec![mine]));
+        assert_eq!(quits(&[of_the_user], false, None), Some(vec![]));
+        assert_eq!(
+            quits(&[mine], true, None),
+            None,
+            "it listens or loads a model"
+        );
+        assert_eq!(quits(&[mine], false, Some(mine)), None, "a window is open");
+        // What the user does with a tray of their own is no reason to ask again.
+        assert_eq!(quits(&[of_the_user], true, Some(of_the_user)), Some(vec![]));
+    }
 
     #[test]
     fn parse_partial() {
