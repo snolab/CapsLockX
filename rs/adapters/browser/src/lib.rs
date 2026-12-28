@@ -27,11 +27,11 @@
 //! - Window management (Z/X/C/V) is a **no-op** – use Ctrl+W for close-tab.
 
 #[cfg(target_arch = "wasm32")]
+mod glue;
+#[cfg(target_arch = "wasm32")]
 mod key_map;
 #[cfg(target_arch = "wasm32")]
 mod platform;
-#[cfg(target_arch = "wasm32")]
-mod glue;
 
 #[cfg(target_arch = "wasm32")]
 pub use glue::start;

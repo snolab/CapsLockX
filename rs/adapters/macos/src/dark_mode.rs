@@ -12,8 +12,7 @@
 use std::ffi::{c_void, CString};
 use std::sync::OnceLock;
 
-const SKYLIGHT: &str =
-    "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight\0";
+const SKYLIGHT: &str = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight\0";
 
 type GetThemeFn = unsafe extern "C" fn() -> bool;
 type SetThemeFn = unsafe extern "C" fn(bool);

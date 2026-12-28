@@ -106,10 +106,6 @@ where
             );
 
             // Spawn a watcher that marks completion.
-            let output_ref = {
-                let t = mgr.tasks.get(&id).unwrap();
-                Arc::clone(&t.output)
-            };
             std::thread::Builder::new()
                 .name(format!("clx-task-watch-{}", id))
                 .spawn(move || {

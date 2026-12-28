@@ -20,20 +20,23 @@
 ///
 /// Window management: all no-op.
 use js_sys::Array;
-use wasm_bindgen::JsValue;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::JsValue;
 use web_sys::{window, CustomEvent, CustomEventInit, Document, KeyboardEvent, KeyboardEventInit};
 
-use capslockx_core::KeyCode;
-use capslockx_core::platform::{MouseButton, Platform};
 use super::key_map::keycode_to_event_strs;
+use capslockx_core::platform::{MouseButton, Platform};
+use capslockx_core::KeyCode;
 
 // ── CustomEvent helper ────────────────────────────────────────────────────────
 
 /// Dispatch a CustomEvent on `window` so that any `window.addEventListener`
 /// handler in the page JS receives it.
 fn dispatch_custom_event(name: &str, detail: JsValue) {
-    let win = match window() { Some(w) => w, None => return };
+    let win = match window() {
+        Some(w) => w,
+        None => return,
+    };
     let init = CustomEventInit::new();
     init.set_detail(&detail);
     if let Ok(ev) = CustomEvent::new_with_event_init_dict(name, &init) {
@@ -46,11 +49,19 @@ fn dispatch_custom_event(name: &str, detail: JsValue) {
 pub struct WebPlatform;
 
 impl WebPlatform {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     fn dispatch_key(&self, key: KeyCode, event_type: &str) {
-        let win = match window() { Some(w) => w, None => return };
-        let doc: Document = match win.document() { Some(d) => d, None => return };
+        let win = match window() {
+            Some(w) => w,
+            None => return,
+        };
+        let doc: Document = match win.document() {
+            Some(d) => d,
+            None => return,
+        };
 
         let (key_str, code_str) = keycode_to_event_strs(key);
         let init = KeyboardEventInit::new();
@@ -67,7 +78,7 @@ impl WebPlatform {
         // Dispatch on the focused element, or the document as fallback.
         let target: web_sys::EventTarget = match doc.active_element() {
             Some(el) => el.unchecked_into(),
-            None     => doc.unchecked_into(),
+            None => doc.unchecked_into(),
         };
         let _ = target.dispatch_event(&event);
     }
@@ -98,15 +109,15 @@ impl Platform for WebPlatform {
         }
         // For cursor keys, send clx:cursor_move so JS can move selectionStart.
         let dir = match key {
-            KeyCode::Left     => Some("ArrowLeft"),
-            KeyCode::Right    => Some("ArrowRight"),
-            KeyCode::Up       => Some("ArrowUp"),
-            KeyCode::Down     => Some("ArrowDown"),
-            KeyCode::Home     => Some("Home"),
-            KeyCode::End      => Some("End"),
-            KeyCode::PageUp   => Some("PageUp"),
+            KeyCode::Left => Some("ArrowLeft"),
+            KeyCode::Right => Some("ArrowRight"),
+            KeyCode::Up => Some("ArrowUp"),
+            KeyCode::Down => Some("ArrowDown"),
+            KeyCode::Home => Some("Home"),
+            KeyCode::End => Some("End"),
+            KeyCode::PageUp => Some("PageUp"),
             KeyCode::PageDown => Some("PageDown"),
-            _                 => None,
+            _ => None,
         };
         if let Some(d) = dir {
             dispatch_custom_event("clx:cursor_move", JsValue::from_str(d));

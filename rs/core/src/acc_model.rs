@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 /// Ported from AHK `AccModel2D` (Modules/AccModel/AccModel.ahk).
 /// Uses `std::time::Instant` for cross-platform timing.
 ///
-/// On native platforms the model runs a background thread that ticks every 16 ms.
+/// On native platforms the model runs a background thread that ticks every 6 ms.
 /// On WASM (single-threaded) the thread is omitted; callers must drive ticks via
 /// `AccModel2D::tick_once()` from a JS `setInterval` (see `ClxEngine::tick()`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,7 +51,7 @@ fn sign(x: f64) -> f64 {
 /// See acc_model_test.rs for FPS-independence verification.
 const K_RAW: f64 = 3.935;
 
-fn ma(dt: f64) -> f64 {
+pub(crate) fn ma(dt: f64) -> f64 {
     let s = sign(dt);
     let a = dt.abs();
     s * ((a.exp() - 1.0) + 3.0 + 4.0 * a + 9.0 * a * a + 16.0 * a * a * a) / K_RAW
@@ -730,11 +730,14 @@ fn ticker_thread(
 ) {
     use std::sync::atomic::AtomicU64;
 
-    // FPS logger: every 2 seconds, log actual tick rate to stderr.
+    // FPS logger: every 2 seconds, log actual tick rate to stderr when CLX_DEBUG
+    // is set (and is not "0").
     // Helps diagnose lag — if actual FPS << target, the thread is being
     // starved by scheduling or memory pressure.
     static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
     static LAST_FPS_LOG: AtomicU64 = AtomicU64::new(0);
+
+    let log_fps = std::env::var("CLX_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0");
 
     let (lock, cvar) = inner.as_ref();
     loop {
@@ -779,7 +782,9 @@ fn ticker_thread(
             } else if now_secs.saturating_sub(last) >= 2 {
                 let elapsed = now_secs - last;
                 let fps = n / elapsed;
-                eprintln!("[CLX] acc-ticker: {} FPS (target 166)", fps);
+                if log_fps {
+                    eprintln!("[CLX] acc-ticker: {} FPS (target 166)", fps);
+                }
                 LAST_FPS_LOG.store(now_secs, Ordering::Relaxed);
                 TICK_COUNT.store(0, Ordering::Relaxed);
             }

@@ -109,9 +109,8 @@ const LLKHF_ALTDOWN: u32 = 0x20;
 // ── Public API ────────────────────────────────────────────────────────────────
 
 pub fn init_engine(config: ClxConfig) {
-    // Drive AccModel ticks from the main thread (via SetTimer) instead of
-    // background threads.  This ensures SendInput runs on the hook thread,
-    // avoiding phantom modifier key-up events from cross-thread injection.
+    // Drive AccModel ticks from the one `clx-ticker` thread that `install_hook`
+    // starts, instead of from a background thread for each model.
     capslockx_core::acc_model::set_external_tick(true);
     let platform = Arc::new(WinPlatform::new());
     ENGINE.set(ClxEngine::with_config(platform, config)).ok();

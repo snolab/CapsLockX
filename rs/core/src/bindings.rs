@@ -221,6 +221,20 @@ fn parse_action<'a>(
     })
 }
 
+/// Is this line a typed trigger rather than a comment?
+///
+/// Both start with `#`. A trigger's first token is *delimited* by the leader
+/// (`#DPW#`); a comment opens with a bare `#` and continues in prose. Without this
+/// distinction every hotstring in the file reads as a comment and silently does
+/// nothing — which is how the first version shipped.
+fn is_hotstring(line: &str) -> bool {
+    let leader = crate::hotstring::DEFAULT_LEADER;
+    let Some(first) = line.split_whitespace().next() else {
+        return false;
+    };
+    first.chars().count() > 1 && first.starts_with(leader) && first.ends_with(leader)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,18 +390,4 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
-}
-
-/// Is this line a typed trigger rather than a comment?
-///
-/// Both start with `#`. A trigger's first token is *delimited* by the leader
-/// (`#DPW#`); a comment opens with a bare `#` and continues in prose. Without this
-/// distinction every hotstring in the file reads as a comment and silently does
-/// nothing — which is how the first version shipped.
-fn is_hotstring(line: &str) -> bool {
-    let leader = crate::hotstring::DEFAULT_LEADER;
-    let Some(first) = line.split_whitespace().next() else {
-        return false;
-    };
-    first.chars().count() > 1 && first.starts_with(leader) && first.ends_with(leader)
 }

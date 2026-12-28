@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
 use tauri::webview::WebviewWindowBuilder;
-use tauri::{Manager as _, WebviewUrl};
+use tauri::WebviewUrl;
 
 #[derive(Default, Clone, serde::Serialize)]
 struct PromptArgs {

@@ -55,7 +55,7 @@ fn find_keyboards() -> Vec<PathBuf> {
     evdev::enumerate()
         .filter(|(_, dev)| {
             dev.supported_keys()
-                .map_or(false, |keys| keys.contains(Key(58)))  // KEY_CAPSLOCK = 58
+                .map_or(false, |keys| keys.contains(Key(58))) // KEY_CAPSLOCK = 58
         })
         .map(|(path, _)| path)
         .collect()
@@ -102,7 +102,9 @@ fn run_device(path: PathBuf) {
             // Only act on EV_KEY events; ignore EV_SYN, EV_MSC, etc.
             if let InputEventKind::Key(key) = event.kind() {
                 let value = event.value();
-                if value == 2 { continue; }  // skip auto-repeat
+                if value == 2 {
+                    continue;
+                } // skip auto-repeat
 
                 let pressed = value == 1;
                 let code = evdev_key_to_keycode(key);

@@ -63,9 +63,6 @@ ten-vad-rs   = { version = "0.1", optional = true }
 # (ort ships no prebuilt there) and avoids a symbol collision with sherpa's copy.
 ort          = { version = "=2.0.0-rc.11", features = ["load-dynamic"], optional = true }
 serde_json   = "1"
-# JS engine: rquickjs (native, fast) + boa (WASM fallback)
-boa_engine   = "0.21"
-boa_gc       = "0.21"
 woxi         = "0.1"
 libc         = "0.2"
 aec3         = "0.1"
@@ -94,6 +91,8 @@ encoding_rs  = { version = "0.8", optional = true }
 # On native targets this dep is unused.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = "1"
+# JS engine for wasm32. Native targets use rquickjs, see `src/js.rs`.
+boa_engine = "0.21"
 
 [features]
 default = []
@@ -104,8 +103,10 @@ stt = ["dep:whisper-rs", "dep:sherpa-rs", "dep:ten-vad-rs", "dep:ort"]
 # Cloud LLM features (brainstorm chat, agent, llm_client, cloud_stt). When
 # disabled, all outbound HTTP entry points in those modules collapse to
 # error-returning stubs (same shape as the wasm32 stubs), so Space+B/M
-# become user-visible no-ops in the "portable" variant. Enabled by the
-# "full" CLX build.
+# become user-visible no-ops in the "portable" variant. One exception:
+# `LlmConfig::from_key_and_model` still asks localhost for a server, and the
+# provider for its model list when there is a key but no model name.
+# Enabled by the "full" CLX build.
 ai = []
 # In-process llama.cpp GGUF backend for local-first brainstorm (no Ollama, no
 # server). Requires a C++ toolchain to build llama.cpp. See

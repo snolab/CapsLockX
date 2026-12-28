@@ -108,8 +108,9 @@ mod native {
             .unwrap_or(false)
     }
 
-    /// Is the Ollama HTTP server answering? (Connection-refused is immediate on
-    /// localhost, so no explicit timeout is needed.)
+    /// Is the Ollama HTTP server answering? No timeout is set, and on Windows a
+    /// closed localhost port can take seconds to refuse, so never call this on
+    /// the thread of the keyboard hook.
     pub fn server_reachable() -> bool {
         ureq::get(&format!("{OLLAMA_BASE}/api/tags")).call().is_ok()
     }

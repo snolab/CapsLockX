@@ -430,11 +430,10 @@ impl Platform for WinPlatform {
     /// Show the brainstorm prompt as a SEPARATE process.
     ///
     /// Same rationale as the prefs window: a WebView2 window in the hook process
-    /// kills WH_KEYBOARD_LL while focused. Prefers the native Slint dialog
-    /// (`clx-prompt-slint.exe` next to clx.exe, ~150ms to first paint) and falls
-    /// back to the Tauri/WebView2 one (`clx prompt-window`, ~1s until Chromium
-    /// has rendered) when the native binary isn't there. Both take the same
-    /// `<title> <message> <prefill> <out_path>` argv and write the user's input
+    /// kills WH_KEYBOARD_LL while focused. `clx prompt-window` shows the native
+    /// Slint dialog (~150ms to first paint) and falls back to the Tauri/WebView2
+    /// one (~1s until Chromium has rendered) when that cannot start. Both take the
+    /// same `<title> <message> <prefill> <out_path>` argv and write the user's input
     /// to that temp file (NOT stdout — WebView2 spawns Chromium helper processes
     /// that may inherit a stdout pipe and hang `.output()`); we wait via
     /// `.status()` then read the file. Absent/empty file = cancelled.

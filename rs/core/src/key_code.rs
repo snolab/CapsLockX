@@ -376,9 +376,12 @@ mod tests {
 
     #[test]
     fn keycode_clone_copy() {
+        fn cloned<T: Clone>(value: &T) -> T {
+            value.clone()
+        }
         let a = KeyCode::A;
         let b = a;
-        let c = a.clone();
+        let c = cloned(&a);
         assert_eq!(a, b);
         assert_eq!(a, c);
     }

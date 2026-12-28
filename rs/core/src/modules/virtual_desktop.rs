@@ -79,9 +79,10 @@ mod tests {
         Modifiers::default()
     }
     fn shift_mods() -> Modifiers {
-        let mut m = Modifiers::default();
-        m.shift = true;
-        m
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        }
     }
 
     #[test]

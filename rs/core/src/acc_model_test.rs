@@ -1,23 +1,22 @@
-/// Unit tests for AccModel2D — verify frame-rate independence and speed calibration.
-///
-/// Key property: `speed_ratio` = displacement in the FIRST second of holding.
-/// E.g. mouse_speed=3000 → cursor moves ~3000px in the first second, at any FPS.
-/// The acceleration curve is non-linear (polynomial + exponential), so the
-/// second second will be faster than the first. The number represents the
-/// first-second displacement only.
-///
-/// The physics is a double integral of the acceleration curve ma(t):
-///   ma_raw(t) = e^t - 1 + 3 + 4t + 9t² + 16t³
-///   ma(t) = ma_raw(t) / K_RAW       (K_RAW ≈ 3.935, calibration constant)
-///   vel(t) = ∫₀ᵗ ma(s) × speed_ratio ds
-///   pos(t) = ∫₀ᵗ vel(s) ds
-///
-/// Total displacement after 1s ≈ speed_ratio (by design, via K_RAW).
+//! Unit tests for AccModel2D — verify frame-rate independence and speed calibration.
+//!
+//! Key property: `speed_ratio` = displacement in the FIRST second of holding.
+//! E.g. mouse_speed=3000 → cursor moves ~3000px in the first second, at any FPS.
+//! The acceleration curve is non-linear (polynomial + exponential), so the
+//! second second will be faster than the first. The number represents the
+//! first-second displacement only.
+//!
+//! The physics is a double integral of the acceleration curve ma(t):
+//!   ma_raw(t) = e^t - 1 + 3 + 4t + 9t² + 16t³
+//!   ma(t) = ma_raw(t) / K_RAW       (K_RAW ≈ 3.935, calibration constant)
+//!   vel(t) = ∫₀ᵗ ma(s) × speed_ratio ds
+//!   pos(t) = ∫₀ᵗ vel(s) ds
+//!
+//! Total displacement after 1s ≈ speed_ratio (by design, via K_RAW).
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::Arc;
+    use crate::acc_model::ma;
 
     /// Simulate AccModel physics for `duration_s` at `fps` frames per second,
     /// with the given `speed_ratio`, holding the right direction.
@@ -29,20 +28,6 @@ mod tests {
         let mut vel = 0.0_f64;
         let mut accum = 0.0_f64;
         let mut total_output = 0i64;
-
-        // ma() from acc_model.rs — includes K_RAW calibration
-        const K_RAW: f64 = 3.935;
-        fn ma(t: f64) -> f64 {
-            let s = if t > 0.0 {
-                1.0
-            } else if t < 0.0 {
-                -1.0
-            } else {
-                0.0
-            };
-            let a = t.abs();
-            s * ((a.exp() - 1.0) + 3.0 + 4.0 * a + 9.0 * a * a + 16.0 * a * a * a) / K_RAW
-        }
 
         for step in 0..steps {
             let hold_s = (step + 1) as f64 * dt; // how long key held

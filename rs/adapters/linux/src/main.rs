@@ -26,7 +26,9 @@ fn main() {
             println!();
             println!("USAGE:");
             println!("  clx                       Start CapsLockX");
-            println!("  clx do 'k c-c' 'w 100ms'  Perform effects in the running clx (see: clx-do)");
+            println!(
+                "  clx do 'k c-c' 'w 100ms'  Perform effects in the running clx (see: clx-do)"
+            );
             println!("  clx run <file>            Perform a file of effects in the running clx");
             return;
         }

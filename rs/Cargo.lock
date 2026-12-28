@@ -973,7 +973,6 @@ version = "2.1.0"
 dependencies = [
  "aec3",
  "boa_engine",
- "boa_gc",
  "clx-ipc",
  "cpal",
  "dirs 5.0.1",

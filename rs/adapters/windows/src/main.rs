@@ -55,13 +55,13 @@ const TRAY_ID: &str = "main";
 ///
 /// Marshalled onto the UI thread. `tray-icon`'s Windows `set_icon` ends with
 /// a synchronous `SendMessageW` to the tray's hidden window, which lives on
-/// the event-loop thread -- the same thread that owns the WH_KEYBOARD_LL
-/// hook. Calling it from the tray worker therefore parked the worker in a
-/// cross-thread wait *into the hook thread* on every mode edge. That is the
-/// shape of the 3-way GUI-lock deadlock `hook.rs` warns about, and the prime
-/// suspect for the unkillable 2-thread wedge (tmp/2026-09-11-clx-wedge-
-/// incident.md). `run_on_main_thread` only posts to the event loop, so the
-/// worker never blocks on the UI thread, and `set_icon` runs on the thread
+/// the event-loop thread. That thread also owned the WH_KEYBOARD_LL hook until
+/// the hook got a thread of its own, so calling it from the tray worker parked
+/// the worker in a cross-thread wait *into the hook thread* on every mode edge.
+/// That was the shape of the 3-way GUI-lock deadlock `hook.rs` warns about, and
+/// the prime suspect for the unkillable 2-thread wedge (tmp/2026-09-11-clx-
+/// wedge-incident.md). `run_on_main_thread` only posts to the event loop, so
+/// the worker never blocks on the UI thread, and `set_icon` runs on the thread
 /// that owns the icon, which is what the crate expects anyway.
 pub fn update_tray_icon(active: bool) {
     let Some(app) = APP_HANDLE.get() else { return };
@@ -83,10 +83,9 @@ fn update_tray_icon_on_ui_thread(active: bool) {
 
 /// Open the preferences window — always as a SEPARATE process.
 ///
-/// Prefers the native Slint prefs (`clx-prefs-slint.exe`, sitting next to
-/// clx.exe): it starts in ~100ms instead of the WebView2 window's ~1-2s cold
-/// start. Falls back to the WebView2/Tauri prefs (`clx prefs-window`) when the
-/// native binary isn't present.
+/// Runs clx itself again as `clx prefs-window`. That shows the native Slint
+/// prefs, which start in ~100ms instead of the WebView2 window's ~1-2s cold
+/// start, and falls back to the WebView2/Tauri prefs when they cannot start.
 ///
 /// Either way it MUST be a separate process: an in-process WebView2 window makes
 /// Windows stop delivering WH_KEYBOARD_LL while focused, killing all hotkeys.
@@ -477,17 +476,16 @@ fn main() {
 
     // Notes from the failure that made it opt-in — 2026-09-25.
     //
-    // Routing injection through the dedicated thread silently dropped every
-    // injected event: with it on, a Space *tap* was suppressed on both halves and
-    // the replacement Space never arrived, so the space bar simply stopped
-    // working. The hook log shows the suppression and no following `ours=true`
-    // pair, where before the change there was one.
+    // With the dedicated thread on, a Space *tap* was suppressed on both halves
+    // and the replacement Space never arrived, so the space bar simply stopped
+    // working. The queue was blamed first, but logging every batch showed that it
+    // delivers them all. A Space did get lost in the engine: `release_missed_key`
+    // claimed the tap and typed nothing. That is repaired.
     //
     // Without the flag `send` injects inline, which is the long-standing
     // behaviour — including its hazard of injecting from the hook callback. A
     // freeze after nineteen hours is a far better failure than a keyboard with no
-    // space bar, so the hazard stays until the queue path is understood rather
-    // than guessed at.
+    // space bar, so the flag stays until the queue path has earned the default.
 
     hook::init_engine(cfg.clone().into_clx_config());
     // User gestures. Absent for most people; cheap to load and reported either way
@@ -555,10 +553,8 @@ fn main() {
     hook::init_tray_worker();
     hook::debug_log("[main] stage: tray worker spawned");
 
-    // Install hook on the main thread BEFORE Tauri init.
-    // Tauri's setup takes ~15s, during which the hook would be starved of
-    // message pumping.  We install here and run a brief PeekMessage pump
-    // in install_hook's SetTimer callback to keep it alive.
+    // Install the hook BEFORE Tauri init, which takes ~15s. The hook has a
+    // thread of its own that pumps its messages, so it works from here on.
     hook::install_hook();
     hook::debug_log("[main] hook installed");
     let engine = hook::engine();

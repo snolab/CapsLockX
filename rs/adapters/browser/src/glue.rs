@@ -1,13 +1,14 @@
-/// wasm-bindgen entry point – installs keyboard hook and physics ticker.
+//! wasm-bindgen entry point – installs keyboard hook and physics ticker.
+
+use once_cell::sync::OnceCell;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{window, KeyboardEvent};
-use std::sync::Arc;
-use once_cell::sync::OnceCell;
 
-use capslockx_core::{ClxEngine, CoreResponse};
 use super::key_map::code_to_keycode;
 use super::platform::WebPlatform;
+use capslockx_core::{ClxEngine, CoreResponse};
 
 // Engine lives for the lifetime of the WASM module.
 static ENGINE: OnceCell<Arc<ClxEngine>> = OnceCell::new();
@@ -47,8 +48,12 @@ pub fn start() {
         let cb = Closure::<dyn Fn(KeyboardEvent)>::new(move |event: KeyboardEvent| {
             // Skip synthetic events (dispatched by our own Platform::key_down).
             // isTrusted is false for programmatic events – no magic-number needed.
-            if !event.is_trusted() { return; }
-            if event.repeat()      { return; }
+            if !event.is_trusted() {
+                return;
+            }
+            if event.repeat() {
+                return;
+            }
 
             let code = code_to_keycode(&event.code());
             if eng.on_key_event(code, true) == CoreResponse::Suppress {
@@ -68,7 +73,9 @@ pub fn start() {
     {
         let eng = Arc::clone(engine);
         let cb = Closure::<dyn Fn(KeyboardEvent)>::new(move |event: KeyboardEvent| {
-            if !event.is_trusted() { return; }
+            if !event.is_trusted() {
+                return;
+            }
 
             let code = code_to_keycode(&event.code());
             if eng.on_key_event(code, false) == CoreResponse::Suppress {

@@ -6,13 +6,12 @@
 use std::sync::Mutex;
 
 use evdev::{
-    uinput::VirtualDeviceBuilder,
-    AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
+    uinput::VirtualDeviceBuilder, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
 };
 use once_cell::sync::OnceCell;
 
-use capslockx_core::{KeyCode, Platform};
 use capslockx_core::platform::{ArrangeMode, MouseButton};
+use capslockx_core::{KeyCode, Platform};
 
 use crate::key_map::keycode_to_evdev_key;
 
@@ -28,38 +27,40 @@ pub fn init() {
     let mut keys = AttributeSet::<Key>::new();
 
     // Trigger keys
-    keys.insert(Key(58));   // KEY_CAPSLOCK
-    keys.insert(Key(57));   // KEY_SPACE
-    keys.insert(Key(110));  // KEY_INSERT
-    keys.insert(Key(70));   // KEY_SCROLLLOCK
+    keys.insert(Key(58)); // KEY_CAPSLOCK
+    keys.insert(Key(57)); // KEY_SPACE
+    keys.insert(Key(110)); // KEY_INSERT
+    keys.insert(Key(70)); // KEY_SCROLLLOCK
 
     // Modifiers
-    keys.insert(Key(42));   // KEY_LEFTSHIFT
-    keys.insert(Key(54));   // KEY_RIGHTSHIFT
-    keys.insert(Key(29));   // KEY_LEFTCTRL
-    keys.insert(Key(97));   // KEY_RIGHTCTRL
-    keys.insert(Key(56));   // KEY_LEFTALT
-    keys.insert(Key(100));  // KEY_RIGHTALT
-    keys.insert(Key(125));  // KEY_LEFTMETA
-    keys.insert(Key(126));  // KEY_RIGHTMETA
+    keys.insert(Key(42)); // KEY_LEFTSHIFT
+    keys.insert(Key(54)); // KEY_RIGHTSHIFT
+    keys.insert(Key(29)); // KEY_LEFTCTRL
+    keys.insert(Key(97)); // KEY_RIGHTCTRL
+    keys.insert(Key(56)); // KEY_LEFTALT
+    keys.insert(Key(100)); // KEY_RIGHTALT
+    keys.insert(Key(125)); // KEY_LEFTMETA
+    keys.insert(Key(126)); // KEY_RIGHTMETA
 
     // Navigation / editing
-    keys.insert(Key(28));   // KEY_ENTER
-    keys.insert(Key(15));   // KEY_TAB
-    keys.insert(Key(111));  // KEY_DELETE
-    keys.insert(Key(14));   // KEY_BACKSPACE
-    keys.insert(Key(105));  // KEY_LEFT
-    keys.insert(Key(103));  // KEY_UP
-    keys.insert(Key(106));  // KEY_RIGHT
-    keys.insert(Key(108));  // KEY_DOWN
-    keys.insert(Key(104));  // KEY_PAGEUP
-    keys.insert(Key(109));  // KEY_PAGEDOWN
-    keys.insert(Key(102));  // KEY_HOME
-    keys.insert(Key(107));  // KEY_END
+    keys.insert(Key(28)); // KEY_ENTER
+    keys.insert(Key(15)); // KEY_TAB
+    keys.insert(Key(111)); // KEY_DELETE
+    keys.insert(Key(14)); // KEY_BACKSPACE
+    keys.insert(Key(105)); // KEY_LEFT
+    keys.insert(Key(103)); // KEY_UP
+    keys.insert(Key(106)); // KEY_RIGHT
+    keys.insert(Key(108)); // KEY_DOWN
+    keys.insert(Key(104)); // KEY_PAGEUP
+    keys.insert(Key(109)); // KEY_PAGEDOWN
+    keys.insert(Key(102)); // KEY_HOME
+    keys.insert(Key(107)); // KEY_END
 
     // Alpha A–Z
-    for code in [30u16, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38,
-                 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44] {
+    for code in [
+        30u16, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,
+        17, 45, 21, 44,
+    ] {
         keys.insert(Key(code));
     }
 
@@ -69,18 +70,18 @@ pub fn init() {
     }
 
     // Media / volume
-    keys.insert(Key(164));  // KEY_PLAYPAUSE
-    keys.insert(Key(165));  // KEY_PREVIOUSSONG
-    keys.insert(Key(163));  // KEY_NEXTSONG
-    keys.insert(Key(166));  // KEY_STOPCD
-    keys.insert(Key(115));  // KEY_VOLUMEUP
-    keys.insert(Key(114));  // KEY_VOLUMEDOWN
-    keys.insert(Key(113));  // KEY_MUTE
+    keys.insert(Key(164)); // KEY_PLAYPAUSE
+    keys.insert(Key(165)); // KEY_PREVIOUSSONG
+    keys.insert(Key(163)); // KEY_NEXTSONG
+    keys.insert(Key(166)); // KEY_STOPCD
+    keys.insert(Key(115)); // KEY_VOLUMEUP
+    keys.insert(Key(114)); // KEY_VOLUMEDOWN
+    keys.insert(Key(113)); // KEY_MUTE
 
     // Mouse buttons
-    keys.insert(Key(0x110));  // BTN_LEFT
-    keys.insert(Key(0x111));  // BTN_RIGHT
-    keys.insert(Key(0x112));  // BTN_MIDDLE
+    keys.insert(Key(0x110)); // BTN_LEFT
+    keys.insert(Key(0x111)); // BTN_RIGHT
+    keys.insert(Key(0x112)); // BTN_MIDDLE
 
     // Relative axes for mouse movement and scrolling
     let mut axes = AttributeSet::<RelativeAxisType>::new();
@@ -122,7 +123,8 @@ fn emit_key(key: Key, pressed: bool) {
             InputEvent::new_now(EventType::KEY, key.code(), value),
             InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
         ];
-        dev.emit(&events).unwrap_or_else(|e| eprintln!("[CLX] emit error: {e}"));
+        dev.emit(&events)
+            .unwrap_or_else(|e| eprintln!("[CLX] emit error: {e}"));
     });
 }
 
@@ -130,11 +132,9 @@ fn emit_key(key: Key, pressed: bool) {
 /// Appends a SYN_REPORT so the consumer sees a complete event frame.
 pub fn passthrough(event: InputEvent) {
     with_vdev(|dev| {
-        let events = [
-            event,
-            InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
-        ];
-        dev.emit(&events).unwrap_or_else(|e| eprintln!("[CLX] passthrough emit error: {e}"));
+        let events = [event, InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0)];
+        dev.emit(&events)
+            .unwrap_or_else(|e| eprintln!("[CLX] passthrough emit error: {e}"));
     });
 }
 
@@ -172,7 +172,8 @@ impl Platform for LinuxPlatform {
                 InputEvent::new_now(EventType::RELATIVE, RelativeAxisType::REL_Y.0, dy),
                 InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
             ];
-            dev.emit(&events).unwrap_or_else(|e| eprintln!("[CLX] mouse_move error: {e}"));
+            dev.emit(&events)
+                .unwrap_or_else(|e| eprintln!("[CLX] mouse_move error: {e}"));
         });
     }
 
@@ -182,7 +183,8 @@ impl Platform for LinuxPlatform {
                 InputEvent::new_now(EventType::RELATIVE, RelativeAxisType::REL_WHEEL.0, delta),
                 InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
             ];
-            dev.emit(&events).unwrap_or_else(|e| eprintln!("[CLX] scroll_v error: {e}"));
+            dev.emit(&events)
+                .unwrap_or_else(|e| eprintln!("[CLX] scroll_v error: {e}"));
         });
     }
 
@@ -192,15 +194,16 @@ impl Platform for LinuxPlatform {
                 InputEvent::new_now(EventType::RELATIVE, RelativeAxisType::REL_HWHEEL.0, delta),
                 InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
             ];
-            dev.emit(&events).unwrap_or_else(|e| eprintln!("[CLX] scroll_h error: {e}"));
+            dev.emit(&events)
+                .unwrap_or_else(|e| eprintln!("[CLX] scroll_h error: {e}"));
         });
     }
 
     fn mouse_button(&self, button: MouseButton, pressed: bool) {
         let key = match button {
-            MouseButton::Left   => Key(0x110),  // BTN_LEFT
-            MouseButton::Right  => Key(0x111),  // BTN_RIGHT
-            MouseButton::Middle => Key(0x112),  // BTN_MIDDLE
+            MouseButton::Left => Key(0x110),   // BTN_LEFT
+            MouseButton::Right => Key(0x111),  // BTN_RIGHT
+            MouseButton::Middle => Key(0x112), // BTN_MIDDLE
         };
         emit_key(key, pressed);
     }
@@ -211,7 +214,9 @@ impl Platform for LinuxPlatform {
 
     fn cycle_windows(&self, _dir: i32) {}
     fn arrange_windows(&self, _mode: ArrangeMode) {}
-    fn close_tab(&self) { self.key_tap_cmd_or_ctrl(KeyCode::W); }
+    fn close_tab(&self) {
+        self.key_tap_cmd_or_ctrl(KeyCode::W);
+    }
     fn close_window(&self) {}
     fn kill_window(&self) {}
     fn set_window_transparent(&self, _alpha: u8) {}

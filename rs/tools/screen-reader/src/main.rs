@@ -23,11 +23,12 @@ fn main() {
 }
 
 unsafe fn dump_screen_text() -> Result<(), String> {
-    let uia: IUIAutomation =
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("CoCreateInstance: {e}"))?;
+    let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        .map_err(|e| format!("CoCreateInstance: {e}"))?;
 
-    let root = uia.GetRootElement().map_err(|e| format!("GetRootElement: {e}"))?;
+    let root = uia
+        .GetRootElement()
+        .map_err(|e| format!("GetRootElement: {e}"))?;
     let cond = uia
         .CreateTrueCondition()
         .map_err(|e| format!("CreateTrueCondition: {e}"))?;

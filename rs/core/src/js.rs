@@ -1,9 +1,8 @@
 //! Evaluate a snippet of JavaScript, in-process.
 //!
-//! `rquickjs` natively, `boa` on wasm32 — both already compiled in, so this costs
-//! nothing new. It lived inside `agent.rs` as a private helper for the LLM's
-//! `js_eval` tool; it is here because a keystroke wants it too (`CLX+=`), and a
-//! keyboard module has no business depending on the agent.
+//! `rquickjs` natively, `boa` on wasm32. It lived inside `agent.rs` as a private
+//! helper for the LLM's `js_eval` tool; it is here because a keystroke wants it
+//! too (`CLX+=`), and a keyboard module has no business depending on the agent.
 //!
 //! In-process matters. The AutoHotkey version of this feature launches a Node
 //! server (`Modules/CLX-NodeEval.ahk:143`, `node --inspect`) and talks to it — a
