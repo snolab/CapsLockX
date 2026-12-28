@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::excerpt;
 use crate::key_code::{KeyCode, Modifiers};
 use crate::platform::Platform;
 
@@ -144,7 +145,7 @@ impl AgentModule {
                         if let Ok(content) = std::fs::read_to_string(&path) {
                             if content != last_content && !content.trim().is_empty() {
                                 let display = if content.len() > 2000 {
-                                    format!("...{}", &content[content.len() - 1500..])
+                                    format!("...{}", excerpt::tail(&content, 1500))
                                 } else {
                                     content.clone()
                                 };

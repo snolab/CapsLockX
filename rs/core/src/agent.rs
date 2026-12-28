@@ -1,4 +1,4 @@
-/// CapsLockX Agent — LLM with tool use (web search, URL fetch, shell).
+/// CapsLockX Agent — LLM with tool use (web search, URL fetch, screen, files).
 ///
 /// Wraps `llm_client` with an agentic tool-use loop:
 ///   1. Send messages + tool definitions to LLM
@@ -359,65 +359,6 @@ fn read_screen_text() -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_shell(command: &str) -> String {
-    eprintln!("[CLX] agent: run_shell({:?})", command);
-
-    // Safety: refuse obviously destructive commands.
-    let lower = command.to_lowercase();
-    let dangerous = [
-        "rm -rf",
-        "rm -r /",
-        "mkfs",
-        "dd if=",
-        ":(){ ",
-        "fork bomb",
-        "> /dev/sd",
-        "shutdown",
-        "reboot",
-        "halt",
-    ];
-    for d in &dangerous {
-        if lower.contains(d) {
-            return format!(
-                "Refused: '{}' looks destructive. Will not execute.",
-                command
-            );
-        }
-    }
-
-    let output = std::process::Command::new("sh")
-        .args(["-c", command])
-        .output();
-
-    match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            let mut result = String::new();
-            if !stdout.is_empty() {
-                // Truncate long output.
-                let s: String = stdout.chars().take(8000).collect();
-                result.push_str(&s);
-            }
-            if !stderr.is_empty() && !o.status.success() {
-                result.push_str("\nSTDERR: ");
-                let s: String = stderr.chars().take(2000).collect();
-                result.push_str(&s);
-            }
-            if !o.status.success() {
-                result.push_str(&format!("\nExit code: {}", o.status));
-            }
-            if result.is_empty() {
-                "(no output)".to_string()
-            } else {
-                result
-            }
-        }
-        Err(e) => format!("Failed to execute: {}", e),
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn read_clipboard() -> String {
     eprintln!("[CLX] agent: reading clipboard...");
     let output = std::process::Command::new("pbpaste").output();
@@ -743,15 +684,16 @@ fn strip_html_tags(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Encode `s` for the query part of a URL: each UTF-8 byte is written as `%XX`.
 fn urlencoded(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c.to_string()
-            } else if c == ' ' {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+                (b as char).to_string()
+            } else if b == b' ' {
                 "+".to_string()
             } else {
-                format!("%{:02X}", c as u32)
+                format!("%{:02X}", b)
             }
         })
         .collect()
@@ -1072,4 +1014,20 @@ pub fn agent_chat(
     _on_status: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     Err("agent disabled (build without `ai` feature, or running on WASM)".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_query_is_encoded_as_utf8_bytes() {
+        assert_eq!(urlencoded(""), "");
+        assert_eq!(urlencoded("water bottle"), "water+bottle");
+        assert_eq!(urlencoded("a-b_c.d"), "a-b_c.d");
+        assert_eq!(urlencoded("1+1=2&x"), "1%2B1%3D2%26x");
+        assert_eq!(urlencoded("東京"), "%E6%9D%B1%E4%BA%AC");
+        assert_eq!(urlencoded("é"), "%C3%A9");
+        assert_eq!(urlencoded("🚲"), "%F0%9F%9A%B2");
+    }
 }

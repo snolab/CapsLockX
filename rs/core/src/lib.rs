@@ -9,6 +9,7 @@ pub mod cloud_stt;
 pub mod control;
 pub mod effects;
 pub mod engine;
+pub mod excerpt;
 pub mod hotstring;
 pub mod js;
 pub mod key_code;
