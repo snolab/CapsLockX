@@ -24,7 +24,7 @@ use core_graphics::event::{
 
 use once_cell::sync::Lazy;
 
-use capslockx_core::{ClxConfig, ClxEngine, CoreResponse, SpeedConfig};
+use capslockx_core::{ClxConfig, ClxEngine, CoreResponse, Modifiers, SpeedConfig};
 
 use crate::key_map::cg_keycode_to_keycode;
 use crate::output::MacPlatform;
@@ -427,22 +427,13 @@ pub fn install_and_run() {
     }
 }
 
-/// Sync the engine's held_keys with CGEvent modifier flags.
-/// This ensures modifiers are tracked even if FlagsChanged up arrives before
-/// the key-down event (fast Cmd+Space combos).
-fn sync_modifier_flags(flags: &CGEventFlags) {
-    use capslockx_core::KeyCode;
-    let pairs: &[(CGEventFlags, KeyCode)] = &[
-        (CGEventFlags::CGEventFlagCommand, KeyCode::LWin),
-        (CGEventFlags::CGEventFlagShift, KeyCode::LShift),
-        (CGEventFlags::CGEventFlagControl, KeyCode::LCtrl),
-        (CGEventFlags::CGEventFlagAlternate, KeyCode::LAlt),
-    ];
-    for &(flag, code) in pairs {
-        if flags.contains(flag) {
-            // Ensure modifier is in held_keys (inject key-down if missing).
-            ENGINE.ensure_held(code);
-        }
+/// The modifiers that macOS reports with an event.
+fn modifiers(flags: CGEventFlags) -> Modifiers {
+    Modifiers {
+        shift: flags.contains(CGEventFlags::CGEventFlagShift),
+        ctrl: flags.contains(CGEventFlags::CGEventFlagControl),
+        alt: flags.contains(CGEventFlags::CGEventFlagAlternate),
+        win: flags.contains(CGEventFlags::CGEventFlagCommand),
     }
 }
 
@@ -474,13 +465,10 @@ fn handle_event(event_type: CGEventType, event: &CGEvent) -> Option<()> {
             let pressed = matches!(event_type, CGEventType::KeyDown);
             let code = cg_keycode_to_keycode(cg_keycode);
 
-            // On macOS, CGEvent carries modifier flags even if the modifier key
-            // was released by the time the callback fires. Inject modifiers into
-            // held_keys based on the event's flags so Cmd+Space bypass works
-            // reliably even with fast key combos.
+            // The event says which modifiers belong to it, also when their own
+            // events came too early (fast Cmd+Space) or never.
             if pressed {
-                let flags = event.get_flags();
-                sync_modifier_flags(&flags);
+                ENGINE.sync_modifiers(modifiers(event.get_flags()));
             }
 
             let resp = ENGINE.on_key_event(code, pressed);

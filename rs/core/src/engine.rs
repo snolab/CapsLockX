@@ -217,11 +217,31 @@ impl ClxEngine {
         CoreResponse::PassThrough
     }
 
-    /// Ensure a key is in held_keys (inject it if missing).
-    /// Used by macOS adapter to sync modifier flags from CGEvent onto held_keys,
-    /// since FlagsChanged up can arrive before the key-down event in fast combos.
-    pub fn ensure_held(&self, code: KeyCode) {
-        self.held_keys.lock().unwrap().insert(code);
+    /// Make the held modifiers equal to what the system reports with a key press.
+    /// Our own record can be wrong in both directions. In a fast Cmd+Space the release
+    /// of Cmd arrives before the Space. And a modifier has no release that we see if it came
+    /// from the flags of a Ctrl+Right that a program sent as one event. A modifier that is
+    /// held by mistake makes every Space a normal Space, because modifier+Space belongs to
+    /// the system.
+    pub fn sync_modifiers(&self, now: Modifiers) {
+        let mut held = self.held_keys.lock().unwrap();
+        let mut sync = |down: bool, keys: &[KeyCode]| {
+            if !down {
+                held.retain(|key| !keys.contains(key));
+            } else if !keys.iter().any(|key| held.contains(key)) {
+                // The general flag does not say which side it is.
+                held.insert(keys[0]);
+            }
+        };
+        sync(
+            now.shift,
+            &[KeyCode::LShift, KeyCode::RShift, KeyCode::Shift],
+        );
+        sync(now.ctrl, &[KeyCode::LCtrl, KeyCode::RCtrl]);
+        sync(now.alt, &[KeyCode::LAlt, KeyCode::RAlt]);
+        sync(now.win, &[KeyCode::LWin, KeyCode::RWin]);
+        drop(held);
+        self.state.set_shift_held(now.shift);
     }
 
     /// Reconcile a release observed independently when the primary hook missed it.
@@ -1165,13 +1185,77 @@ mod tests {
         assert!(!engine.input_hidden());
     }
 
+    /// Press a key the way the macOS hook does: the modifiers of the event first.
+    fn press_with(engine: &ClxEngine, code: KeyCode, now: Modifiers) -> CoreResponse {
+        engine.sync_modifiers(now);
+        engine.on_key_event(code, true)
+    }
+
+    const NONE: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: false,
+        win: false,
+    };
+
     #[test]
-    fn ensure_held_inserts_key() {
+    fn a_modifier_the_system_reports_counts_as_held() {
+        // Fast Cmd+Space: the release of Cmd came first.
         let (engine, _platform) = engine_with_space();
-        engine.ensure_held(KeyCode::LShift);
-        let resp = engine.on_key_event(KeyCode::Space, true);
-        assert_eq!(resp, CoreResponse::PassThrough);
+        engine.on_key_event(KeyCode::LWin, true);
+        engine.on_key_event(KeyCode::LWin, false);
+        let cmd = Modifiers { win: true, ..NONE };
+        assert_eq!(
+            press_with(&engine, KeyCode::Space, cmd),
+            CoreResponse::PassThrough
+        );
         engine.on_key_event(KeyCode::Space, false);
+    }
+
+    #[test]
+    fn a_modifier_without_a_release_does_not_switch_space_off() {
+        // Another program sends Ctrl+Right as one event, without a Ctrl of its own.
+        let (engine, _platform) = engine_with_space();
+        let ctrl = Modifiers { ctrl: true, ..NONE };
+        press_with(&engine, KeyCode::Right, ctrl);
+        engine.on_key_event(KeyCode::Right, false);
+        assert_eq!(
+            press_with(&engine, KeyCode::Space, NONE),
+            CoreResponse::Suppress,
+            "Space is the trigger again"
+        );
+    }
+
+    #[test]
+    fn a_capital_letter_with_the_right_shift_does_not_switch_space_off() {
+        let (engine, _platform) = engine_with_space();
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        engine.on_key_event(KeyCode::RShift, true);
+        press_with(&engine, KeyCode::A, shift);
+        engine.on_key_event(KeyCode::A, false);
+        engine.on_key_event(KeyCode::RShift, false);
+        assert!(engine.held_keys.lock().unwrap().is_empty());
+        assert_eq!(
+            engine.on_key_event(KeyCode::Space, true),
+            CoreResponse::Suppress
+        );
+    }
+
+    #[test]
+    fn shift_follows_the_system_for_selecting_text() {
+        let (engine, _platform) = engine_with_space();
+        engine.on_key_event(KeyCode::LShift, true);
+        press_with(&engine, KeyCode::A, NONE);
+        assert!(!engine.state().is_shift_held(), "its release was not seen");
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        press_with(&engine, KeyCode::B, shift);
+        assert!(engine.state().is_shift_held());
     }
 
     #[test]
