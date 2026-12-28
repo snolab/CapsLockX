@@ -118,6 +118,29 @@ pub fn reset() {
     eprintln!("[CLX] CapsLock remap reset");
 }
 
+/// Undo the mapping that a clx has left behind which was killed, for example by this one.
+/// Until there is a hook CapsLock would do nothing. Not where CapsLock is no trigger: people
+/// map it to F18 themselves, for other programs.
+pub fn undo_leftover() {
+    if !crate::config_store::load().use_capslock {
+        return;
+    }
+    let hidutil = |args: &[&str]| std::process::Command::new("hidutil").args(args).output();
+    let found = hidutil(&["property", "--get", "UserKeyMapping"]);
+    if found.is_ok_and(|out| is_ours(&String::from_utf8_lossy(&out.stdout))) {
+        let _ = hidutil(&["property", "--set", RESET_JSON]);
+        eprintln!("[CLX] CapsLock remap of an earlier clx reset");
+    }
+}
+
+/// Whether what `hidutil` reports for all keyboards is `REMAP_JSON` and nothing else.
+fn is_ours(report: &str) -> bool {
+    const FROM: &str = "HIDKeyboardModifierMappingSrc = 30064771129;"; // 0x700000039
+    const TO: &str = "HIDKeyboardModifierMappingDst = 30064771181;"; // 0x70000006D
+    let mut codes = report.lines().map(str::trim).filter(|l| l.contains(" = "));
+    report.contains(FROM) && report.contains(TO) && codes.all(|code| code == FROM || code == TO)
+}
+
 pub fn is_applied() -> bool {
     APPLIED.load(Ordering::SeqCst)
 }
@@ -158,4 +181,29 @@ extern "C" fn atexit_handler() {
     reset();
     // Last: scripts still run while the line above waits for `hidutil`.
     crate::output::release_held_buttons();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_mapping_counts_as_a_leftover() {
+        // Two keyboards, as macOS 27 prints them.
+        let ours = "RegistryID  Key                   Value
+100000e1e   UserKeyMapping   (
+        {
+        HIDKeyboardModifierMappingDst = 30064771181;
+        HIDKeyboardModifierMappingSrc = 30064771129;
+    }
+)
+100000df6   UserKeyMapping   (null)
+";
+        assert!(is_ours(ours));
+        assert!(!is_ours("100000df6   UserKeyMapping   (null)\n"));
+        // The user has mapped CapsLock to Escape, or another key as well.
+        assert!(!is_ours(&ours.replace("30064771181", "30064771113")));
+        let more = "        HIDKeyboardModifierMappingSrc = 30064771302;\n";
+        assert!(!is_ours(&format!("{ours}{more}")));
+    }
 }

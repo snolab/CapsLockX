@@ -3,6 +3,7 @@
 //! Provides a status-bar icon that toggles between white (inactive) and blue
 //! (CapsLockX active), plus a "Quit" menu item.
 
+use crate::hook::Hook;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -14,6 +15,7 @@ static ICON_BLUE: &[u8] = include_bytes!("../../../../Data/XIconBlue.png");
 // ── Global NSStatusItem reference ────────────────────────────────────────────
 
 static STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static HOOK_STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MIC_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static LOGIN_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -214,6 +216,7 @@ unsafe fn create_menu_delegate() -> *mut c_void {
             _cmd: *mut c_void,
             _menu: *mut c_void,
         ) {
+            show_hook_state();
             refresh_mic_item();
             refresh_login_item();
         }
@@ -307,6 +310,29 @@ pub fn setup_tray() {
 
         let menuitem_cls = cls(b"NSMenuItem\0");
         let sel_init_item = sel(b"initWithTitle:action:keyEquivalent:\0");
+
+        // ── Whether the keys work, and what to do if not ────────────────
+        let new_item = |title: &str, action: *mut c_void| -> *mut c_void {
+            let f: extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+            ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let item = msg0(menuitem_cls, sel(b"alloc\0"));
+            f(item, sel_init_item, nsstring(title), action, nsstring(""))
+        };
+        // Without an action it is grey. `show_hook_state` writes the title.
+        let status_item = new_item("", std::ptr::null_mut());
+        HOOK_STATUS_ITEM.store(status_item, Ordering::Release);
+        msg1_ptr(menu, sel(b"addItem:\0"), status_item);
+        let help_item = new_item("Troubleshooting\u{2026}", sel(b"troubleshoot:\0"));
+        let help_target = crate::prefs::get_action_target();
+        if !help_target.is_null() {
+            msg1_ptr(help_item, sel(b"setTarget:\0"), help_target);
+        }
+        msg1_ptr(menu, sel(b"addItem:\0"), help_item);
 
         // ── "Preferences…" menu item ────────────────────────────────────
         let prefs_alloc = msg0(menuitem_cls, sel(b"alloc\0"));
@@ -608,5 +634,92 @@ pub fn set_ptt_tray_glyph(state: u8) {
             return;
         }
         dispatch_async_f(sym, std::ptr::null_mut(), apply);
+    }
+}
+
+// ── Whether the keys work ────────────────────────────────────────────────────
+
+/// The first line of the menu, and the help for it.
+fn about(hook: Hook) -> (&'static str, &'static str) {
+    match hook {
+        Hook::Ready => (
+            "Hotkeys ready",
+            "macOS sends the keys to CapsLockX. If they still do not work, choose Restart in \
+             the menu.",
+        ),
+        Hook::NoPermission => (
+            "Hotkeys unavailable: Accessibility permission needed",
+            "macOS does not let CapsLockX control this Mac. The button opens System Settings. As \
+             soon as it is allowed there, the keys work, without a restart.",
+        ),
+        Hook::Refused => (
+            "Hotkeys unavailable: macOS refuses the keyboard hook",
+            "Close this window, and CapsLockX tries again every second. If that does not help, \
+             choose Restart in the menu.",
+        ),
+    }
+}
+
+/// Write in the menu, and for the pointer on the icon, whether the keys work. Main thread.
+pub fn show_hook_state() {
+    let (status, _) = about(crate::hook::state());
+    unsafe {
+        let item = HOOK_STATUS_ITEM.load(Ordering::Acquire);
+        if !item.is_null() {
+            msg1_ptr(item, sel(b"setTitle:\0"), nsstring(status));
+        }
+        let icon = STATUS_ITEM.load(Ordering::Acquire);
+        if !icon.is_null() {
+            let button = msg0(icon, sel(b"button\0"));
+            msg1_ptr(button, sel(b"setToolTip:\0"), nsstring(status));
+        }
+    }
+}
+
+/// The window behind "Troubleshooting…". Main thread.
+pub fn troubleshoot() {
+    const FIRST_BUTTON: isize = 1000; // NSAlertFirstButtonReturn
+    let hook = crate::hook::state();
+    let (status, help) = about(hook);
+    // Never while the hook works: if the user then turns clx off in that list, the whole
+    // keyboard can stop.
+    let asks = hook == Hook::NoPermission;
+    let mut help = help.to_string();
+    if let Some(other) = crate::permission::launched_by().filter(|_| asks) {
+        help += &format!(" \"{other}\" has started CapsLockX, so that is the app to allow.");
+    }
+    unsafe {
+        let alert = msg0(msg0(cls(b"NSAlert\0"), sel(b"alloc\0")), sel(b"init\0"));
+        msg1_ptr(alert, sel(b"setMessageText:\0"), nsstring(status));
+        msg1_ptr(alert, sel(b"setInformativeText:\0"), nsstring(&help));
+        let buttons = ["Open System Settings", "Close"];
+        for button in &buttons[usize::from(!asks)..] {
+            msg1_ptr(alert, sel(b"addButtonWithTitle:\0"), nsstring(button));
+        }
+        // An app without a window opens the alert behind the others.
+        let app = msg0(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
+        let activate: extern "C" fn(*mut c_void, *mut c_void, i64) =
+            std::mem::transmute(objc_msgSend as *const ());
+        activate(app, sel(b"activateIgnoringOtherApps:\0"), 1);
+        let run: extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+        let answer = run(alert, sel(b"runModal\0"));
+        msg0(alert, sel(b"release\0"));
+        if asks && answer == FIRST_BUTTON {
+            crate::permission::ask_accessibility();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Turning clx off in that list while the hook works can stop the whole keyboard.
+    #[test]
+    fn only_a_missing_permission_sends_the_user_to_the_settings() {
+        let sends = |hook| about(hook).1.contains("System Settings");
+        assert!(sends(Hook::NoPermission));
+        assert!(!sends(Hook::Refused) && !sends(Hook::Ready));
     }
 }

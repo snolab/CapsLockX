@@ -346,12 +346,6 @@ pub fn install_and_run() {
         })
         .ok();
 
-    let mask = event_mask(&[
-        CGEventType::KeyDown,
-        CGEventType::KeyUp,
-        CGEventType::FlagsChanged,
-    ]);
-
     // Check Accessibility permission *before* CGEventTapCreate — on some
     // macOS versions the latter blocks indefinitely waiting for a dialog
     // that never appears when launched without a GUI session.
@@ -362,39 +356,36 @@ pub fn install_and_run() {
     // faster than a human can answer. One process, one request, then wait.
     crate::permission::wait_for_accessibility();
 
-    let tap: CFMachPortRef = unsafe {
-        CGEventTapCreate(
-            CGEventTapLocation::HID,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::Default,
-            mask,
-            raw_callback,
-            ptr::null_mut(),
-        )
+    // Disable physical CapsLock's AlphaShift toggle via hidutil. Engine still
+    // sees CapsLock-down/up (the key is remapped to F18 and aliased back in
+    // key_map.rs), but the OS no longer toggles its CapsLock state.
+    // Gated on use_capslock so users who disable CapsLock as a trigger keep
+    // their native CapsLock behaviour.
+    // Only now, because without a hook the key would do nothing at all.
+    let remap = || {
+        if crate::config_store::load().use_capslock {
+            crate::capslock_remap::apply();
+        }
     };
+    remap();
 
-    if tap.is_null() {
-        eprintln!("[CLX] ERROR: Failed to create CGEventTap.");
-        eprintln!("[CLX] Grant Accessibility permission in:");
-        eprintln!("[CLX]   System Settings → Privacy & Security → Accessibility");
-        std::process::exit(1);
+    // macOS can refuse the tap although the permission is there, probably also in the moment
+    // after it was given. An app that ends then is simply gone, because nothing starts it
+    // again. So keep the menu, and keep trying.
+    let mut failed = false;
+    while !install_tap() {
+        if !std::mem::replace(&mut failed, true) {
+            eprintln!("[CLX] ERROR: Failed to create CGEventTap, trying again every second.");
+            crate::capslock_remap::reset();
+        }
+        crate::tray::show_hook_state();
+        crate::permission::pass(1.0);
     }
-
-    // Store tap reference so the callback can re-enable it after secure input.
-    TAP_REF.store(tap as *mut _, Ordering::Relaxed);
-
-    unsafe {
-        // Wrap in CFMachPort so we can create a run-loop source.
-        let mach_port = core_foundation::mach_port::CFMachPort::wrap_under_create_rule(tap);
-        let loop_source = mach_port
-            .create_runloop_source(0)
-            .expect("failed to create run loop source from CGEventTap");
-        let run_loop = CFRunLoop::get_current();
-        run_loop.add_source(&loop_source, kCFRunLoopCommonModes);
-        CGEventTapEnable(tap, true);
-    }
-
     eprintln!("[CLX] CGEventTap installed – running…");
+    if failed {
+        remap();
+    }
+    crate::tray::show_hook_state();
 
     // Run the NSApplication event loop (which also processes CFRunLoop sources).
     // This is required for AppKit (NSStatusBar/NSMenu) to function.
@@ -425,6 +416,63 @@ pub fn install_and_run() {
         ) -> *mut std::ffi::c_void = std::mem::transmute(objc_msgSend as *const ());
         f(app, sel_registerName(b"run\0".as_ptr() as *const _));
     }
+}
+
+/// Whether the keys work.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hook {
+    Ready,
+    NoPermission,
+    /// macOS does not give us the tap.
+    Refused,
+}
+
+pub fn state() -> Hook {
+    if !crate::permission::may_control() {
+        Hook::NoPermission
+    } else if TAP_REF.load(Ordering::Relaxed).is_null() {
+        Hook::Refused
+    } else {
+        Hook::Ready
+    }
+}
+
+/// Start to listen to the keyboard. Main thread.
+fn install_tap() -> bool {
+    // Also before every new try: without it `CGEventTapCreate` can block for ever.
+    if !crate::permission::may_control() {
+        return false;
+    }
+    let mask = event_mask(&[
+        CGEventType::KeyDown,
+        CGEventType::KeyUp,
+        CGEventType::FlagsChanged,
+    ]);
+    let tap: CFMachPortRef = unsafe {
+        CGEventTapCreate(
+            CGEventTapLocation::HID,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::Default,
+            mask,
+            raw_callback,
+            ptr::null_mut(),
+        )
+    };
+    if tap.is_null() {
+        return false;
+    }
+    // Wrap in CFMachPort so we can create a run-loop source.
+    let port = unsafe { core_foundation::mach_port::CFMachPort::wrap_under_create_rule(tap) };
+    let Ok(source) = port.create_runloop_source(0) else {
+        return false;
+    };
+    // Store tap reference so the callback can re-enable it after secure input.
+    TAP_REF.store(tap as *mut _, Ordering::Relaxed);
+    unsafe {
+        CFRunLoop::get_current().add_source(&source, kCFRunLoopCommonModes);
+        CGEventTapEnable(tap, true);
+    }
+    true
 }
 
 /// The modifiers that macOS reports with an event.

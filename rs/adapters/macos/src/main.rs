@@ -306,15 +306,6 @@ fn main() {
     eprintln!("[CLX] running – hold CapsLock/Space to activate");
     eprintln!("[CLX] send SIGINT (Ctrl+C) or `pkill clx` to exit");
 
-    // Disable physical CapsLock's AlphaShift toggle via hidutil. Engine still
-    // sees CapsLock-down/up (the key is remapped to F18 and aliased back in
-    // key_map.rs), but the OS no longer toggles its CapsLock state.
-    // Gated on use_capslock so users who disable CapsLock as a trigger keep
-    // their native CapsLock behaviour.
-    if config_store::load().use_capslock {
-        capslock_remap::apply();
-    }
-
     // Install the menu bar icon and voice overlay class before entering the run loop.
     tray::setup_tray();
     voice_overlay::init_overlay();

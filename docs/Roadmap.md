@@ -92,3 +92,4 @@ The commands for each system are in [rs/README.md](https://github.com/snolab/Cap
 - [Dual-Track STT Architecture](dev/dual-track-stt.md)
 - [Agent Tool Test Matrix](dev/agent-test-matrix.md)
 - [Desktops (Spaces) on a Mac](dev/macos-desktops.md)
+- [When the keys do nothing on a Mac](dev/macos-accessibility-recovery.md)

@@ -404,6 +404,15 @@ unsafe extern "C" fn action_show_mic_picker(
     crate::mic_mode::show_microphone_mode_picker();
 }
 
+/// Action handler for the "Troubleshooting…" menu item.
+unsafe extern "C" fn action_troubleshoot(
+    _this: *mut c_void,
+    _cmd: *mut c_void,
+    _sender: *mut c_void,
+) {
+    crate::tray::troubleshoot();
+}
+
 /// Action handler for "Launch at Login" checkbox menu item — toggles the
 /// LaunchAgent and refreshes the checkmark.
 unsafe extern "C" fn action_toggle_launch_at_login(
@@ -524,6 +533,17 @@ unsafe fn ensure_action_class() {
         );
         if !added {
             eprintln!("[CLX] prefs: failed to add showMicPicker: method");
+        }
+
+        let sel_help = sel(b"troubleshoot:\0");
+        let added = class_addMethod(
+            new_cls,
+            sel_help,
+            action_troubleshoot as *const c_void,
+            b"v@:@\0".as_ptr() as *const _,
+        );
+        if !added {
+            eprintln!("[CLX] prefs: failed to add troubleshoot: method");
         }
 
         objc_registerClassPair(new_cls);

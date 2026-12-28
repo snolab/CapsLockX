@@ -34,11 +34,9 @@ pub fn wait_for_accessibility() {
     if may_control() {
         return;
     }
-    // `run` has not been called yet, and until this is done other programs,
-    // VoiceOver among them, see no windows of ours.
-    if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm).finishLaunching();
-    }
+    crate::capslock_remap::undo_leftover();
+    pass(0.0);
+    crate::tray::show_hook_state();
     eprintln!("[CLX] ERROR: Missing Accessibility permission.");
     eprintln!("[CLX]   System Settings → Privacy & Security → Accessibility");
     // The setup window has a button for it.
@@ -46,15 +44,25 @@ pub fn wait_for_accessibility() {
         ask_accessibility();
     }
     eprintln!("[CLX] Allow it there and CLX continues by itself (no restart needed).");
-    let mtm = MainThreadMarker::new();
     while !may_control() {
-        match mtm {
-            Some(mtm) => pump(mtm, 0.5),
-            None => std::thread::sleep(std::time::Duration::from_millis(500)),
-        }
+        pass(0.5);
     }
     close_guide();
     eprintln!("[CLX] Accessibility permission granted — continuing.");
+}
+
+/// Let `seconds` pass on the main thread before `run`, with the menu and the windows
+/// working.
+pub fn pass(seconds: f64) {
+    static LAUNCHED: std::sync::Once = std::sync::Once::new();
+    let Some(mtm) = MainThreadMarker::new() else {
+        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+        return;
+    };
+    // `run` has not been called yet, and until this is done other programs, VoiceOver among
+    // them, see no windows of ours.
+    LAUNCHED.call_once(|| NSApplication::sharedApplication(mtm).finishLaunching());
+    pump(mtm, seconds);
 }
 
 /// Open the Accessibility list, with the guide next to it. Main thread.
@@ -304,7 +312,7 @@ pub fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
 }
 
 /// The program macOS holds responsible for clx, if that is not clx itself.
-fn launched_by() -> Option<String> {
+pub fn launched_by() -> Option<String> {
     // Not in any header, so looked up rather than linked; without it, assume
     // the ordinary case.
     let find = unsafe {
