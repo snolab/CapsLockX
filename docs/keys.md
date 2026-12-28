@@ -64,7 +64,7 @@ Hold Shift as well to select text: trigger, then Shift, then `H J K L`.
 | `Z` | next window, Shift: previous window | yes | yes | – |
 | `C` | arrange the windows in a stack | yes | yes | – |
 | Shift + `C` | arrange the windows side by side | yes | yes | – |
-| Alt + `C` | swap what `C` and Shift + `C` do | since 2.2 beta | – | – |
+| Alt + `C` | swap what `C` and Shift + `C` do | since 2.2 beta | since 2.2 beta | – |
 | `X` | close the tab (Ctrl+W or Cmd+W) | yes | yes | yes |
 | Shift + `X` | close the window | yes | same as `X` | – |
 | Ctrl + Alt + `X` | end the program | yes | quits the app (Cmd+Q) | – |
@@ -116,7 +116,7 @@ On a Mac, take the app from the `.pkg` or `.zip` file for these keys. The `.tar.
 | `.` | restart CapsLockX | yes | – | – |
 | `Esc`, no trigger | close the chat window | yes | yes | – |
 | Ctrl + Cmd + Shift + `T`, no trigger | switch between light and dark | – | yes | – |
-| `=` / `-` | calculate the selected text as JavaScript | since 2.2 beta | – | – |
+| `=` / `-` | calculate the selected text as JavaScript | since 2.2 beta | since 2.2 beta | – |
 
 ## Linux: read this first
 

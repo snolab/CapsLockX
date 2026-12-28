@@ -21,13 +21,13 @@ Version 2.1.0 (2026-09-14) is the newest stable release for Windows, macOS and L
 | **Media** | Volume, play and pause, next and previous track | Windows, Linux |
 | **The program** | Preferences window, tray icon, start at login, saved settings | Windows, macOS |
 | | Switch the system between light and dark | macOS |
-| | Setup window for the permissions | macOS, not in a release yet |
+| | Setup window for the permissions | macOS, 2.2 beta |
 | **Voice** | `V` with the separate program [otoji](https://github.com/snomiao/otoji), subtitles on the screen, voice notes | macOS app |
 | **Chat** | `B`: questions to a local model through [Ollama](https://ollama.com), with history, web search, a calculator (Woxi) and JavaScript; the answer is read aloud | macOS app |
 | **Agent** | `clx agent`: reads the window, asks Google Gemini, presses keys and moves the mouse | macOS app |
 | **Extensions** | `clx plugin <program>`: a program prints commands, CapsLockX performs them | Windows, 2.2 beta; macOS in the code, not tried yet |
 | | `.js` scripts, and typed triggers such as `#dpw#` | Windows, 2.2 beta |
-| | Calculate the selected text with `=` and `-` | Windows, 2.2 beta; macOS in the code |
+| | Calculate the selected text with `=` and `-` | Windows and macOS, 2.2 beta |
 | | `clx-do`: send commands to the CapsLockX that is running, see [clx-do](dev/clx-do.md) | in the code, not in a release yet |
 
 What is not finished in these parts:
