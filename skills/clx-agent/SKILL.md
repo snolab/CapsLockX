@@ -4,7 +4,7 @@ This is macOS — use Cmd (w-) for shortcuts, not Ctrl (c-).
 
 ## Commands
 k a          tap key 'a'
-k A          tap Shift+A (uppercase = shift)
+k s-a        tap Shift+A
 k ret        tap Enter
 k esc        tap Escape
 k tab        tap Tab
@@ -36,7 +36,7 @@ scan ID x y w h dark>N { k keyname }
   scan duck 120 300 200 4 dark>15 { k down }
     "Duck when obstacle is high."
 
-  Options: dark>N (threshold), bright<M (darkness level, default 80),
+  Options: dark>N (threshold), bright<M (darkness level, default 128),
            cooldown300 (ms between triggers, default 300)
 
 scan_stop ID     stop a specific rule
@@ -53,7 +53,6 @@ coordinates. The display info is shown in the AX tree header.
 ## Vision (you can see the screen!)
 S screen region x y w h   set capture region (only see this area — saves tokens)
 S screen full             capture full screen
-S screen off              stop capturing screenshots
 ? screen                  take one screenshot NOW (attached to next feedback)
 ? screen region x y w h   one-shot capture of specific region
 ? app                     get active app name

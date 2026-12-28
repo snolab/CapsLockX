@@ -17,6 +17,8 @@ mod inner {
     }
 }
 
+pub(crate) use inner::gemini_key;
+
 pub fn main(args: &[String]) {
     let mut full_args = vec!["clx agent".to_string()];
     full_args.extend_from_slice(args);

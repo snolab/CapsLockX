@@ -7,6 +7,7 @@
 //!   clx observe --prompt "what is on screen?"            # custom prompt
 //!   clx observe --output ./tmp/frames/                   # save frames only (no LLM)
 
+use crate::agent_cmd::gemini_key;
 use std::ffi::c_void;
 
 extern "C" {
@@ -158,10 +159,10 @@ pub fn main(args: &[String]) {
     }
 
     // Load LLM config.
-    let config = match load_llm_config() {
+    let config = match gemini_key::load(gemini_key::settings_path().as_deref()) {
         Some(c) => c,
         None => {
-            eprintln!("[observe] no LLM API key found (set GEMINI_API_KEY or configure in CapsLockX prefs)");
+            eprintln!("[observe] {}", gemini_key::NO_KEY);
             // Still show frame paths.
             for p in &frame_paths {
                 eprintln!("  {}", p.display());
@@ -273,49 +274,6 @@ for w in windows:
     } else {
         None
     }
-}
-
-// ── LLM config ──────────────────────────────────────────────────────────────
-
-fn load_llm_config() -> Option<capslockx_core::llm_client::LlmConfig> {
-    // Try config.json.
-    let cfg_path = dirs::config_dir()?.join("CapsLockX").join("config.json");
-    let data = std::fs::read_to_string(&cfg_path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&data).ok()?;
-
-    let mut api_key = String::new();
-    // Check per-provider keys first.
-    for key in [
-        "gemini_api_key",
-        "openai_api_key",
-        "anthropic_api_key",
-        "llm_api_key",
-    ] {
-        if let Some(k) = v.get(key).and_then(|k| k.as_str()) {
-            if !k.is_empty() {
-                api_key = k.to_string();
-                break;
-            }
-        }
-    }
-    // Fall back to env vars.
-    if api_key.is_empty() {
-        api_key = std::env::var("GEMINI_API_KEY")
-            .or_else(|_| std::env::var("OPENAI_API_KEY"))
-            .unwrap_or_default();
-    }
-    if api_key.is_empty() {
-        return None;
-    }
-
-    let model = v
-        .get("llm_model")
-        .and_then(|k| k.as_str())
-        .unwrap_or("")
-        .to_string();
-    Some(capslockx_core::llm_client::LlmConfig::from_key_and_model(
-        &api_key, &model,
-    ))
 }
 
 // ── Gemini vision streaming ─────────────────────────────────────────────────

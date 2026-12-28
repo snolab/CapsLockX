@@ -11,6 +11,9 @@
 use std::ffi::c_void;
 use std::io::{self, BufRead, Write};
 
+#[path = "../gemini_key.rs"]
+pub(crate) mod gemini_key;
+
 // ── Timestamp + File Logging ─────────────────────────────────────────────────
 
 static mut SESSION_START: Option<std::time::Instant> = None;
@@ -793,7 +796,7 @@ struct ScanRule {
     w: i32,
     h: i32,
     threshold: u32,      // number of "dark" pixels to trigger
-    brightness_max: u8,  // pixel brightness below this = "dark" (default 80)
+    brightness_max: u8,  // pixel brightness below this = "dark" (default 128)
     action_keycode: u16, // key to press when triggered
     action_flags: u64,   // modifier flags
     cooldown_ms: u64,    // min ms between triggers (default 300)
@@ -1065,7 +1068,7 @@ fn parse_scan_rule(args: &str) -> Option<ScanRule> {
         if let Some(val) = part.strip_prefix("dark>") {
             threshold = val.parse().unwrap_or(20);
         } else if let Some(val) = part.strip_prefix("bright<") {
-            brightness_max = val.parse().unwrap_or(80);
+            brightness_max = val.parse().unwrap_or(128);
         } else if let Some(val) = part.strip_prefix("cooldown") {
             cooldown_ms = val.parse().unwrap_or(300);
         }
@@ -1571,42 +1574,11 @@ fn load_llm_config() -> Option<capslockx_core::llm_client::LlmConfig> {
     // Try local config first, then system config.
     let local_cfg = project_root().join("config.json");
     let cfg_path = if local_cfg.exists() {
-        local_cfg
+        Some(local_cfg)
     } else {
-        dirs::config_dir()?.join("CapsLockX").join("config.json")
+        gemini_key::settings_path()
     };
-    let data = std::fs::read_to_string(&cfg_path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&data).ok()?;
-
-    // Extract best API key.
-    let api_key = v
-        .get("llm_api_key")
-        .and_then(|k| k.as_str())
-        .unwrap_or("")
-        .to_string();
-    let model = v
-        .get("llm_model")
-        .and_then(|k| k.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    // Also check env vars.
-    let api_key = if api_key.is_empty() {
-        std::env::var("GEMINI_API_KEY")
-            .or_else(|_| std::env::var("OPENAI_API_KEY"))
-            .or_else(|_| std::env::var("GROQ_API_KEY"))
-            .unwrap_or_default()
-    } else {
-        api_key
-    };
-
-    if api_key.is_empty() {
-        return None;
-    }
-
-    Some(capslockx_core::llm_client::LlmConfig::from_key_and_model(
-        &api_key, &model,
-    ))
+    gemini_key::load(cfg_path.as_deref())
 }
 
 /// Compute a compact diff between two AX trees.
@@ -1733,8 +1705,7 @@ fn run_agent_loop(prompt: &str) {
     let config = match load_llm_config() {
         Some(c) => c,
         None => {
-            tlog("ERROR: No LLM API key found.");
-            tlog("Set GEMINI_API_KEY, OPENAI_API_KEY, or configure in CapsLockX prefs.");
+            tlog(&format!("ERROR: {}", gemini_key::NO_KEY));
             return;
         }
     };
