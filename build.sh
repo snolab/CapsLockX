@@ -9,12 +9,17 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # sherpa-rs-sys copies its dylibs into this folder and does not create it.
 mkdir -p "$ROOT/rs/target/release/deps"
 cd "$ROOT/rs"
-# Default = full build (voice + AI). Pass --portable for the lite variant.
+# Default = full build (voice + AI). Pass --portable for the lite variant, and
+# --no-restart to leave the running clx alone.
 FEATURES_FLAG="--features full"
-if [ "${1:-}" = "--portable" ]; then
-    FEATURES_FLAG=""
-    shift
-fi
+RESTART=1
+for option in "$@"; do
+    case "$option" in
+        --portable) FEATURES_FLAG="" ;;
+        --no-restart) RESTART=0 ;;
+        *) echo "[build] unknown option: $option" >&2; exit 2 ;;
+    esac
+done
 cargo build -p capslockx-macos --release --bin capslockx $FEATURES_FLAG
 
 # Each checkout is an app of its own to macOS. Sharing the release identifier
@@ -53,7 +58,10 @@ CLX_BIN="$ROOT/clx"
 
 if [ ! -f "$CLX_BIN" ] || ! cmp -s "$CARGO_BIN" "$CLX_BIN" 2>/dev/null; then
     # Binary changed — need to copy, set rpath, and re-codesign.
-    cp "$CARGO_BIN" "$CLX_BIN"
+    # Into a new file, because a clx can be running from the old one (Apple: "Updating Mac
+    # Software").
+    cp "$CARGO_BIN" "$CLX_BIN.new"
+    mv -f "$CLX_BIN.new" "$CLX_BIN"
     # Set rpath so the binary can find libonnxruntime without DYLD_LIBRARY_PATH.
     install_name_tool -delete_rpath "$ROOT/rs/target/release" "$CLX_BIN" 2>/dev/null || true
     install_name_tool -add_rpath "$ROOT/rs/target/release" "$CLX_BIN"
@@ -114,6 +122,8 @@ PLIST
 # bound", TCC sees a broken app identity, and the Accessibility grant won't
 # attach to the CapsLockX entry. The grant survives a rebuild only when signed
 # with the certificate from scripts/setup-dev-signing.sh.
+# New files again, for a clx that runs from this app.
+rm -f "$DEV_APP/Contents/MacOS/clx" "$DEV_APP/Contents/MacOS/clx-ocr"
 cp "$CLX_BIN" "$DEV_APP/Contents/MacOS/clx"
 # clx looks for the OCR helper beside itself.
 [ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$DEV_APP/Contents/MacOS/clx-ocr"
@@ -129,6 +139,11 @@ if codesign --verify --strict "$DEV_APP" 2>/dev/null; then
     echo "[build] dev app bundle refreshed + signed: $DEV_APP"
 else
     echo "[build] WARNING: dev app bundle signature failed to verify" >&2
+fi
+
+if [ "$RESTART" = 0 ]; then
+    echo "[build] not restarted (--no-restart)"
+    exit 0
 fi
 
 # Auto-restart: kill old instance, launch via wrapper (sets DYLD_LIBRARY_PATH as fallback).
