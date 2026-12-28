@@ -237,6 +237,12 @@ mod tests {
             engine.tick();
         }
         engine.on_key_event(key, false);
+        // The motion glides on for about 0.1 s. A key pressed before it has stopped
+        // has no immediate first step, so let it stop like the real ticker does.
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            engine.tick();
+        }
     }
 
     fn tap(engine: &ClxEngine, key: KeyCode) {
