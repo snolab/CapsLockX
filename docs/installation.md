@@ -2,7 +2,7 @@
 
 This page is about version 2.1.0, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
 
-The one-line install scripts, npm and Chocolatey are not usable at the moment. Please use the files below.
+To install with one line instead, see [One-line install](#one-line-install). npm and Chocolatey are not usable at the moment.
 
 | You have | Download |
 |---|---|
@@ -15,6 +15,36 @@ The one-line install scripts, npm and Chocolatey are not usable at the moment. P
 The old AutoHotkey program (1.x, Windows only) is in the [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). It is no longer developed, so please take 2.x for a new installation.
 
 Something does not work? See [Help](help.md).
+
+## One-line install
+
+These scripts install the newest version, **pre-releases included**. At the moment that is a 2.2 beta. Run the same line again to update.
+
+macOS and Linux, in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | bash
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
+```
+
+| System | What the script does |
+|---|---|
+| macOS | puts the app into the Applications folder and the command `clx` into `/usr/local/bin`. It may ask for your password. Then start CapsLockX and [give the permission](#permissions). |
+| Linux | puts `clx` into `/usr/local/bin`. It may ask for your password. The limits and the permission rule in [Linux](#linux) apply here too. |
+| Windows | installs to `%LOCALAPPDATA%\CapsLockX`, adds this folder to your `PATH` and CapsLockX to the Start menu. It needs no administrator rights. It ends a CapsLockX that runs from there and replaces the whole folder. |
+
+To choose a version, set `CLX_VERSION` to its tag. On macOS and Linux put it before `bash`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | CLX_VERSION=v2.1.0 bash
+```
+
+On Windows run `$env:CLX_VERSION = "v2.1.0"` first.
 
 ## Windows
 
@@ -66,7 +96,7 @@ After an update of CapsLockX the permission may be lost, because macOS ties it t
 
 ### The `clx` command
 
-The app does not install a `clx` command. For commands such as `clx agent`, use the full path:
+The one-line install adds the command `clx`. The `.pkg` and the `.zip` do not. With them, use the full path for commands such as `clx agent`:
 
 ```bash
 /Applications/CapsLockX.app/Contents/MacOS/clx agent --tree
@@ -143,6 +173,7 @@ End CapsLockX first: choose **Quit** in the menu of its icon, on Linux press `Ct
 
 - **Setup.exe**: Settings → Apps → CapsLockX → Uninstall.
 - **Portable zip**: delete the folder.
+- **One-line install**: delete the folder `%LOCALAPPDATA%\CapsLockX` and the CapsLockX entry in the Start menu, and take the folder out of your `PATH`.
 
 Two things stay. Delete them yourself if you want them gone:
 
@@ -155,7 +186,7 @@ Two things stay. Delete them yourself if you want them gone:
 
 ### macOS
 
-1. Delete `CapsLockX` from the Applications folder.
+1. Delete `CapsLockX` from the Applications folder. After a one-line install also run `sudo rm /usr/local/bin/clx`.
 2. Delete the settings, recordings, speech models and logs:
 
    ```bash
@@ -170,7 +201,7 @@ Two things stay. Delete them yourself if you want them gone:
 
 ```bash
 sudo dpkg -r capslockx                           # installed from the .deb
-sudo rm /usr/local/bin/clx                       # installed from the .tar.gz
+sudo rm /usr/local/bin/clx                       # installed from the .tar.gz or with one line
 sudo rm /etc/udev/rules.d/99-capslockx.rules
 sudo gpasswd -d $USER input                      # leave the input group
 ```

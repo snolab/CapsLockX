@@ -14,7 +14,21 @@ CapsLockX is a cross-platform keyboard productivity layer, rewritten in Rust. Pr
 
 ## Quick start
 
-The one-line install scripts, npm and Chocolatey are not usable at the moment. Please download a file.
+One line in a terminal installs the newest version, at the moment a 2.2 beta:
+
+```bash
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | bash
+```
+
+```powershell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 | iex
+```
+
+On a Mac, then start CapsLockX from the Applications folder and give it the Accessibility permission. On Linux, read [the Linux section](installation.md#linux) first.
+
+For the stable version 2.1.0, download a file as described below. npm and Chocolatey are not usable at the moment.
 
 ### macOS
 
