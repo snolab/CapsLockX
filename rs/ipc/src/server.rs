@@ -1,7 +1,7 @@
 //! The daemon's side: accept, read lines, answer each one.
 
 use crate::transport::{Listener, Stream};
-use crate::{Conn, Endpoint};
+use crate::{Conn, Endpoint, Peer};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::thread;
@@ -13,7 +13,7 @@ pub(crate) const MAX_LINE: usize = 1 << 20;
 /// Listen on the default endpoint. See [`serve_at`].
 pub fn serve<F, H>(factory: F) -> io::Result<PathBuf>
 where
-    F: FnMut() -> H + Send + 'static,
+    F: FnMut(Peer) -> H + Send + 'static,
     H: FnMut(&str) -> Result<Option<String>, String> + Send + 'static,
 {
     serve_at(&Endpoint::from_env()?, factory)
@@ -22,11 +22,12 @@ where
 /// Listen on a background thread, and return where.
 ///
 /// `factory` makes one handler per connection, so a handler can keep state for
-/// the length of a connection and release it on drop. Each connection has its
+/// the length of a connection and release it on drop. The drop happens before
+/// the client sees the end of the connection. Each connection has its
 /// own thread, so a handler may block.
 pub fn serve_at<F, H>(endpoint: &Endpoint, mut factory: F) -> io::Result<PathBuf>
 where
-    F: FnMut() -> H + Send + 'static,
+    F: FnMut(Peer) -> H + Send + 'static,
     H: FnMut(&str) -> Result<Option<String>, String> + Send + 'static,
 {
     let listener = Listener::bind(endpoint)?;
@@ -35,7 +36,10 @@ where
         .spawn(move || loop {
             match listener.accept() {
                 Ok(stream) => {
-                    let handler = factory();
+                    let Ok(watched) = stream.duplicate() else {
+                        continue;
+                    };
+                    let handler = factory(Peer::new(move || watched.peer_gone()));
                     let token = listener.token().map(str::to_owned);
                     let _ = thread::Builder::new()
                         .name("clx-ipc-conn".into())
@@ -77,7 +81,11 @@ where
     while read_line(&mut input, &mut line)? {
         let answer = match std::str::from_utf8(&line) {
             Ok(text) => handler(text),
-            Err(_) => Err("line is not UTF-8".into()),
+            Err(_) => {
+                // The handler has to know that a line failed, not what was in it.
+                let _ = handler("\u{fffd}");
+                Err("line is not UTF-8".into())
+            }
         };
         // One write per answer: the client may be waiting on this line while
         // the next one sleeps. A failed write means the client is gone, and

@@ -21,6 +21,9 @@ impl Conn for TcpStream {
     fn finish_writing(&self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)
     }
+    fn peer_gone(&self) -> bool {
+        false
+    }
 }
 
 /// `<port> <token>`

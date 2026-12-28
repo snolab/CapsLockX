@@ -112,7 +112,7 @@ mod unix {
 
     fn start() -> Endpoint {
         let endpoint = Endpoint::at(scratch("s"));
-        serve_at(&endpoint, || mock).unwrap();
+        serve_at(&endpoint, |_| mock).unwrap();
         endpoint
     }
 
@@ -150,7 +150,7 @@ mod unix {
     #[test]
     fn a_server_that_dies_midway_is_a_failure() {
         let endpoint = Endpoint::at(scratch("s"));
-        serve_at(&endpoint, || {
+        serve_at(&endpoint, |_| {
             |line: &str| {
                 assert_ne!(line, "die");
                 Ok(None)
@@ -172,7 +172,7 @@ mod unix {
     #[test]
     fn the_newest_server_takes_over_and_the_socket_is_private() {
         let endpoint = start();
-        serve_at(&endpoint, || |_: &str| Ok(Some("second".into()))).unwrap();
+        serve_at(&endpoint, |_| |_: &str| Ok(Some("second".into()))).unwrap();
         let (_, out, _) = talk(unix::connect(&endpoint).unwrap(), "x\n");
         assert_eq!(out, "second\n");
         let mode = std::fs::metadata(&endpoint.path)
@@ -186,7 +186,42 @@ mod unix {
     fn a_regular_file_is_never_replaced() {
         let endpoint = Endpoint::at(scratch("precious"));
         std::fs::write(&endpoint.path, "keep").unwrap();
-        assert!(serve_at(&endpoint, || mock).is_err());
+        assert!(serve_at(&endpoint, |_| mock).is_err());
         assert_eq!(std::fs::read_to_string(&endpoint.path).unwrap(), "keep");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_client_that_is_gone_differs_from_one_that_finished_writing() {
+        let endpoint = Endpoint::at(scratch("s"));
+        let (tell, told) = std::sync::mpsc::channel();
+        // Never without a limit: a lost message must fail the test, not hang it.
+        let next = || told.recv_timeout(std::time::Duration::from_secs(10));
+        serve_at(&endpoint, move |peer| {
+            let tell = tell.clone();
+            move |_: &str| {
+                tell.send(peer.is_gone()).unwrap();
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    if peer.is_gone() {
+                        break;
+                    }
+                }
+                tell.send(peer.is_gone()).unwrap();
+                Ok(None)
+            }
+        })
+        .unwrap();
+        let mut waits = UnixStream::connect(&endpoint.path).unwrap();
+        waits.write_all(b"x\n").unwrap();
+        waits.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!((next(), next()), (Ok(false), Ok(false)));
+        let mut leaves = UnixStream::connect(&endpoint.path).unwrap();
+        leaves.write_all(b"x\n").unwrap();
+        // It leaves while its line is performed. A client that is gone before
+        // that is dropped without performing anything.
+        assert_eq!(next(), Ok(false));
+        drop(leaves);
+        assert_eq!(next(), Ok(true));
     }
 }

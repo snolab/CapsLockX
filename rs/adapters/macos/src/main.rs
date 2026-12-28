@@ -318,6 +318,11 @@ fn main() {
     // Prompt user to enable Voice Isolation if not active.
     mic_mode::ensure_voice_isolation();
 
+    // A script can hold a mouse button, which would outlive clx. The one before
+    // this may have ended by `kill -9`, for example a few lines up.
+    output::release_stuck_buttons();
+    capslock_remap::install_cleanup_handlers();
+
     // Not `MacPlatform::new()`: that spawns warmers the engine already runs.
     capslockx_core::control::start(std::sync::Arc::new(output::MacPlatform));
 
