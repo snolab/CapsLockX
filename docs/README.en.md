@@ -10,7 +10,7 @@ What it does:
 
 - **Vim-style navigation** anywhere (`HJKL` cursor, `YUIO` page, `G` enter, `T` delete, `N`/`P` tab)
 - **Mouse simulation** with physics-based acceleration (`WASD` move, `E` click, `Q` right click, `RF` scroll)
-- **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile; `1`–`9` desktops, on Windows only)
+- **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile; `1`–`9` desktops, on Windows; on macOS not in a release yet)
 - **Voice dictation** (`Space+V`) — macOS only, needs [otoji](https://github.com/snomiao/otoji) to type what you say
 - **Brainstorm chat** (`Space+B`) — macOS only, a local model in an overlay, needs [Ollama](https://ollama.com)
 - **LLM agent** (`clx agent`) — macOS only: describe a task in natural language and it operates the UI for you

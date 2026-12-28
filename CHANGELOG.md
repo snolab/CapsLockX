@@ -10,6 +10,7 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 
 - **Fixed on macOS:** saving Preferences no longer resets the settings that the page does not show. The menu bar icon no longer takes more memory with each press of a trigger, and `Z` no longer writes window titles into the log.
 - **macOS:** `Z` goes through the windows of one display after the other, then on to the next desktop, and from the last desktop back to the first. Desktops without a window are skipped.
+- **macOS:** trigger + `1` to `9` and `0` goes to that desktop, and with Shift the window comes along. Desktops that are missing are added. With one display, going from one desktop to another takes about half a second instead of one second for each desktop on the way, also for `Z`.
 - **Fixed on macOS:** a capital letter typed with the right Shift key no longer stops Space from working as a trigger. The same happened after another program had sent a shortcut.
 - **Fixed on macOS:** `Z` no longer starts again too early when a window has a bubble such as "Restore pages?", and `C` leaves bubbles, find bars and dialogs where they are.
 - **macOS:** `clx agent` and `clx observe` take the Gemini key from Preferences too. Without a Gemini key they stop and say so.

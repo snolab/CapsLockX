@@ -18,7 +18,7 @@ rs/
       brainstorm.rs        — Space+B LLM chat (streams to overlay)
       agent.rs             — Space+M LLM agent (controls computer via CLX commands)
       window_manager.rs    — Space+Z window cycle, Space+X close, Space+C tile
-      virtual_desktop.rs   — Space+1-9 virtual desktops
+      virtual_desktop.rs   — Space+1-9, 0 virtual desktops
     src/platform.rs        — Platform trait (key_tap, mouse_move, etc.)
     src/llm_client.rs      — multi-provider LLM streaming (Gemini, OpenAI, Anthropic, Ollama)
   adapters/macos/
@@ -52,7 +52,7 @@ docs/agent/               — comprehensive design docs for the agent system
 | Z | Window cycle (Shift+Z = reverse) | window_manager.rs |
 | X | Close tab (Shift=window, Ctrl+Alt=kill) | window_manager.rs |
 | C | Tile windows (Shift=side-by-side) | window_manager.rs |
-| 1-9 | Switch virtual desktop | virtual_desktop.rs |
+| 1-9, 0 | Switch virtual desktop (Shift = take the window along) | virtual_desktop.rs |
 | ESC | Dismiss overlays (bare, no trigger needed). Does not stop a running `clx agent`, use Ctrl+C | engine.rs |
 | Ctrl+Cmd+Shift+T | Toggle system Dark Mode (global, no trigger needed) | engine.rs → dark_mode.rs |
 | Ctrl+Alt+Shift ×2 | Send focused window to back — escape full-screen RDP/VM (global, no trigger needed) | engine.rs → rdp_escape.rs |

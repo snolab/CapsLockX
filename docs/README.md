@@ -89,7 +89,7 @@ On Linux only `X` works.
 | `Z` | Cycle windows (Shift+Z reverses) |
 | `X` | Close tab (Shift = window, Ctrl+Alt = kill; on macOS Shift = tab, Ctrl+Alt = quit the app) |
 | `C` | Tile / arrange (Shift = side-by-side) |
-| `1`–`9` | Switch virtual desktop (Windows only) |
+| `1`–`9` | Switch virtual desktop (Windows; macOS, not in a release yet) |
 
 ### AI features
 
@@ -161,7 +161,7 @@ The 1.x branch was an AutoHotkey script (Windows only). 2.0 is a ground-up Rust 
 
 ## Status & roadmap
 
-CapsLockX 2.0 is in active development. macOS and Windows are available. Only macOS has voice, chat and the agent, only Windows has virtual desktops. Linux is experimental.
+CapsLockX 2.0 is in active development. macOS and Windows are available. Only macOS has voice, chat and the agent, only Windows has virtual desktops until the next release. Linux is experimental.
 
 → [Detailed roadmap & status table](Roadmap.md)
 → [Core trigger behaviors spec (2026-05-15)](2026-05-15-core-behaviors.html)

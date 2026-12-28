@@ -1,6 +1,6 @@
 # Keys
 
-This page lists the keys of CapsLockX 2.x, with a column for each system. It describes version 2.1.0, the newest stable release. "Since 2.2 beta" means the key is only in the [pre-releases](https://github.com/snolab/CapsLockX/releases), which have files for macOS since 2.2.0-beta.4.
+This page lists the keys of CapsLockX 2.x, with a column for each system. It describes version 2.1.0, the newest stable release. "Not yet" means that the code has it, but no release. "Since 2.2 beta" means the key is only in the [pre-releases](https://github.com/snolab/CapsLockX/releases), which have files for macOS since 2.2.0-beta.4.
 
 For the AutoHotkey program (1.x, Windows) see the [1.x guide](README.en.md).
 
@@ -68,11 +68,15 @@ Hold Shift as well to select text: trigger, then Shift, then `H J K L`.
 | `X` | close the tab (Ctrl+W or Cmd+W) | yes | yes | yes |
 | Shift + `X` | close the window | yes | same as `X` | – |
 | Ctrl + Alt + `X` | end the program | yes | quits the app (Cmd+Q) | – |
-| `1` to `9`, `0` | go to virtual desktop 1 to 10 | yes | – | – |
-| Shift + `1` to `9`, `0` | move the window to that desktop | yes | – | – |
+| `1` to `9`, `0` | go to virtual desktop 1 to 10 | yes | not yet | – |
+| Shift + `1` to `9`, `0` | take the window along to that desktop | yes | not yet | – |
 | left Ctrl, Alt and Shift together, twice quickly, no trigger | send the window behind the others, for example to leave a full-screen remote desktop | since 2.2 beta | – | – |
 
-`Z` goes through all windows of the desktop. After the last one it goes on to the next desktop, and from the last desktop back to the first. On a Mac it takes one display after the other, skips desktops without a window, and needs the system shortcuts "Move left a space" and "Move right a space" (Ctrl+← and Ctrl+→), which are on by default.
+`Z` goes through all windows of the desktop. After the last one it goes on to the next desktop, and from the last desktop back to the first. On a Mac it takes one display after the other and skips desktops without a window. No release for the Mac does this yet. There `Z` goes through the windows of all displays from top to bottom, and then starts again on the same desktop.
+
+The numbers on a Mac: desktops that are missing are added, so with three desktops `5` adds two. A full-screen app has no number. With several displays all of them switch, and one with fewer desktops shows its last. macOS can change the order of the desktops by itself. To keep the numbers, turn off "Automatically rearrange Spaces based on most recent use" in System Settings → Desktop & Dock.
+
+With several displays, and to get to a full-screen app, a Mac needs the system shortcuts "Move left a space" and "Move right a space" (Ctrl+← and Ctrl+→). They are on by default.
 
 On Windows these keys also work without a trigger while the Alt+Tab window list is open: `W A S D` to choose, `X` to close.
 

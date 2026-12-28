@@ -11,6 +11,8 @@ mod agent_cmd;
 #[cfg(target_os = "macos")]
 mod audio_tap;
 #[cfg(target_os = "macos")]
+mod ax;
+#[cfg(target_os = "macos")]
 mod brainstorm_overlay;
 #[cfg(target_os = "macos")]
 mod capslock_remap;
@@ -103,6 +105,10 @@ fn main() {
             ocr_cmd::main(&args[2..]);
             return;
         }
+        Some("spaces") => {
+            println!("{}", spaces::describe());
+            return;
+        }
         Some("--help") | Some("-h") | Some("help") => {
             println!("CapsLockX — keyboard productivity tool + LLM agent");
             println!();
@@ -123,6 +129,7 @@ fn main() {
   clx ocr --region x,y,w,h    OCR a screen region
   clx ocr --text               Plain text output"
             );
+            println!("  clx spaces                  Show the desktops as CapsLockX sees them");
             println!("  clx --help                  Show this help");
             println!();
             println!("CLX AGENT COMMANDS:");
@@ -133,7 +140,7 @@ fn main() {
             println!("HOTKEYS (while CapsLock or Space held):");
             println!("  HJKL         cursor movement    WASD        mouse movement");
             println!("  B            brainstorm (AI)    M           agent (AI control)");
-            println!("  V            voice input        1-9         virtual desktops");
+            println!("  V            voice input        1-9, 0      virtual desktops");
             return;
         }
         _ => {}
@@ -325,6 +332,8 @@ fn main() {
     // A script can hold a mouse button, which would outlive clx. The one before
     // this may have ended by `kill -9`, for example a few lines up.
     output::release_stuck_buttons();
+    // Not here on the main thread: at login the Dock may not answer yet.
+    std::thread::spawn(spaces::end_leftover_drag);
     capslock_remap::install_cleanup_handlers();
 
     // Not `MacPlatform::new()`: that spawns warmers the engine already runs.

@@ -30,7 +30,7 @@
 | `Space+WASD` / `QE` / `RF` | Mouse | Move (accelerated) / right+left click / scroll up+down |
 | `Space+Z` / `X` / `C` | Windows | Cycle / close / tile (Shift modifies); on Linux only `X` |
 | `Space+Alt+C` | Windows | Swap and save C / Shift+C modes, then arrange once using the new default (since 2.2 beta) |
-| `Space+1`–`9` | Windows | Switch virtual desktop (Windows only) |
+| `Space+1`–`9` | Windows | Switch virtual desktop (Windows; macOS, not in a release yet) |
 | `Space+V` | **AI** | Voice dictation (macOS, needs [otoji](https://github.com/snomiao/otoji)) |
 | `Space+B` | **AI** | Brainstorm chat overlay (macOS, needs [Ollama](https://ollama.com)) |
 | `Space+M` | **AI** | Agent mode: shows a message only for now, use `clx agent` (macOS) |

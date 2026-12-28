@@ -5,10 +5,10 @@
 //! on: whoever can reach the socket could otherwise read the screen with
 //! permissions granted to clx.
 
+use crate::ax::{attribute, front_app, hurry, point_of, raw, size_of, text_of};
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::string::CFString;
-use core_graphics::geometry::{CGPoint, CGSize};
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::io::Read;
@@ -23,29 +23,15 @@ const NO_PERMISSION: i32 = 6;
 const TREE_BUDGET: Duration = Duration::from_secs(2);
 const MAX_ELEMENTS: usize = 5000;
 const MAX_DEPTH: usize = 60;
-const MAX_TEXT: usize = 200;
-
-type AXUIElementRef = *mut c_void;
-type CFStringRefRaw = *const c_void;
 
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
-    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
-    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
-    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
-    fn AXUIElementCopyAttributeValue(
-        element: AXUIElementRef,
-        attribute: CFStringRefRaw,
-        value: *mut *mut c_void,
-    ) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
-        element: AXUIElementRef,
+        element: *mut c_void,
         attributes: CFArrayRef,
         options: u32,
         values: *mut CFArrayRef,
     ) -> i32;
-    fn AXValueGetTypeID() -> usize;
-    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
 }
 
 fn allowed() -> Result<(), String> {
@@ -187,65 +173,6 @@ pub fn tree() -> Result<String, String> {
         "items": walk.items,
     })
     .to_string())
-}
-
-fn front_app() -> Option<CFType> {
-    let system = unsafe { owned(AXUIElementCreateSystemWide()) }?;
-    attribute(&system, "AXFocusedApplication").or_else(|| {
-        let pid = crate::output::frontmost_window_pid()?;
-        unsafe { owned(AXUIElementCreateApplication(pid)) }
-    })
-}
-
-unsafe fn owned(raw: *mut c_void) -> Option<CFType> {
-    (!raw.is_null()).then(|| CFType::wrap_under_create_rule(raw as CFTypeRef))
-}
-
-fn raw(element: &CFType) -> AXUIElementRef {
-    element.as_CFTypeRef() as AXUIElementRef
-}
-
-/// An app that has stopped answering must not hold the walk for long.
-fn hurry(element: &CFType) {
-    unsafe { AXUIElementSetMessagingTimeout(raw(element), 0.5) };
-}
-
-fn attribute(element: &CFType, name: &str) -> Option<CFType> {
-    let name = CFString::new(name);
-    let mut value: *mut c_void = std::ptr::null_mut();
-    hurry(element);
-    let rc = unsafe {
-        AXUIElementCopyAttributeValue(
-            raw(element),
-            name.as_concrete_TypeRef() as CFStringRefRaw,
-            &mut value,
-        )
-    };
-    let value = unsafe { owned(value) };
-    value.filter(|_| rc == 0)
-}
-
-fn text_of(value: &CFType) -> String {
-    value
-        .downcast::<CFString>()
-        .map(|s| s.to_string().chars().take(MAX_TEXT).collect())
-        .unwrap_or_default()
-}
-
-fn point_of(value: &CFType) -> Option<(f64, f64)> {
-    let mut out = CGPoint::new(0.0, 0.0);
-    unsafe { ax_value(value, 1, (&mut out as *mut CGPoint).cast()) }.then_some((out.x, out.y))
-}
-
-fn size_of(value: &CFType) -> Option<(f64, f64)> {
-    let mut out = CGSize::new(0.0, 0.0);
-    unsafe { ax_value(value, 2, (&mut out as *mut CGSize).cast()) }
-        .then_some((out.width, out.height))
-}
-
-/// `out` must point at the struct `kind` stands for: 1 CGPoint, 2 CGSize.
-unsafe fn ax_value(value: &CFType, kind: u32, out: *mut c_void) -> bool {
-    value.type_of() == AXValueGetTypeID() && AXValueGetValue(value.as_CFTypeRef(), kind, out)
 }
 
 type Frame = (f64, f64, f64, f64);

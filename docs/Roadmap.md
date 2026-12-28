@@ -17,7 +17,7 @@ Version 2.1.0 (2026-09-14) is the newest stable release for Windows, macOS and L
 | **Mouse** | Move `WASD`, click `QE`, scroll `RF`, sideways with Shift; the pointer stays on the screen | all, but scrolling is too fast on Linux |
 | | Middle click with `R` and `F` together | macOS, Linux |
 | **Windows** | Next window `Z`, arrange `C`, close `X` | Windows, macOS; on Linux only `X`, which closes the tab |
-| | Go to virtual desktop 1 to 10, move a window there | Windows |
+| | Go to virtual desktop 1 to 10, move a window there | Windows; macOS, not in a release yet |
 | **Media** | Volume, play and pause, next and previous track | Windows, Linux |
 | **The program** | Preferences window, tray icon, start at login, saved settings | Windows, macOS |
 | | Switch the system between light and dark | macOS |
@@ -68,7 +68,6 @@ Windows and overlays:
 
 - [ ] A grip to resize the overlay, and an overlay that fits its text
 - [ ] Keep a window on top with a key (the code for it exists on Windows, no key uses it)
-- [ ] Virtual desktops on macOS (Apple's Spaces interface is limited)
 - [ ] PinchZoom, a module of the 1.x version
 
 Extensions and settings:
@@ -92,3 +91,4 @@ The commands for each system are in [rs/README.md](https://github.com/snolab/Cap
 - [Window Cycle Stability](dev/window-cycle-stability.md)
 - [Dual-Track STT Architecture](dev/dual-track-stt.md)
 - [Agent Tool Test Matrix](dev/agent-test-matrix.md)
+- [Desktops (Spaces) on a Mac](dev/macos-desktops.md)

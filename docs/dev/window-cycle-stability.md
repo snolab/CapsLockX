@@ -9,7 +9,9 @@
 >   the same default. The order by ID is still there as `id`.
 > - **Cache:** the list for `Space+Z` is taken again after 1 second without use
 >   (`cycle_windows`), not after 5. A background thread refreshes the window
->   list every 500 ms (`start_window_cache_warmer`), so the key never waits.
+>   list every 500 ms (`start_window_cache_warmer`). The key waits for a new list
+>   only when that one is of no use (`list_windows_here`): right after a number
+>   key, or when one of its windows is no longer on the screen.
 
 ## Problem
 

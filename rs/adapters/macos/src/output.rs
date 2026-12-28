@@ -42,6 +42,8 @@ struct WindowListCache {
 static WINDOW_LIST_CACHE: Mutex<Option<WindowListCache>> = Mutex::new(None);
 static WINDOW_LIST_REFRESHING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// How often clx has changed the desktop. A list that was begun before is of the old one.
+static DESKTOP_SWITCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Start an async refresh of the window-list cache (no-op if one is already running).
 fn refresh_window_cache_async() {
@@ -50,11 +52,16 @@ fn refresh_window_cache_async() {
         return;
     }
     std::thread::spawn(|| {
+        let switches = DESKTOP_SWITCHES.load(Ordering::SeqCst);
         let windows = list_all_windows();
-        *WINDOW_LIST_CACHE.lock().unwrap() = Some(WindowListCache {
-            windows,
-            at: Instant::now(),
-        });
+        let mut cache = WINDOW_LIST_CACHE.lock().unwrap();
+        if switches == DESKTOP_SWITCHES.load(Ordering::SeqCst) {
+            *cache = Some(WindowListCache {
+                windows,
+                at: Instant::now(),
+            });
+        }
+        drop(cache);
         WINDOW_LIST_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }
@@ -70,8 +77,8 @@ pub fn start_window_cache_warmer() {
     });
 }
 
-/// Stale-while-revalidate: always return from cache instantly, kick background refresh.
-/// Only blocks synchronously on the very first call (before any cache exists).
+/// Stale-while-revalidate: return from the cache at once, kick a background refresh.
+/// Waits only while there is no list: on the first call, and right after a number key.
 fn list_all_windows_cached() -> Vec<WindowEntry> {
     // Always trigger a background refresh (no-op if one is already running).
     refresh_window_cache_async();
@@ -85,7 +92,6 @@ fn list_all_windows_cached() -> Vec<WindowEntry> {
         // Return immediately — may be slightly stale, background refresh is running.
         windows
     } else {
-        // First-ever call (startup): must wait once. After this the cache is always warm.
         let windows = list_all_windows();
         *WINDOW_LIST_CACHE.lock().unwrap() = Some(WindowListCache {
             windows: windows.clone(),
@@ -93,6 +99,18 @@ fn list_all_windows_cached() -> Vec<WindowEntry> {
         });
         windows
     }
+}
+
+/// The windows of this desktop, from the cache unless that is still of the desktop that was
+/// here half a second ago.
+fn list_windows_here() -> Vec<WindowEntry> {
+    let windows = list_all_windows_cached();
+    let on_screen = build_window_bounds_map();
+    let is_gone = |w: &WindowEntry| !on_screen.contains_key(&w.window_id);
+    if windows.is_empty() || windows.iter().any(is_gone) {
+        return list_all_windows();
+    }
+    windows
 }
 
 fn get_cycle_order() -> String {
@@ -184,7 +202,7 @@ extern "C" {
 }
 
 /// A single window: app pid + CGWindowID for stable tracking.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct WindowEntry {
     pid: i64,
     window_id: u32, // CGWindowID — stable across z-order changes
@@ -356,9 +374,22 @@ pub(crate) fn focus_edge_window(dir: i32) -> bool {
     false
 }
 
-/// Mark an event as made by clx, so that the keyboard hook lets it through.
-pub(crate) fn tag_event(event: &CGEvent) {
-    MacPlatform::tag(event);
+/// The desktop has changed: let Space+Z start again from the window in front. The old lists
+/// would lead back.
+pub(crate) fn restart_cycle() {
+    DESKTOP_SWITCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *WINDOW_LIST_CACHE.lock().unwrap() = None;
+    *CYCLE.lock().unwrap() = None;
+}
+
+/// Focus this window of a program.
+pub(crate) fn focus_window(pid: i32, window_id: u32) {
+    activate_window(&WindowEntry {
+        pid: pid.into(),
+        window_id,
+        window_index: usize::MAX, // no other one if it is gone
+        ..WindowEntry::default()
+    });
 }
 
 /// Get the CGWindowID of the frontmost (topmost layer-0) window.
@@ -1464,7 +1495,9 @@ impl MacPlatform {
     /// (e.g. shift added for P=Shift+Tab even when user isn't holding shift)
     /// don't leak into the OS's persistent modifier state. Without this reset,
     /// subsequent user keystrokes can be incorrectly interpreted as Shift+key.
-    fn tap_with_flags(cg_key: u16, flags: CGEventFlags) {
+    pub(crate) fn tap_with_flags(cg_key: u16, flags: CGEventFlags) {
+        // Before the tap, because after it macOS can count the flags of the tap as held.
+        let real_flags = Self::physical_mod_flags();
         let source = Self::source();
         if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, true) {
             event.set_flags(flags);
@@ -1482,7 +1515,6 @@ impl MacPlatform {
         // is already up) carrying the real physical modifier flags. macOS uses
         // each event's flags to update its persistent modifier state, so this
         // clears any leaked synthetic modifiers.
-        let real_flags = Self::physical_mod_flags();
         if real_flags != flags {
             let source = Self::source();
             if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
@@ -1859,6 +1891,16 @@ impl Platform for MacPlatform {
         Some(unsafe { CGEventSourceButtonState(session, cg_button(button) as u32) })
     }
 
+    // ── Desktops ──────────────────────────────────────────────────────────────
+
+    fn switch_to_desktop(&self, idx: u32) {
+        crate::spaces::show_number(idx.clamp(1, 10) as usize);
+    }
+
+    fn move_window_to_desktop(&self, idx: u32) {
+        crate::spaces::take_to_number(idx.clamp(1, 10) as usize);
+    }
+
     // ── Window management: use Cmd shortcuts on macOS ──────────────────────────
 
     fn cycle_windows(&self, dir: i32) {
@@ -1876,21 +1918,12 @@ impl Platform for MacPlatform {
 
         if stale {
             let t0 = Instant::now();
-            let mut windows = list_all_windows_cached();
+            let mut windows = list_windows_here();
             eprintln!(
                 "[BENCH clx+z] list_all_windows: {}ms ({} windows)",
                 t0.elapsed().as_millis(),
                 windows.len()
             );
-            // The list can be of the desktop that was here half a second ago.
-            let on_screen = build_window_bounds_map();
-            if windows.is_empty()
-                || windows
-                    .iter()
-                    .any(|w| !on_screen.contains_key(&w.window_id))
-            {
-                windows = list_all_windows();
-            }
             if windows.is_empty() {
                 *guard = None;
                 drop(guard);
@@ -1965,6 +1998,10 @@ impl Platform for MacPlatform {
     }
 
     fn arrange_windows(&self, mode: ArrangeMode) {
+        // With C right after a number the windows of the new desktop are meant.
+        while crate::spaces::busy() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let bench_total = Instant::now();
         // Remember the cycle's current window so we can restore focus after arrange.
         let restore_entry = if let Ok(mut guard) = CYCLE.lock() {
@@ -1985,12 +2022,20 @@ impl Platform for MacPlatform {
 
         // Group windows by display so each display arranges independently.
         let t0 = Instant::now();
-        let all_windows = list_all_windows_cached();
+        let all_windows = list_windows_here();
         eprintln!(
             "[BENCH clx+c] list_all_windows #1: {}ms ({} windows)",
             t0.elapsed().as_millis(),
             all_windows.len()
         );
+        // A window of another desktop would lead back there.
+        let is_here = |e: &WindowEntry| all_windows.iter().any(|w| w.window_id == e.window_id);
+        let restore_entry = restore_entry.filter(is_here);
+        // Without one the window in front stays in front, but it does not get the keyboard:
+        // that can be in a window that is always on top, like the question of Space+B.
+        let on_top = restore_entry
+            .as_ref()
+            .map_or_else(frontmost_window_id, |e| e.window_id);
         let mut displays: std::collections::HashMap<u32, Vec<&WindowEntry>> =
             std::collections::HashMap::new();
         for w in &all_windows {
@@ -2086,9 +2131,9 @@ impl Platform for MacPlatform {
         //
         // The cycle also has windows that are not arranged, so match by window ID.
         let n = frames.len();
-        let current_idx = restore_entry
-            .as_ref()
-            .and_then(|e| frame_wids.iter().position(|wid| *wid == e.window_id))
+        let current_idx = frame_wids
+            .iter()
+            .position(|wid| *wid == on_top)
             .unwrap_or(0);
 
         // Build raise order: farthest from current first, current last (topmost).

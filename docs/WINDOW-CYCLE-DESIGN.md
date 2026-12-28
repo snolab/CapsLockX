@@ -1,12 +1,16 @@
 # Window Cycle (Space+Z) — Cross-Monitor + Cross-Space Design
 
-> **Status (2026-12-25):** design note of 2026-03-24, built in part.
+> **Status (2026-12-28):** design note of 2026-03-24, built in part.
 >
-> - **macOS:** `Space+Z` walks through the windows of all displays in one list
->   and starts again at the end. Switching to the next Space at the end of the
->   list was built in 67a3919 and is no longer in the code. The order comes from
->   the position of the windows, see
->   [window-cycle-stability.md](dev/window-cycle-stability.md).
+> - **macOS:** `Space+Z` walks through the windows of one display after the
+>   other, then goes on to the next Space and from the last one back to the
+>   first. All displays switch together, as on Windows, and not one after the
+>   other as below. Spaces without a window are skipped. The code is in
+>   `cycle_windows` in `rs/adapters/macos/src/output.rs`, and in `spaces.rs` next
+>   to it. The order comes from the position of the windows, see
+>   [window-cycle-stability.md](dev/window-cycle-stability.md). With one display
+>   the switch is no longer done as in "Space switching" below, see
+>   [macos-desktops.md](dev/macos-desktops.md).
 > - **Windows:** as in "AHK behavior" below: one monitor after the other, then
 >   the next virtual desktop.
 > - **Card deck** (`Space+C`): built on both.
