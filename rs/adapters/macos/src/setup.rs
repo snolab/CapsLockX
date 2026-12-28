@@ -23,8 +23,8 @@ struct State {
     reading: bool,
 }
 
-/// Exists once the user has finished with the window. Not a setting: the
-/// preferences page writes the settings whole and would drop it.
+/// Exists once the user has finished with the window. Not a setting: it
+/// records what has happened.
 fn marker() -> PathBuf {
     config_store::config_path().with_file_name("setup-done")
 }
@@ -153,9 +153,12 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
             });
         }
         "setup_reading" => {
-            let mut settings = config_store::load();
-            settings.clx_do_read = message["on"].as_bool().unwrap_or(false);
-            config_store::save(&settings);
+            let mut change = serde_json::Map::new();
+            let on = message["on"].as_bool().unwrap_or(false);
+            change.insert("clx_do_read".into(), on.into());
+            if let Err(e) = config_store::save_changes(&change) {
+                eprintln!("[CLX] setup: screen reading not saved: {e}");
+            }
         }
         "setup_done" => {
             OPEN.store(false, Ordering::SeqCst);

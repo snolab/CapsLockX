@@ -9,6 +9,8 @@
       --base:     #1e1e2e;
       --mantle:   #181825;
       --surface0: #313244;
+      --surface1: #45475a;
+      --surface2: #585b70;
       --overlay1: #7f849c;
       --text:     #cdd6f4;
       --subtext0: #a6adc8;
@@ -22,6 +24,8 @@
         --base:     #eff1f5;
         --mantle:   #e6e9ef;
         --surface0: #ccd0da;
+        --surface1: #bcc0cc;
+        --surface2: #acb0be;
         --overlay1: #8c8fa1;
         --text:     #4c4f69;
         --subtext0: #6c6f85;
@@ -540,7 +544,7 @@
       }, 300);
     }
 
-    document.querySelectorAll('input, select').forEach(function(el) {
+    document.querySelectorAll('#content input, #content select').forEach(function(el) {
       el.addEventListener('change', scheduleSave);
       el.addEventListener('input',  scheduleSave);
     });
@@ -566,6 +570,11 @@
         status.textContent = 'Error loading config: ' + e;
         status.className = 'error';
       }
+    };
+
+    window.handleSaveError = function(message) {
+      status.textContent = 'Not saved: ' + message;
+      status.className = 'error';
     };
 
     window.handleSetConfig = function(json) {

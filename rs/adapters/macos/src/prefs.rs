@@ -45,9 +45,11 @@ pub fn save_arrange_preference() {
     }
     extern "C" fn save(_ctx: *mut c_void) {
         let side_by_side = ENGINE.get_config().window_arrange_side_by_side;
-        let mut full = config_store::load();
-        full.window_arrange_side_by_side = side_by_side;
-        config_store::save(&full);
+        let mut change = serde_json::Map::new();
+        change.insert("window_arrange_side_by_side".into(), side_by_side.into());
+        if let Err(e) = config_store::save_changes(&change) {
+            eprintln!("[CLX] prefs: arrange mode not saved: {e}");
+        }
         unsafe {
             eval_js(&format!("window.handleArrangePreference({side_by_side})"));
         }
@@ -206,13 +208,17 @@ unsafe extern "C" fn handle_script_message(
         }
         "set_config" => {
             eprintln!("[CLX] prefs: set_config called");
-            if let Some(cfg_val) = parsed.get("cfg") {
-                match serde_json::from_value::<config_store::FullConfig>(cfg_val.clone()) {
-                    Ok(full) => {
-                        let newly_reading = full.clx_do_read && !config_store::clx_do_read();
-                        config_store::save(&full);
-                        if newly_reading {
+            // The page sends only the settings it shows.
+            if let Some(changes) = parsed.get("cfg").and_then(|v| v.as_object()) {
+                let was_reading = config_store::clx_do_read();
+                match config_store::save_changes(changes) {
+                    Ok(mut full) => {
+                        if full.clx_do_read && !was_reading {
                             report_screen_recording(true);
+                        }
+                        // otoji owns the voice settings, here as at the start.
+                        if let Some(ov) = config_store::load_otoji_voice_override() {
+                            config_store::apply_otoji_override(&mut full, &ov);
                         }
                         crate::output::set_cycle_order(&full.window_cycle_order);
                         crate::output::set_arrange_order(&full.window_arrange_order);
@@ -223,7 +229,8 @@ unsafe extern "C" fn handle_script_message(
                         eval_js("window.handleSetConfig('{}')");
                     }
                     Err(e) => {
-                        eprintln!("[CLX] prefs: failed to deserialize config: {}", e);
+                        eprintln!("[CLX] prefs: config not saved: {e}");
+                        eval_js(&format!("window.handleSaveError('{e}')"));
                     }
                 }
             }
@@ -598,8 +605,7 @@ pub fn open_preferences() {
             f(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
 
             // Reload config into the webview
-            let cfg = ENGINE.get_config();
-            let full = config_store::FullConfig::from_clx_config(&cfg);
+            let full = config_store::load();
             let json = serde_json::to_string(&full).unwrap_or_default();
             let escaped = json.replace('\\', "\\\\").replace('\'', "\\'");
             let js = format!("window.handleGetConfig('{}')", escaped);

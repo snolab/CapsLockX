@@ -3,6 +3,7 @@ use capslockx_core::{ClxConfig, SpeedConfig};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FullConfig {
     pub use_capslock: bool,
     pub use_space: bool,
@@ -139,6 +140,11 @@ pub struct FullConfig {
     /// Let `clx-do` read the front window (`? tree`, `? ocr`).
     #[serde(default)]
     pub clx_do_read: bool,
+
+    /// Settings this build doesn't know. Kept so saving preferences here
+    /// doesn't destroy them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_wake_word_threshold() -> f32 {
@@ -281,11 +287,13 @@ impl Default for FullConfig {
             note_translate_enabled: false,
             note_translate_target: String::new(),
             clx_do_read: false,
+            extra: serde_json::Map::new(),
         }
     }
 }
 
 impl FullConfig {
+    #[cfg(test)]
     pub fn from_clx_config(cfg: &ClxConfig) -> Self {
         Self {
             use_capslock: cfg.use_capslock,
@@ -342,7 +350,8 @@ impl FullConfig {
             wake_word_hold_ms: cfg.wake_word_hold_ms,
             note_translate_enabled: cfg.note_translate_enabled,
             note_translate_target: cfg.note_translate_target.clone(),
-            clx_do_read: clx_do_read(), // not in ClxConfig
+            clx_do_read: false, // not in ClxConfig, default false
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -426,6 +435,192 @@ pub fn config_path() -> std::path::PathBuf {
         .join("config.json")
 }
 
+type Settings = serde_json::Map<String, serde_json::Value>;
+
+/// Read the text of the settings file. The old single key goes to its provider,
+/// so that Preferences shows it and can clear it.
+fn parse(text: &str) -> serde_json::Result<FullConfig> {
+    let mut cfg: FullConfig = serde_json::from_str(text)?;
+    let field = match cfg.llm_api_key.as_str() {
+        key if key.starts_with("AIza") => &mut cfg.gemini_api_key,
+        key if key.starts_with("sk-ant-") => &mut cfg.anthropic_api_key,
+        key if key.starts_with("sk-") => &mut cfg.openai_api_key,
+        _ => return Ok(cfg),
+    };
+    let old = std::mem::take(&mut cfg.llm_api_key);
+    if field.is_empty() {
+        *field = old;
+    }
+    Ok(cfg)
+}
+
+/// The settings in `stored`, the text of the settings file, with `changes` laid
+/// over them. A missing or empty file counts as the defaults. Text that is not
+/// valid settings is an error, so that a damaged file is never replaced.
+fn lay_over(stored: Option<&str>, changes: &Settings) -> Result<FullConfig, &'static str> {
+    let before = match stored.map(str::trim) {
+        None | Some("") => FullConfig::default(),
+        Some(text) => {
+            parse(text).map_err(|_| "config.json is damaged. Repair it or move it away.")?
+        }
+    };
+    let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(before) else {
+        return Err("the stored settings cannot be used");
+    };
+    merged.extend(changes.clone());
+    serde_json::from_value(merged.into()).map_err(|_| "a setting has a wrong value")
+}
+
+/// Change only the given settings in the settings file. Returns all of them.
+pub fn save_changes(changes: &Settings) -> Result<FullConfig, &'static str> {
+    let stored = match std::fs::read_to_string(config_path()) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err("config.json cannot be read"),
+    };
+    let full = lay_over(stored.as_deref(), changes)?;
+    save(&full).map_err(|_| "config.json cannot be written")?;
+    Ok(full)
+}
+
+#[cfg(test)]
+mod save_changes_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn changes(value: serde_json::Value) -> Settings {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_change_keeps_every_setting_it_does_not_name() {
+        let stored = json!({
+            "scroll_speed": 100.0,
+            "stt_engine": "whisper",
+            "llm_model": "example-model",
+            "translate_target": "French",
+            "gemini_api_key": "stored-key",
+            "from_a_newer_version": [1, 2],
+        })
+        .to_string();
+        let full = lay_over(Some(&stored), &changes(json!({"scroll_speed": 200.0}))).unwrap();
+        let saved = serde_json::to_value(&full).unwrap();
+        assert_eq!(saved["scroll_speed"], 200.0);
+        assert_eq!(saved["stt_engine"], "whisper");
+        assert_eq!(saved["llm_model"], "example-model");
+        assert_eq!(saved["translate_target"], "French");
+        assert_eq!(saved["gemini_api_key"], "stored-key");
+        assert_eq!(saved["from_a_newer_version"], json!([1, 2]));
+    }
+
+    #[test]
+    fn a_setting_can_be_cleared() {
+        let stored = r#"{"gemini_api_key": "stored-key"}"#;
+        let full = lay_over(Some(stored), &changes(json!({"gemini_api_key": ""}))).unwrap();
+        assert_eq!(full.gemini_api_key, "");
+    }
+
+    #[test]
+    fn the_old_single_key_goes_to_its_provider_and_can_be_cleared() {
+        let stored = r#"{"llm_api_key": "AIza-old"}"#;
+        let full = lay_over(Some(stored), &changes(json!({"use_insert": true}))).unwrap();
+        assert_eq!(full.gemini_api_key, "AIza-old");
+        assert_eq!(full.llm_api_key, "");
+        let full = lay_over(Some(stored), &changes(json!({"gemini_api_key": ""}))).unwrap();
+        assert_eq!(full.into_clx_config().gemini_api_key, "");
+    }
+
+    #[test]
+    fn the_old_single_key_never_replaces_a_new_one() {
+        let read = |stored: serde_json::Value| parse(&stored.to_string()).unwrap();
+        let cfg = read(json!({"llm_api_key": "sk-ant-old", "anthropic_api_key": "sk-ant-new"}));
+        assert_eq!(cfg.anthropic_api_key, "sk-ant-new");
+        let cfg = read(json!({"llm_api_key": "sk-old"}));
+        assert_eq!(cfg.openai_api_key, "sk-old");
+        // No provider can be seen in this one, so it stays where it was.
+        let cfg = read(json!({"llm_api_key": "other"}));
+        assert_eq!(cfg.llm_api_key, "other");
+    }
+
+    #[test]
+    fn a_missing_or_empty_file_counts_as_the_defaults() {
+        for stored in [None, Some(""), Some(" \n")] {
+            let full = lay_over(stored, &changes(json!({"use_insert": true}))).unwrap();
+            assert!(full.use_insert);
+            assert!(full.use_capslock);
+            assert_eq!(full.scroll_speed, FullConfig::default().scroll_speed);
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_or_a_wrong_value_is_an_error() {
+        let change = changes(json!({"use_insert": true}));
+        assert!(lay_over(Some(r#"{"use_space": tr"#), &change).is_err());
+        assert!(lay_over(Some(r#"{"cursor_speed": "fast"}"#), &change).is_err());
+        assert!(lay_over(None, &changes(json!({"cursor_speed": null}))).is_err());
+    }
+
+    /// An empty folder of its own for one test.
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("clx-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn writing_replaces_the_file_and_leaves_nothing_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("replace");
+        let path = dir.join("config.json");
+        for text in ["{}", "{\"use_insert\": true}", "{}"] {
+            replace_file(&path, text).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_the_settings_file_stays_a_link() {
+        let dir = folder("link");
+        let (real, link) = (dir.join("real.json"), dir.join("config.json"));
+        std::fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        replace_file(&link, "{\"use_insert\": true}").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "{\"use_insert\": true}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let dir = folder("failed");
+        let path = dir.join("config.json");
+        std::fs::write(&path, "old").unwrap();
+        // The new file cannot be opened, because a folder has its name.
+        std::fs::create_dir(dir.join("config.json.new")).unwrap();
+        assert!(replace_file(&path, "new").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_next_load_gives_what_was_saved() {
+        let full = lay_over(None, &changes(json!({"window_cycle_order": "row"}))).unwrap();
+        let text = serde_json::to_string(&full).unwrap();
+        let again: FullConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.window_cycle_order, "row");
+    }
+}
+
 #[cfg(test)]
 mod arrange_preference_tests {
     use super::*;
@@ -449,7 +644,7 @@ mod arrange_preference_tests {
 pub fn load() -> FullConfig {
     let path = config_path();
     if let Ok(data) = std::fs::read_to_string(&path) {
-        match serde_json::from_str::<FullConfig>(&data) {
+        match parse(&data) {
             Ok(cfg) => {
                 eprintln!(
                     "[CLX] config: stt_correction={} llm_key={} llm_model={}",
@@ -483,14 +678,31 @@ pub fn clx_do_read() -> bool {
         .unwrap_or(false)
 }
 
-pub fn save(cfg: &FullConfig) {
+fn save(cfg: &FullConfig) -> std::io::Result<()> {
     let path = config_path();
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(path, json);
-    }
+    replace_file(&path, &serde_json::to_string_pretty(cfg)?)
+}
+
+/// Write a new file beside the old one and move it into place, so that a full
+/// disk or a crash leaves the old settings as they were. Only the user can read
+/// it, because it holds API keys. If `path` is a link, the link stays.
+fn replace_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let new = path.with_extension("json.new");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(new, path)
 }
 
 // ── Otoji config overlay ─────────────────────────────────────────────────────
