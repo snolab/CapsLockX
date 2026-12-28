@@ -3,6 +3,7 @@
 //! Shows a semi-transparent dark panel with scrollable text,
 //! positioned at top-right of screen. Non-focusable (doesn't steal keyboard).
 
+use crate::frame::{frame, NSRect};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
@@ -51,19 +52,7 @@ extern "C" {
 
 unsafe fn main_queue() -> *mut c_void {
     // RTLD_DEFAULT is ((void *)(-2)) on macOS
-    dlsym(
-        -2isize as *mut c_void,
-        b"_dispatch_main_q\0".as_ptr() as *const _,
-    )
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NSRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+    dlsym(-2isize as *mut c_void, c"_dispatch_main_q".as_ptr())
 }
 
 unsafe fn sel(name: &[u8]) -> *mut c_void {
@@ -103,13 +92,6 @@ unsafe fn set_f64(obj: *mut c_void, s: *mut c_void, v: f64) {
     f(obj, s, v);
 }
 
-extern "C" fn do_show(_: *mut c_void) {
-    unsafe {
-        ensure_window();
-        update_text_view();
-        show_window();
-    }
-}
 extern "C" fn do_hide(_: *mut c_void) {
     unsafe {
         hide_window();
@@ -143,11 +125,7 @@ unsafe fn ensure_window() {
 
     // Get screen size for positioning
     let screen = msg0(cls(b"NSScreen\0"), sel(b"mainScreen\0"));
-    let frame: NSRect = {
-        let f: extern "C" fn(*mut c_void, *mut c_void) -> NSRect =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(screen, sel(b"frame\0"))
-    };
+    let frame = frame(screen);
 
     // Panel: 420px wide, 300px tall, top-right corner
     let panel_w = 420.0;
@@ -237,12 +215,13 @@ unsafe fn ensure_window() {
 
     // Font: system 14pt
     let font = {
-        let f: extern "C" fn(*mut c_void, *mut c_void, f64) -> *mut c_void =
+        let f: extern "C" fn(*mut c_void, *mut c_void, f64, f64) -> *mut c_void =
             std::mem::transmute(objc_msgSend as *const ());
         f(
             cls(b"NSFont\0"),
             sel(b"monospacedSystemFontOfSize:weight:\0"),
             13.0,
+            0.0, // NSFontWeightRegular
         )
     };
     msg1(text_view, sel(b"setFont:\0"), font);
@@ -347,11 +326,7 @@ unsafe fn hide_window() {
     }
 
     // Save current position before hiding.
-    let frame: NSRect = {
-        let f: extern "C" fn(*mut c_void, *mut c_void) -> NSRect =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(w, sel(b"frame\0"))
-    };
+    let frame = frame(w);
     save_pos(frame.x, frame.y);
 
     msg1(w, sel(b"orderOut:\0"), std::ptr::null_mut());

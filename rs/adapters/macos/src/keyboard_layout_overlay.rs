@@ -4,6 +4,7 @@
 //! press once to show, press again (or ESC) to hide.
 //! Uses NSPanel + NSTextView with monospace font, same pattern as brainstorm_overlay.
 
+use crate::frame::{frame, NSRect};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
@@ -28,15 +29,6 @@ unsafe fn main_queue() -> *mut c_void {
         -2isize as *mut c_void,
         b"_dispatch_main_q\0".as_ptr() as *const _,
     )
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NSRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
 }
 
 unsafe fn sel(name: &[u8]) -> *mut c_void {
@@ -159,11 +151,7 @@ unsafe fn ensure_window() {
 
     // Get screen size for centering
     let screen = msg0(cls(b"NSScreen\0"), sel(b"mainScreen\0"));
-    let frame: NSRect = {
-        let f: extern "C" fn(*mut c_void, *mut c_void) -> NSRect =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(screen, sel(b"frame\0"))
-    };
+    let frame = frame(screen);
 
     // Panel: 620px wide, 460px tall, centered on screen
     let panel_w = 620.0;
@@ -243,12 +231,13 @@ unsafe fn ensure_window() {
 
     // Monospace font, 12pt
     let font = {
-        let f: extern "C" fn(*mut c_void, *mut c_void, f64) -> *mut c_void =
+        let f: extern "C" fn(*mut c_void, *mut c_void, f64, f64) -> *mut c_void =
             std::mem::transmute(objc_msgSend as *const ());
         f(
             cls(b"NSFont\0"),
             sel(b"monospacedSystemFontOfSize:weight:\0"),
             12.0,
+            0.0, // NSFontWeightRegular
         )
     };
     msg1(text_view, sel(b"setFont:\0"), font);
