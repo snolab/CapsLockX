@@ -613,9 +613,9 @@ mod tests {
     #[test]
     fn a_human_drag_stops_for_the_owner_too() {
         let p = at(0, 0);
-        let begin = Instant::now();
+        // Not after a fixed time: the dice can make the whole drag shorter than that.
         let owner = || {
-            if begin.elapsed() > Duration::from_millis(500) {
+            if p.cursor_pos() != Some((0, 0)) {
                 *p.cursor.lock().unwrap() = Some((90, 300));
             }
             Ok(())
