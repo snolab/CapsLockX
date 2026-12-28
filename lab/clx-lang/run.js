@@ -15,7 +15,9 @@
  * press of alt+capslock then 4 meet in the middle.
  *
  * Deliberate simplifications, shown on the page: `->` order is matched as
- * `+`; multi-gesture patterns and multi-key bodies are not simulated.
+ * `+`; multi-gesture patterns and multi-key bodies are not simulated; a `js`
+ * action is shown as a marker, its code does not run. `when` is tested against
+ * `sim.front`, the window that the page says is in front.
  */
 (function (root) {
   "use strict";
@@ -88,10 +90,39 @@
       }
       vs.forEach(function (v) {
         var k = keyOf(v.holders, v.struck);
-        if (!idx[k]) idx[k] = { binding: b, line: line }; // first wins, like the engine
+        (idx[k] = idx[k] || []).push({ binding: b, line: line });
       });
     });
     return { idx: idx, skipped: skipped };
+  }
+
+  // ── `when` ────────────────────────────────────────────────────────────────
+  function globToRegExp(glob) {
+    var body = glob
+      .split("*")
+      .map(function (part) {
+        return part.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+      })
+      .join(".*");
+    return new RegExp("^" + body + "$");
+  }
+  function inScope(scope, front) {
+    return (scope || []).every(function (m) {
+      var actual = front[m.on] || "";
+      if (m.on === "app") return actual.toLowerCase() === m.value.toLowerCase();
+      if (m.on === "title") return globToRegExp(m.value).test(actual);
+      return actual === m.value;
+    });
+  }
+  /** The binding with the most matchers wins; among equals, the first line. */
+  function pick(entries, front) {
+    var best = null;
+    (entries || []).forEach(function (e) {
+      var size = (e.binding.scope || []).length;
+      if (inScope(e.binding.scope, front) && (!best || size > best.size))
+        best = { entry: e, size: size };
+    });
+    return best && best.entry;
   }
 
   // ── what the app receives ─────────────────────────────────────────────────
@@ -157,6 +188,7 @@
     this.held = []; // press order
     this.session = null; // {keys:{}, struck:false}
     this.shiftDown = false;
+    this.front = { app: "", class: "", title: "" }; // the window in front, for `when`
   }
   Sim.prototype.setCompiled = function (r, src) {
     var ix = index(r.ast, src);
@@ -172,6 +204,10 @@
 
   Sim.prototype.runActions = function (block) {
     var self = this;
+    if (block.kind === "Script") {
+      self.marker("js, not run here");
+      return;
+    }
     block.cmds.forEach(function (c) {
       switch (c.cmd) {
         case "type":
@@ -253,7 +289,7 @@
   };
 
   Sim.prototype.fire = function (matchKey, gestureText) {
-    var hit = this.idx[matchKey];
+    var hit = pick(this.idx[matchKey], this.front);
     if (hit) {
       this.opts.onLog({
         gesture: gestureText,

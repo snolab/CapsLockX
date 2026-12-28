@@ -142,6 +142,11 @@ footer{margin-top:3rem;padding-top:1.3rem;border-top:1px solid var(--line);
   <p class="sub">Type on the pad; it parses your real key edges into the CLX gesture notation, live.</p>
 </header>
 
+<div class="callout ok">
+  <h4>Status (2026-12-25): tool in use</h4>
+  <p>The recognizer runs only in this page. The Rust program has no gesture parser; its keys are fixed in <code>rs/core/src/engine.rs</code> and <code>rs/core/src/modules/</code>.</p>
+</div>
+
 <div id="pad" tabindex="0" role="application" aria-label="Keystroke capture pad">
   <div class="hint" id="hint">Click here, then press keys — <kbd>Esc</kbd> to disarm</div>
   <div id="held"><span class="none">nothing held</span></div>
@@ -221,7 +226,7 @@ footer{margin-top:3rem;padding-top:1.3rem;border-top:1px solid var(--line);
 
 <footer>
   Notation and semantics: <a href="/lab/chord-fn-row/#notation">chord-fn-row</a>.
-  Interpretations below the readout use the documented CLX map plus the <em>proposed</em> chord layer, so a chord + digit reads as an F-key even though nothing is implemented yet.
+  Interpretations below the readout use the CLX key map and the chord layer (F1&ndash;F12), as in the Rust program.
 </footer>
 
 </div>
@@ -362,7 +367,7 @@ footer{margin-top:3rem;padding-top:1.3rem;border-top:1px solid var(--line);
 
   // ── interpretation against the CLX map ───────────────────────────────────
   var EDIT = { h:'cursor left', j:'cursor down', k:'cursor up', l:'cursor right',
-    y:'Home', u:'End', i:'PageUp', o:'PageDown', g:'Enter', t:'Delete',
+    y:'Home', u:'PageDown', i:'PageUp', o:'End', g:'Enter', t:'Delete',
     n:'Tab', p:'Shift+Tab', w:'mouse up', a:'mouse left', s:'mouse down', d:'mouse right',
     v:'voice input', b:'brainstorm', m:'agent', z:'window cycle', x:'close tab',
     c:'tile windows', ',':'preferences', '/':'keyboard layout HUD' };
@@ -400,7 +405,7 @@ footer{margin-top:3rem;padding-top:1.3rem;border-top:1px solid var(--line);
 
     if (chord && FKEY[k]) {
       var f = (shift ? 'Shift+' : '') + (pre.length ? pre.join('+') + '+' : '') + FKEY[k];
-      return { hit:true, txt:'<b>Proposed chord layer</b> — emits <b>' + f + '</b>. Not implemented yet.' };
+      return { hit:true, txt:'<b>Chord layer</b> — emits <b>' + f + '</b>.' };
     }
     if (!chord && /^[0-9]$/.test(k)) {
       var idx = k === '0' ? 10 : Number(k);

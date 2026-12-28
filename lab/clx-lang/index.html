@@ -145,6 +145,11 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
   <p class="sub">One line per binding: a gesture <em>pattern</em>, <code>=&gt;</code>, an <em>action</em>. Both halves already exist in the project; this file format just puts them next to each other.</p>
 </header>
 
+<div class="callout warn">
+  <h4>Status (2026-12-25): open, only this page runs it</h4>
+  <p>The parser and the simulator are JavaScript in this page; the Rust program does not read this language. A simpler file, <code>bindings.clx</code>, was shipped on 2026-09-27 (commit <code>c3e7349</code>, Windows only): one key or typed trigger per line, then <code>plugin</code> or <code>script</code>. It has no patterns, no <code>when</code> and no inline <code>js</code>.</p>
+</div>
+
 <nav class="toc"><strong>Contents</strong>
 <ol>
   <li><a href="#play">Playground</a> &nbsp;·&nbsp; <a href="#run">Run it</a></li>
@@ -182,7 +187,7 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
 </div>
 
 <h3 id="run" style="margin-top:1.6rem">Run it</h3>
-<p class="lede">The script above is live here. Feed it keystrokes and watch what the focused app would receive. Hold keys with the toggles (the browser is unreliable about <kbd>CapsLock</kbd>), type body keys on the pad, or paste an edge trace.</p>
+<p class="lede">The script above is live here. Feed it keystrokes and watch what the focused app would receive. A <code>when</code> line fires only if the window fields match it. A <code>js</code> action is shown as a marker and not run. Hold keys with the toggles (the browser is unreliable about <kbd>CapsLock</kbd>), type body keys on the pad, or paste an edge trace.</p>
 
 <div class="pg">
   <div class="pane">
@@ -195,6 +200,11 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
       <button data-hold="alt">alt</button>
       <button data-hold="win">win</button>
       <button id="rrelease" title="release every held key" style="margin-left:auto">release all</button>
+    </div>
+    <div class="trace" style="padding-bottom:.2rem">
+      <input data-front="app" aria-label="app in front" placeholder="app in front, e.g. chrome.exe" spellcheck="false">
+      <input data-front="class" aria-label="window class" placeholder="its window class" spellcheck="false">
+      <input data-front="title" aria-label="window title" placeholder="its window title" spellcheck="false">
     </div>
     <div id="rpad" tabindex="0" role="application">click here, then press keys — <kbd>Esc</kbd> to disarm
       <div id="rheld"></div>
@@ -354,7 +364,7 @@ when app:"ONENOTE.EXE" {
   <p>Three questions decide where a feature belongs, in order:</p>
   <ol class="tight">
     <li><b>Must the hook decide it synchronously?</b> → Rust. No exceptions.</li>
-    <li><b>Does it need a platform capability Rust does not expose yet?</b> → then a script <em>does not help</em>. JS can only compose what the <code>Platform</code> trait already hands out; the gaps listed in <a href="#lang">§2</a> (no cursor getter, no window rect, no element lookup on Windows) block a JS handler exactly as hard as they block <code>m @"OK"</code>.</li>
+    <li><b>Does it need a platform capability Rust does not expose yet?</b> → then a script <em>does not help</em>. JS can only compose what the <code>Platform</code> trait already hands out; the gaps listed in <a href="#lang">§2</a> (no window rect, no element lookup on Windows) block a JS handler exactly as hard as they block <code>m @"OK"</code>.</li>
     <li><b>Core-for-everyone, or personal glue?</b> → only now is the split real.</li>
   </ol>
   <p>So: <b>Rust for the engine and anything the hook touches; JS for app glue</b> — compositions of existing verbs, scoped to one application, that do not belong in everyone's binary. Composition and ownership, not complexity.</p>
@@ -423,8 +433,8 @@ when app:"ONENOTE.EXE" {
   };
 
   const mouse: {
-    pos():  Promise&lt;{ x: number; y: number }&gt;;      // gap — no cursor getter
-    move(x: number, y: number): Promise&lt;void&gt;;      // gap — relative only today
+    pos():  Promise&lt;{ x: number; y: number }&gt;;      // exists on macOS and Windows
+    move(x: number, y: number): Promise&lt;void&gt;;      // exists on macOS and Windows
     click(button?: "l"|"r"|"m", n?: number): Promise&lt;void&gt;;          // exists
   };
 
@@ -448,7 +458,7 @@ when app:"ONENOTE.EXE" {
 <thead><tr><th style="width:13rem">Option</th><th style="width:8rem">Where it runs</th><th>Assessment</th><th style="width:7rem">Verdict</th></tr></thead>
 <tbody>
 <tr><td><b>Hand-written recursive descent</b></td><td>JS and Rust</td><td>~350 lines each, spans on every node, error recovery per line, zero dependencies. This page runs one. Ports to Rust line-for-line, and the Windows build — which has already proven allergic to heavy crates — gains nothing new to compile.</td><td><span class="sev win">recommended</span></td></tr>
-<tr><td><b>Rust parser → WASM</b> via the existing browser adapter</td><td>Rust, run in JS</td><td><code>rs/adapters/browser</code> already builds with wasm-pack and <code>pkg/</code> has artifacts. Once the parser lives in <code>rs/core</code>, the lab can load <em>the real one</em> instead of a JS twin. Eliminates drift outright.</td><td><span class="sev win">phase 2</span></td></tr>
+<tr><td><b>Rust parser → WASM</b> via the existing browser adapter</td><td>Rust, run in JS</td><td><code>rs/adapters/browser</code> is meant to build with wasm-pack, but the build is broken since 2026-03 and must be repaired first. Once the parser lives in <code>rs/core</code>, the lab can load <em>the real one</em> instead of a JS twin. Eliminates drift outright.</td><td><span class="sev win">phase 2</span></td></tr>
 <tr><td><code>chumsky</code> (Rust)</td><td>Rust</td><td>Best-in-class error messages from combinators. Worth it if the grammar grows expressions or precedence. For this size, more concept than benefit.</td><td><span class="sev mid">if it grows</span></td></tr>
 <tr><td><code>pest</code> (Rust)</td><td>Rust</td><td>Grammar in a <code>.pest</code> file; pleasant. Produces a token-pair tree you still walk into an AST, so you write most of the parser anyway.</td><td><span class="sev mid">optional</span></td></tr>
 <tr><td><b>tree-sitter</b></td><td>C → WASM + Rust crate</td><td>One <code>grammar.js</code> yields a browser parser <em>and</em> a Rust crate <em>and</em> editor highlighting (VS Code, Neovim, Zed). The right answer the day <code>.clx</code> wants IDE support. Costs a node+CLI codegen step and yields a CST, not an AST.</td><td><span class="sev mid">later, for editors</span></td></tr>
@@ -512,6 +522,7 @@ when app:"ONENOTE.EXE" {
   function stamp() { if (!t0) t0 = performance.now(); return ((performance.now() - t0) / 1000).toFixed(2) + 's'; }
 
   function actionText(b) {
+    if (b.kind === 'Script') return 'js { … }';
     return b.cmds.map(function (c) {
       switch (c.cmd) {
         case 'key': return 'k ' + (c.mods.length ? c.mods.join('-') + '-' : '') + c.key;
@@ -581,6 +592,13 @@ when app:"ONENOTE.EXE" {
         ' · "->" order is matched as "+" here';
     }
   };
+
+  // the window that `when` is tested against
+  document.querySelectorAll('[data-front]').forEach(function (i) {
+    function read() { sim.front[i.dataset.front] = i.value.trim(); }
+    i.addEventListener('input', read);
+    read();                                       // a reload can keep the old text
+  });
 
   // virtual holds
   document.querySelectorAll('[data-hold]').forEach(function (b) {

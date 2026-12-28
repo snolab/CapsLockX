@@ -7,12 +7,18 @@
  *   -> https://capslockx.localhost/lab/<report-name>
  *
  * portless hands us a port in $PORT; fall back to 4550 when run bare.
+ *
+ * Only this computer can open it. Set LAB_HOST to an address (or 0.0.0.0) to
+ * open it to a network you trust: the hand-off API returns recorded keys.
  */
 import { readdir, stat } from "node:fs/promises";
+import { isIP } from "node:net";
 import { join, normalize, resolve } from "node:path";
 
 const LAB_ROOT = resolve(import.meta.dir);
 const PORT = Number(process.env.PORT ?? 4550);
+const HOST = process.env.LAB_HOST ?? "";
+const ANY_ADDRESS = HOST === "0.0.0.0" || HOST === "::";
 
 // Dev server: never let the browser keep a stale clx.js / run.js next to a
 // fresh index.html. Without this, edits look like they "didn't take".
@@ -22,6 +28,28 @@ const NO_CACHE = { "cache-control": "no-store" };
 function safeJoin(rel: string): string | null {
   const p = resolve(join(LAB_ROOT, normalize(rel)));
   return p === LAB_ROOT || p.startsWith(LAB_ROOT + "\\") || p.startsWith(LAB_ROOT + "/") ? p : null;
+}
+
+/** Names that always mean this computer, portless names included. */
+function isLocalName(name: string): boolean {
+  return /^(localhost|.+\.localhost|127\.0\.0\.1|\[::1\])$/.test(name);
+}
+
+/** A foreign name in the Host header means DNS rebinding: some web page has
+ *  pointed its own domain at this server. */
+function hostAllowed(url: URL): boolean {
+  const name = url.hostname;
+  if (isLocalName(name) || name === HOST || name === `[${HOST}]`) return true;
+  return ANY_ADDRESS && isIP(name.replace(/^\[|\]$/g, "")) !== 0;
+}
+
+/** Browsers send Origin with every cross-site POST; scripts send none. */
+function originAllowed(req: Request, url: URL): boolean {
+  const origin = req.headers.get("origin");
+  if (origin === null) return true;
+  if (!URL.canParse(origin)) return false;
+  const from = new URL(origin);
+  return from.host === url.host || isLocalName(from.hostname);
 }
 
 async function indexPage(): Promise<Response> {
@@ -96,7 +124,10 @@ async function handoffApi(req: Request, action: string): Promise<Response> {
 
   if (action === "current") return json(current);
 
-  const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  // A cross-site GET carries no Origin, so nothing may change on one.
+  if (req.method !== "POST") return new Response("Use POST", { status: 405 });
+
+  const body = await req.json().catch(() => ({}));
 
   if (action === "start") {
     const next: HandoffState = {
@@ -135,13 +166,16 @@ async function handoffApi(req: Request, action: string): Promise<Response> {
   return new Response("Unknown action", { status: 404 });
 }
 
-Bun.serve({
+const server = {
   port: PORT,
-  async fetch(req) {
+  async fetch(req: Request) {
     const url = new URL(req.url);
     let path = decodeURIComponent(url.pathname);
 
+    if (!hostAllowed(url)) return new Response("Forbidden host", { status: 403 });
+
     if (path.startsWith("/api/handoff/")) {
+      if (!originAllowed(req, url)) return new Response("Forbidden origin", { status: 403 });
       return handoffApi(req, path.slice("/api/handoff/".length).replace(/\/$/, ""));
     }
 
@@ -168,6 +202,17 @@ Bun.serve({
     if (await file.exists()) return new Response(file, { headers: NO_CACHE });
     return new Response("Not found", { status: 404 });
   },
-});
+};
 
-console.log(`lab server listening on http://localhost:${PORT}/lab/`);
+Bun.serve({ ...server, hostname: HOST || "127.0.0.1" });
+if (!HOST) {
+  // Windows tries ::1 first for "localhost" and waits before the next address.
+  try {
+    Bun.serve({ ...server, hostname: "::1" });
+  } catch {
+    // no IPv6 on this computer
+  }
+}
+
+const shown = !HOST || ANY_ADDRESS ? "localhost" : isIP(HOST) === 6 ? `[${HOST}]` : HOST;
+console.log(`lab server listening on http://${shown}:${PORT}/lab/`);
