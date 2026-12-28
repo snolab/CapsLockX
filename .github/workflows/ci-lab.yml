@@ -1,0 +1,35 @@
+name: ci-lab
+
+on:
+  push:
+    branches: [main, beta, prod]
+    paths:
+      - "lab/**"
+      - ".github/workflows/ci-lab.yml"
+  pull_request:
+    branches: [main, beta, prod]
+    paths:
+      - "lab/**"
+      - ".github/workflows/ci-lab.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # No "test" in this name: release-schedule.yml takes every successful check with
+  # "test" in its name as proof that the Rust code was tested.
+  parsers:
+    name: Lab parsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the two parser checks
+        run: |
+          node lab/clx-lang/parse.test.cjs
+          node lab/gesture-parser/parse.test.cjs

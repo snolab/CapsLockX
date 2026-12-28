@@ -12,10 +12,18 @@ on:
       - "rs/**"
       - ".github/workflows/coverage.yml"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   coverage:
     name: cargo llvm-cov (capslockx-core)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Floor that must not regress. Raise this number as coverage climbs.
       # Reflects current line% on capslockx-core --lib (excluding sherpa/test_platform).

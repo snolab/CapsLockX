@@ -3,6 +3,8 @@ on:
   push:
     branches: [main, next]
 name: build - wip
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: macos-latest-xl
