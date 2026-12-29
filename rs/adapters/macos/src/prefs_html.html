@@ -533,7 +533,7 @@
       document.getElementById('otoji_state').textContent =
         is('ready') ? 'It is installed: ' + voice.program :
         is('installing') ? 'It is being installed. The progress is in the voice overlay.' :
-        'It is not installed yet.';
+        'It is not installed yet, or too old.';
       var install = document.getElementById('install_otoji');
       install.style.display = is('missing') ? '' : 'none';
       install.textContent = 'Install otoji' + (voice.megabytes ? ' (' + voice.megabytes + ' MB)' : '');

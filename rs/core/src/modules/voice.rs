@@ -156,7 +156,7 @@ impl VoiceModule {
         spawn("otoji-look", move || {
             voice_setup::clean_up();
             let Ok(program) = this.setup.look() else {
-                eprintln!("[CLX] voice: otoji is missing, V offers to install it");
+                eprintln!("[CLX] voice: otoji is missing or too old, V offers to install it");
                 return;
             };
             eprintln!("[CLX] voice: otoji is {}", program.display());
@@ -440,7 +440,7 @@ mod tests {
     ) -> (Arc<VoiceModule>, Arc<MockPlatform>) {
         let log = Arc::new(MockPlatform::new());
         let platform: Arc<dyn Platform> = Arc::clone(&log) as _;
-        let setup = VoiceSetup::new(move || found.clone(), |_| panic!("nobody has said yes"));
+        let setup = VoiceSetup::new(move |_| found.clone(), |_| panic!("nobody has said yes"));
         let _ = setup.look();
         let voice = VoiceModule::with(platform, &ClxConfig::default(), Arc::new(setup), idle);
         (voice, log)
