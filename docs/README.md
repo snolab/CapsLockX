@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/insta
 clx                 # starts the daemon (forks to background)
 ```
 
-Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). For voice features also grant **Microphone**.
+Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
 
 ### Linux
 
@@ -77,7 +77,7 @@ Modifiers stack: hold `Shift` for selection, `Cmd`/`Ctrl` for word jumps, etc.
 
 | Key | Action |
 |---|---|
-| `V` | **Voice dictation** — hold to talk, tap to toggle. See below. |
+| `V` | **Voice dictation** — hold to talk, tap for live subtitles. macOS only. See below. |
 | `B` | **Brainstorm chat** — floating overlay with streaming LLM reply. |
 | `M` | **Agent** — give a task in natural language; the LLM drives your computer. |
 
@@ -91,14 +91,11 @@ Modifiers stack: hold `Shift` for selection, `Cmd`/`Ctrl` for word jumps, etc.
 
 ## Voice dictation — `Space+V`
 
-Hold `Space+V` and talk. Release to insert a polished transcript at the cursor.
+Hold `Space+V` and talk: the words are typed at the cursor. Tap it for live subtitles of what you say, until the next tap. Tap it twice to type without holding the key, until the next tap.
 
-- **Local first**: SenseVoice + whisper.cpp run on-device. No cloud round-trip for STT.
-- **Polish chain**: short voice commands return raw text immediately; longer dictation flows through MLX (Qwen 2.5) or an LLM corrector for punctuation, capitalisation, and disfluency cleanup. Chain is user-configurable.
-- **Translation modes**: optional preset for learning / interpreter / chat / conversation flows.
-- **TTS**: ElevenLabs → Gemini → OpenAI → msedge-tts → native system, with automatic fallback.
-
-→ See [voice details](README.en.md#voice-features) and the otoji panel in `clx prefs`.
+- **On your Mac**: [otoji](https://github.com/snomiao/otoji), a free program of its own, recognizes the speech. If you do not have it, the first `Space+V` offers to install it, a download of about 180 MB.
+- **Only when you speak**: CapsLockX loads no speech model itself. otoji starts with the first `Space+V` and ends 30 seconds after the last use, and the microphone closes with it. In these 30 seconds it writes nothing down, except for up to 4 seconds after live subtitles.
+- **Cloud**: only if you give otoji a key.
 
 ## Brainstorm chat — `Space+B`
 

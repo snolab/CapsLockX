@@ -48,11 +48,10 @@ pub fn show_microphone_mode_picker() {
         f(device_cls, sel(b"showSystemUserInterface:\0"), 2); // microphoneModes = 2
     }
 }
-// NOTE: clx intentionally has no mic-permission request. The microphone is
-// owned by the otoji subprocess (`otoji listen`), which holds its own
-// Microphone TCC grant — see the note in main.rs and voice_otoji.rs. Only the
-// query-only mic *mode* helpers above are used here (for the tray label and
-// the Voice Isolation tip).
+// NOTE: clx intentionally has no mic-permission request. The otoji subprocess
+// opens the microphone — see the note in main.rs. Only the query-only mic
+// *mode* helpers above are used here (for the tray label and the Voice
+// Isolation tip).
 
 /// Check mic mode and prompt user if Voice Isolation is not active.
 /// Called at voice startup.

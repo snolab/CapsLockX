@@ -151,7 +151,7 @@ pub fn refresh_login_item() {
 
 // ── Mic mode label refresh ───────────────────────────────────────────────────
 
-/// Update the "Mic: …" menu item title to reflect the currently active mode and STT engine.
+/// Update the "Mic: …" menu item title to reflect the currently active mode.
 /// Safe to call from the main thread only (NSMenuItem is not thread-safe).
 fn refresh_mic_item() {
     unsafe {
@@ -166,13 +166,7 @@ fn refresh_mic_item() {
             2 => "Voice Isolation",
             _ => "Unknown",
         };
-        let cfg = crate::config_store::load();
-        let engine_name = if cfg.stt_engine == "whisper" {
-            "Whisper"
-        } else {
-            "SenseVoice"
-        };
-        let title = format!("Mic: {mode_name} \u{00B7} {engine_name}\u{2026}");
+        let title = format!("Mic: {mode_name}\u{2026}");
         let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
             std::mem::transmute(objc_msgSend as *const ());
         f(item, sel(b"setTitle:\0"), nsstring(&title));

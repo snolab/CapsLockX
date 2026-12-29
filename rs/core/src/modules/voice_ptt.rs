@@ -16,6 +16,7 @@
 //!   Hold      — press V to start, release to commit
 //!   Locked    — double-tap V to enter, tap V again to commit + exit
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,7 +25,8 @@ use crate::key_code::KeyCode;
 use crate::platform::{Platform, PttTrayState};
 
 /// Delay before showing any placeholder — quick taps (<150ms) stay invisible.
-const PLACEHOLDER_DELAY_MS: u64 = 150;
+/// A press of up to twice that is still a tap.
+pub(super) const PLACEHOLDER_DELAY_MS: u64 = 150;
 
 /// Path to the context file shared with the otoji subprocess.
 /// Written on press (AX tree snapshot), read by otoji on PTT end.
@@ -34,6 +36,12 @@ pub fn ptt_context_file_path() -> String {
 
 /// Max interval between two taps to count as double-click (ms).
 const DOUBLE_TAP_MS: u64 = 500;
+
+/// otoji recognizes nothing in a recording of less than a second.
+const SHORTEST: Duration = Duration::from_millis(1200);
+
+/// otoji looks for new commands every 10 ms, and takes a start before an end that came first.
+const APART: Duration = Duration::from_millis(100);
 
 /// Result of `on_release`.
 #[derive(Debug, PartialEq)]
@@ -72,6 +80,69 @@ impl Tail {
     }
 }
 
+/// What otoji does for push-to-talk.
+#[derive(Default)]
+struct Recording {
+    /// Since when it records.
+    since: Option<Instant>,
+    /// When it was told to end, until it has answered.
+    ended: Option<Instant>,
+    /// It answers each end with a `ptt_final`, one after the other. These are still to come.
+    answers: VecDeque<Answer>,
+}
+
+struct Answer {
+    /// Nobody wants what was said around a tap.
+    is_wanted: bool,
+    /// If it is not there by then, it is lost.
+    due: Instant,
+}
+
+impl Recording {
+    fn end(&mut self, length: Duration, is_wanted: bool) {
+        let now = Instant::now();
+        let due = now + patience(length);
+        self.answers.push_back(Answer { is_wanted, due });
+        self.ended = Some(now);
+    }
+
+    /// An answer has come. Returns whether its text is wanted, and whether it was the last one.
+    fn answer(&mut self, has_text: bool) -> (bool, bool) {
+        self.forget_lost();
+        // A tap is too short for a text. So this one belongs to what was said after the tap.
+        let wanted = self.answers.iter().position(|answer| answer.is_wanted);
+        if let (true, Some(wanted)) = (has_text, wanted) {
+            self.answers.drain(..wanted);
+        }
+        let answer = self.answers.pop_front();
+        let is_last = self.answers.is_empty();
+        if is_last {
+            self.ended = None;
+        }
+        (answer.is_none_or(|answer| answer.is_wanted), is_last)
+    }
+
+    /// otoji has recognized something, which took so long. So it still works on what it has
+    /// heard, one thing after the other, and that can be minutes behind.
+    fn goes_on(&mut self, took: Duration) {
+        let due = Instant::now() + patience(took);
+        for answer in &mut self.answers {
+            answer.due = answer.due.max(due);
+        }
+    }
+
+    fn forget_lost(&mut self) {
+        let now = Instant::now();
+        self.answers.retain(|answer| answer.due > now);
+    }
+}
+
+/// How long to wait for a sign that otoji still works, if one recognition takes so long. Even a
+/// busy computer needs hardly longer for it than the sound itself lasts.
+fn patience(one: Duration) -> Duration {
+    Duration::from_secs(10) + 3 * one
+}
+
 pub struct PttSession {
     platform: Arc<dyn Platform>,
     /// Body text currently typed at the cursor (partial or raw committed
@@ -85,6 +156,12 @@ pub struct PttSession {
     token_counter: AtomicU64,
     /// True when locked PTT mode is active (double-tap to enter).
     locked: AtomicBool,
+    /// Note mode: the live subtitles are on, so the tray never says that nobody listens.
+    pub(super) note_active: AtomicBool,
+    /// Since when V is held, as long as its release has something to do.
+    pressed_at: Mutex<Option<Instant>>,
+    /// When V was pressed, the text of the press before was still on its way.
+    waits: AtomicBool,
     /// Timestamp of last tap release — for double-click detection.
     last_tap_time: Mutex<Option<Instant>>,
     /// Text that was last typed by `on_ptt_final` — used by `on_ptt_upgrade`
@@ -94,6 +171,7 @@ pub struct PttSession {
     mic_ready: Arc<AtomicBool>,
     /// Signals that a PTT session is active (between press and release/commit).
     ptt_active: AtomicBool,
+    recording: Mutex<Recording>,
     /// VAD silence threshold for auto-commit (ms). 0 = disabled.
     vad_auto_release_ms: AtomicU64,
     /// Cancels stale VAD auto-release timers when VAD returns to active.
@@ -116,10 +194,14 @@ impl PttSession {
             tail: Arc::new(Mutex::new(Tail::None)),
             token_counter: AtomicU64::new(0),
             locked: AtomicBool::new(false),
+            note_active: AtomicBool::new(false),
+            pressed_at: Mutex::new(None),
+            waits: AtomicBool::new(false),
             last_tap_time: Mutex::new(None),
             last_committed: Mutex::new(String::new()),
             mic_ready: Arc::new(AtomicBool::new(false)),
             ptt_active: AtomicBool::new(false),
+            recording: Mutex::default(),
             vad_auto_release_ms: AtomicU64::new(0),
             vad_token: AtomicU64::new(0),
             otoji,
@@ -136,6 +218,20 @@ impl PttSession {
     /// Returns true while the user is holding V (PTT recording in progress).
     pub fn is_active(&self) -> bool {
         self.ptt_active.load(Ordering::Relaxed)
+    }
+
+    /// Whether a text may still come. After a long dictation that can take minutes.
+    pub fn awaits_text(&self) -> bool {
+        let mut recording = self.recording.lock().unwrap();
+        recording.forget_lost();
+        recording.since.is_some() || !recording.answers.is_empty()
+    }
+
+    /// What is shown at the cursor stays as it is, because the cursor is somewhere else by now.
+    pub fn leave_text(&self) {
+        let mut displayed = self.displayed.lock().unwrap();
+        displayed.clear();
+        *self.tail.lock().unwrap() = Tail::None;
     }
 
     /// Hot-reload VAD auto-release threshold. 0 = disabled.
@@ -157,7 +253,6 @@ impl PttSession {
         }
     }
 
-    /// V key pressed. Returns `true` if consumed (lock-exit).
     /// Called when otoji emits `{"type":"open"}` — the control socket is now bound.
     /// If the user is already holding V (ptt_active), send PTT_START now.
     pub fn on_otoji_open(&self) {
@@ -167,106 +262,85 @@ impl PttSession {
         }
     }
 
+    /// otoji does not run, or not any more. Nothing of what it was asked for will come, and
+    /// the release of a key that is still held starts nothing.
+    pub fn on_otoji_gone(&self) {
+        *self.pressed_at.lock().unwrap() = None;
+        self.mic_ready.store(false, Ordering::Relaxed);
+        *self.recording.lock().unwrap() = Recording::default();
+        self.locked.store(false, Ordering::Relaxed);
+        self.token_counter.fetch_add(1, Ordering::Relaxed);
+        if self.ptt_active.swap(false, Ordering::Relaxed) {
+            self.set_tail(Tail::None);
+            self.tray_at_rest();
+        }
+    }
+
+    /// V key pressed. Returns `true` if consumed (lock-exit).
     pub fn on_press(self: &Arc<Self>) -> bool {
         if self.locked.load(Ordering::Relaxed) {
             eprintln!("[CLX] PTT: V pressed while locked → committing & unlocking");
             self.locked.store(false, Ordering::Relaxed);
+            self.token_counter.fetch_add(1, Ordering::Relaxed);
             // Send SIGUSR2 to otoji → triggers ptt_final event.
-            self.send_ptt_end();
+            if !self.end_recording() {
+                self.discard();
+            }
             // Don't clear displayed here — ptt_final handler will do it.
             return true;
         }
 
-        let was_ready = self.mic_ready.load(Ordering::Relaxed);
-        let token = self.token_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.displayed.lock().unwrap() = String::new();
-        self.ptt_active.store(true, Ordering::Relaxed);
+        *self.pressed_at.lock().unwrap() = Some(Instant::now());
+        // The text of the press before may still be on its way. It replaces what is shown.
+        let waits = self.is_active();
+        self.waits.store(waits, Ordering::Relaxed);
+        if !waits {
+            *self.displayed.lock().unwrap() = String::new();
+        }
         self.platform.set_ptt_tray_state(PttTrayState::Recording);
 
-        // Fetch AX tree + Vision OCR in parallel — both complete during
-        // the user's speech and become available to otoji (via ctx file)
-        // by the time the user releases V. Zero added latency on the
-        // critical path. OCR is the one that rescues STT drops of short
-        // technical tokens (CLI, tmux, PR numbers) that AX doesn't expose
-        // but the on-screen pixels do.
-        std::thread::Builder::new()
-            .name("ptt-ctx-fetch".into())
-            .spawn(|| {
-                let ax_handle = std::thread::Builder::new()
-                    .name("ptt-ax-fetch".into())
-                    .spawn(fetch_frontmost_ax_tree)
-                    .ok();
-                let ocr_handle = std::thread::Builder::new()
-                    .name("ptt-ocr-fetch".into())
-                    .spawn(fetch_frontmost_ocr)
-                    .ok();
-                let tree = ax_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-                let ocr = ocr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-                let mut ctx = tree;
-                if !ocr.trim().is_empty() {
-                    if !ctx.is_empty() && !ctx.ends_with('\n') {
-                        ctx.push('\n');
-                    }
-                    ctx.push_str("[OCR]\n");
-                    ctx.push_str(&ocr);
-                }
-                let path = ptt_context_file_path();
-                let tmp = format!("{path}.tmp");
-                if std::fs::write(&tmp, &ctx).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
-            })
-            .ok();
+        if super::voice_otoji::has_polisher() {
+            fetch_context();
+        }
+        self.begin();
+        false
+    }
 
-        // Try sending SIGUSR1 now. If otoji isn't running yet, the deferred
-        // thread will retry after mic_ready confirms otoji is live.
-        let sent_now = self.send_ptt_start();
-
-        // Deferred placeholder + SIGUSR1 retry.
+    /// Begin a segment, now or as soon as otoji is ready, and show at the cursor how far
+    /// that is.
+    fn begin(self: &Arc<Self>) {
+        let token = self.token_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        self.ptt_active.store(true, Ordering::Relaxed);
+        self.send_ptt_start();
         let this = Arc::clone(self);
+        let begin = Instant::now();
         std::thread::Builder::new()
             .name("ptt-init".into())
             .spawn(move || {
-                // Wait for placeholder delay.
+                let is_current = || this.token_counter.load(Ordering::Relaxed) == token;
                 let delay = this.placeholder_delay_ms.load(Ordering::Relaxed);
                 std::thread::sleep(Duration::from_millis(delay));
-                if this.token_counter.load(Ordering::Relaxed) != token {
+                // "." — mic still starting. On a busy computer that can take long.
+                if !this.mic_ready.load(Ordering::Relaxed) {
+                    this.set_tail_if(is_current, Tail::MicStarting);
+                }
+                while is_current() && !this.mic_ready.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(APART.saturating_sub(begin.elapsed()));
+                if !is_current() {
                     return;
                 }
-
-                // Wait for mic_ready (= otoji is running and streaming).
-                if !(was_ready || this.mic_ready.load(Ordering::Relaxed)) {
-                    // "." — mic still starting.
-                    this.set_tail(Tail::MicStarting);
-                    for _ in 0..100 {
-                        // up to 5s
-                        std::thread::sleep(Duration::from_millis(50));
-                        if this.token_counter.load(Ordering::Relaxed) != token {
-                            return;
-                        }
-                        if this.mic_ready.load(Ordering::Relaxed) {
-                            break;
-                        }
-                    }
-                }
-                if this.token_counter.load(Ordering::Relaxed) != token {
-                    return;
-                }
-
-                // Retry SIGUSR1 if it failed on press (otoji wasn't ready).
-                if !sent_now {
-                    this.send_ptt_start();
-                }
+                this.send_ptt_start();
                 // Haptic tap the instant the mic is ready, so the user knows
                 // when to start talking (otherwise the first syllables get
                 // clipped during the cold-start window). Cheap; fires once per
                 // press since we're past the token guard.
                 this.platform.haptic_feedback();
                 // "-" — mic ready, awaiting VAD. Flips to "~" on on_vad(true).
-                this.set_tail(Tail::ListenSilent);
+                this.set_tail_if(is_current, Tail::ListenSilent);
             })
             .ok();
-        false
     }
 
     /// Whether locked PTT mode is active.
@@ -279,16 +353,18 @@ impl PttSession {
         if self.locked.load(Ordering::Relaxed) {
             return PttRelease::Locked;
         }
+        let Some(pressed_at) = self.pressed_at.lock().unwrap().take() else {
+            return PttRelease::Hold; // It has ended the locked mode, or otoji has ended.
+        };
 
         self.token_counter.fetch_add(1, Ordering::Relaxed);
 
-        let displayed = self.displayed.lock().unwrap().clone();
-
-        if displayed.is_empty() {
+        let limit = Duration::from_millis(2 * self.placeholder_delay_ms.load(Ordering::Relaxed));
+        let waits = self.waits.load(Ordering::Relaxed);
+        let has_text = !waits && !self.displayed.lock().unwrap().is_empty();
+        if !has_text && pressed_at.elapsed() < limit {
             // Quick tap — check for double-click.
-            self.ptt_active.store(false, Ordering::Relaxed);
-            self.send_ptt_end(); // cancel PTT segment in otoji
-
+            self.drop_recording(pressed_at);
             let mut last = self.last_tap_time.lock().unwrap();
             let is_double = last
                 .map(|t| t.elapsed().as_millis() < DOUBLE_TAP_MS as u128)
@@ -297,37 +373,66 @@ impl PttSession {
                 *last = None;
                 eprintln!("[CLX] PTT: double-tap → entering locked mode");
                 self.locked.store(true, Ordering::Relaxed);
-                self.ptt_active.store(true, Ordering::Relaxed);
-                *self.displayed.lock().unwrap() = String::new();
-                // Start new PTT segment for locked mode.
-                self.send_ptt_start();
-                let this = Arc::clone(self);
-                let token = self.token_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                std::thread::Builder::new()
-                    .name("ptt-lock-init".into())
-                    .spawn(move || {
-                        let delay = this.placeholder_delay_ms.load(Ordering::Relaxed);
-                        std::thread::sleep(Duration::from_millis(delay));
-                        if this.token_counter.load(Ordering::Relaxed) != token {
-                            return;
-                        }
-                        this.set_tail(Tail::ListenSilent);
-                    })
-                    .ok();
+                self.begin();
                 return PttRelease::Locked;
             }
             *last = Some(Instant::now());
             return PttRelease::Tap;
         }
 
-        // Had displayed text → hold release. Send SIGUSR2 → otoji will emit ptt_final.
         *self.last_tap_time.lock().unwrap() = None;
-        self.send_ptt_end();
-        // Don't clear displayed yet — on_ptt_final will handle it.
+        // Send SIGUSR2 → otoji will emit ptt_final, also when nothing was said.
+        // Else don't clear displayed yet — on_ptt_final will handle it.
+        if !self.end_recording() {
+            self.discard();
+        }
         PttRelease::Hold
     }
 
+    /// V was a letter in a text, so nothing comes of the press.
+    pub fn cancel(self: &Arc<Self>) {
+        let pressed_at = self.pressed_at.lock().unwrap().take();
+        if let Some(pressed_at) = pressed_at {
+            self.token_counter.fetch_add(1, Ordering::Relaxed);
+            self.drop_recording(pressed_at);
+        }
+    }
+
+    /// Nobody wants what was said during this press.
+    fn drop_recording(self: &Arc<Self>, pressed_at: Instant) {
+        let since = self.recording.lock().unwrap().since;
+        if since.is_some_and(|begin| begin < pressed_at) {
+            self.end_recording(); // It began with the press before, and that text is wanted.
+            return;
+        }
+        self.send_ptt_end(false);
+        if !self.waits.load(Ordering::Relaxed) {
+            self.discard();
+        }
+    }
+
+    /// Push-to-talk is over.
+    fn tray_at_rest(&self) {
+        let has_note = self.note_active.load(Ordering::Relaxed);
+        self.platform.set_ptt_tray_state(match has_note {
+            true => PttTrayState::NoteMode,
+            false => PttTrayState::Idle,
+        });
+    }
+
+    /// There will be no text. Erase what is shown at the cursor.
+    fn discard(&self) {
+        self.ptt_active.store(false, Ordering::Relaxed);
+        self.set_body(String::new(), Tail::None);
+        self.tray_at_rest();
+    }
+
     // ── otoji event handlers (called from otoji reader thread) ───────────
+
+    /// Called when otoji emits a `decode` event: it has recognized something in `took`.
+    pub fn on_decode(&self, took: Duration) {
+        self.recording.lock().unwrap().goes_on(took);
+    }
 
     /// Called when otoji emits a `ptt_partial` event.
     pub fn on_ptt_partial(&self, text: &str) {
@@ -375,7 +480,7 @@ impl PttSession {
                         }
                         eprintln!("[CLX] PTT: VAD auto-release after {}ms silence", ms);
                         this.ptt_active.store(false, Ordering::Relaxed);
-                        this.send_ptt_end();
+                        this.send_ptt_end(true);
                     })
                     .ok();
             }
@@ -402,20 +507,23 @@ impl PttSession {
     /// typed immediately while polish runs in the background.
     pub fn on_ptt_final(self: &Arc<Self>, text: &str) {
         let text = text.trim();
-        // Erase live span (body + tail) — what's left to the left is text0/text1.
-        self.set_body(String::new(), Tail::None);
+        let (is_wanted, is_last) = self.recording.lock().unwrap().answer(!text.is_empty());
+        let text = if is_wanted { text } else { "" };
+        if is_wanted {
+            // What is right of the live span stays. It is one no longer: from now on only
+            // on_ptt_upgrade changes it, which knows it as last_committed.
+            let mut displayed = self.displayed.lock().unwrap();
+            self.replace(&mut displayed, text.to_string(), Tail::None);
+            displayed.clear();
+        }
         if !text.is_empty() {
             eprintln!("[CLX] PTT: final (raw) -> {:?}", text);
-            // Type raw text + "…" tail directly. We DON'T put raw into
-            // `displayed` — it becomes a "pending-polish committed prefix"
-            // that on_ptt_upgrade will diff-replace using last_committed.
+            *self.last_committed.lock().unwrap() = text.to_string();
+        }
+        if !text.is_empty() && self.otoji.improves.load(Ordering::Relaxed) {
             // The "…" tail IS tracked via `tail` so on_vad/set_body know
             // to leave it alone (Polishing is not in the flippable set).
-            self.platform.type_text(text);
-            *self.tail.lock().unwrap() = Tail::Polishing;
-            self.platform.type_text("…");
-            *self.last_committed.lock().unwrap() = text.to_string();
-
+            self.set_tail(Tail::Polishing);
             self.platform.set_ptt_tray_state(PttTrayState::Processing);
 
             let this = Arc::clone(self);
@@ -428,18 +536,27 @@ impl PttSession {
                     if *this.tail.lock().unwrap() == Tail::Polishing {
                         this.set_body(String::new(), Tail::None);
                     }
-                    this.platform.set_ptt_tray_state(PttTrayState::Idle);
+                    this.tray_at_rest();
                 })
                 .ok();
         }
 
         // (on_ptt_upgrade may arrive later with polished text — we diff-update there.)
 
+        if !is_last {
+            return; // The rest is about the recording after it.
+        }
         // If locked mode, start a new PTT segment for the next utterance.
         if self.locked.load(Ordering::Relaxed) {
+            self.ptt_active.store(true, Ordering::Relaxed);
             self.send_ptt_start();
-        } else {
+        } else if self.pressed_at.lock().unwrap().is_some() {
+            // V is held again already, and this was the text of the press before.
+            self.waits.store(false, Ordering::Relaxed);
+        } else if *self.tail.lock().unwrap() == Tail::Polishing {
             self.ptt_active.store(false, Ordering::Relaxed);
+        } else {
+            self.discard();
         }
     }
 
@@ -573,35 +690,85 @@ impl PttSession {
             self.platform.type_text(&new_tail);
         }
         *prev = polished.to_string();
-        // Upgrade finished — return tray to Idle (or NoteMode if active).
-        self.platform.set_ptt_tray_state(PttTrayState::Idle);
+        self.tray_at_rest();
     }
 
     // ── Internal ─────────────────────────────────────────────────────────
 
-    /// Send PTT_START to otoji via control socket (all platforms).
-    fn send_ptt_start(&self) -> bool {
-        if self.otoji.send_control("PTT_START") {
-            eprintln!("[CLX] PTT: sent PTT_START via control socket");
-            return true;
+    /// Send PTT_START to otoji via control socket (all platforms), unless it records already
+    /// or nobody speaks to it any more.
+    fn send_ptt_start(&self) {
+        let mut recording = self.recording.lock().unwrap();
+        if self.pressed_at.lock().unwrap().is_none() && !self.is_locked() {
+            return;
         }
-        eprintln!("[CLX] PTT: no otoji pid available for ptt_start (will retry)");
-        false
+        if recording.since.is_some() {
+            return;
+        }
+        let is_too_soon = recording.ended.is_some_and(|at| at.elapsed() < APART);
+        // Until it is ready, otoji takes commands and forgets them.
+        let can_start = self.mic_ready.load(Ordering::Relaxed) && !is_too_soon;
+        if can_start && self.otoji.send_control("PTT_START") {
+            recording.since = Some(Instant::now());
+            eprintln!("[CLX] PTT: sent PTT_START via control socket");
+        } else {
+            eprintln!("[CLX] PTT: otoji is not ready for PTT_START (will retry)");
+        }
     }
 
-    fn send_ptt_end(&self) {
-        if self.otoji.send_control("PTT_END") {
-            eprintln!("[CLX] PTT: sent PTT_END via control socket");
-        } else {
-            eprintln!("[CLX] PTT: control socket not ready for PTT_END");
+    /// End the recording, but not before otoji can recognize something in it. Returns whether
+    /// otoji will answer with a `ptt_final`.
+    fn end_recording(self: &Arc<Self>) -> bool {
+        let since = self.recording.lock().unwrap().since;
+        let rest = since.map_or(Duration::ZERO, |begin| {
+            SHORTEST.saturating_sub(begin.elapsed())
+        });
+        if rest.is_zero() {
+            return self.send_ptt_end(true);
         }
+        {
+            // Else the text would erase a key that is typed until then, and not the mark.
+            let mut displayed = self.displayed.lock().unwrap();
+            if displayed.is_empty() {
+                self.replace(&mut displayed, String::new(), Tail::None);
+            }
+        }
+        let this = Arc::clone(self);
+        let token = self.token_counter.load(Ordering::Relaxed);
+        let wait = move || {
+            std::thread::sleep(rest);
+            // Else V is held again, and the recording goes on with it.
+            let is_over = this.token_counter.load(Ordering::Relaxed) == token;
+            if is_over && !this.send_ptt_end(true) {
+                this.discard();
+            }
+        };
+        let thread = std::thread::Builder::new().name("ptt-end".into());
+        thread.spawn(wait).is_ok()
+    }
+
+    /// The same at once.
+    fn send_ptt_end(&self, is_wanted: bool) -> bool {
+        let mut recording = self.recording.lock().unwrap();
+        let Some(begin) = recording.since.take() else {
+            return !recording.answers.is_empty();
+        };
+        let is_sent = self.otoji.send_control("PTT_END");
+        eprintln!("[CLX] PTT: PTT_END via control socket, sent: {is_sent}");
+        if is_sent {
+            recording.end(begin.elapsed(), is_wanted);
+        }
+        is_sent
     }
 
     /// Atomically replace the live (body + tail) span at the cursor using a
     /// common-prefix diff. Anything to the left of the live span (committed
     /// segments, text0) is never touched.
     fn set_body(&self, new_body: String, new_tail: Tail) {
-        let mut displayed = self.displayed.lock().unwrap();
+        self.replace(&mut self.displayed.lock().unwrap(), new_body, new_tail);
+    }
+
+    fn replace(&self, displayed: &mut String, new_body: String, new_tail: Tail) {
         let mut tail = self.tail.lock().unwrap();
         let old: String = format!("{}{}", &**displayed, tail.glyph().unwrap_or(""));
         let new: String = format!("{}{}", new_body, new_tail.glyph().unwrap_or(""));
@@ -624,12 +791,58 @@ impl PttSession {
         *tail = new_tail;
     }
 
-    /// Update only the tail glyph, leaving the body alone. Convenience over
-    /// `set_body(current_body, t)`.
+    /// Update only the tail glyph, leaving the body alone.
     fn set_tail(&self, new_tail: Tail) {
-        let body = self.displayed.lock().unwrap().clone();
-        self.set_body(body, new_tail);
+        self.set_tail_if(|| true, new_tail);
     }
+
+    /// The same if `is_current`, which no erasing can overtake.
+    fn set_tail_if(&self, is_current: impl Fn() -> bool, new_tail: Tail) {
+        let mut displayed = self.displayed.lock().unwrap();
+        if is_current() {
+            let body = displayed.clone();
+            self.replace(&mut displayed, body, new_tail);
+        }
+    }
+}
+
+/// Write down what is on the screen for the language model that improves the text.
+///
+/// Fetch AX tree + Vision OCR in parallel — both complete during
+/// the user's speech and become available to otoji (via ctx file)
+/// by the time the user releases V. Zero added latency on the
+/// critical path. OCR is the one that rescues STT drops of short
+/// technical tokens (CLI, tmux, PR numbers) that AX doesn't expose
+/// but the on-screen pixels do.
+fn fetch_context() {
+    std::thread::Builder::new()
+        .name("ptt-ctx-fetch".into())
+        .spawn(|| {
+            let ax_handle = std::thread::Builder::new()
+                .name("ptt-ax-fetch".into())
+                .spawn(fetch_frontmost_ax_tree)
+                .ok();
+            let ocr_handle = std::thread::Builder::new()
+                .name("ptt-ocr-fetch".into())
+                .spawn(fetch_frontmost_ocr)
+                .ok();
+            let tree = ax_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            let ocr = ocr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            let mut ctx = tree;
+            if !ocr.trim().is_empty() {
+                if !ctx.is_empty() && !ctx.ends_with('\n') {
+                    ctx.push('\n');
+                }
+                ctx.push_str("[OCR]\n");
+                ctx.push_str(&ocr);
+            }
+            let path = ptt_context_file_path();
+            let tmp = format!("{path}.tmp");
+            if std::fs::write(&tmp, &ctx).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        })
+        .ok();
 }
 
 /// Fetch the frontmost app's accessibility tree via osascript (System Events).
@@ -713,4 +926,46 @@ fn fetch_frontmost_ocr() -> String {
 #[cfg(not(target_os = "macos"))]
 fn fetch_frontmost_ocr() -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_answer_does_not_take_the_place_of_a_later_one() {
+        let second = Duration::from_secs(1);
+        let mut recording = Recording::default();
+        recording.end(second * 5, true);
+        recording.end(second / 5, false);
+        recording.end(second * 5, true);
+        assert_eq!(recording.answer(true), (true, false));
+        // The one to the tap is lost: a tap has no text.
+        assert_eq!(recording.answer(true), (true, true));
+
+        recording.end(second * 5, true);
+        recording.answers[0].due = Instant::now();
+        recording.end(second / 5, false);
+        assert_eq!(recording.answer(false), (false, true));
+        // Whatever comes without being asked for is typed.
+        assert_eq!(recording.answer(true), (true, true));
+    }
+
+    #[test]
+    fn an_answer_is_awaited_as_long_as_otoji_works() {
+        let second = Duration::from_secs(1);
+        let mut recording = Recording::default();
+        recording.end(second * 60, true);
+        recording.end(second * 5, true);
+        // In tens of seconds, because the computer can be slow.
+        let left = |recording: &Recording| {
+            let left = |answer: &Answer| (answer.due - Instant::now()).as_secs() / 10 + 1;
+            recording.answers.iter().map(left).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&recording), [19, 3]);
+        recording.goes_on(second * 20);
+        assert_eq!(left(&recording), [19, 7]);
+        recording.goes_on(second * 90);
+        assert_eq!(left(&recording), [28, 28]);
+    }
 }

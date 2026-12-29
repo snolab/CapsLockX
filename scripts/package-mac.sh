@@ -1,10 +1,12 @@
 #!/bin/bash
 # Build a self-contained, signed CapsLockX.app and release artifacts (.pkg + .zip).
 #
-# The bundle is relocatable: dylibs live in Contents/Frameworks (reached via an
-# @executable_path/../Frameworks rpath), helper binaries and skills travel inside
-# the bundle, and the tray icon is compiled into the binary. The result can be
-# dropped in /Applications, installed via the .pkg, or unzipped anywhere.
+# The bundle is relocatable: helper binaries and skills travel inside it, and the
+# tray icon is compiled into the binary. The result can be dropped in
+# /Applications, installed via the .pkg, or unzipped anywhere.
+#
+# otoji, which does the speech recognition, is not in it: clx offers to install it
+# when the user wants to speak (rs/core/src/modules/voice_setup.rs).
 #
 # Usage:
 #   scripts/package-mac.sh              # full build (voice + AI) then package
@@ -27,11 +29,8 @@ APP_NAME="CapsLockX"
 # build, so isolating here keeps `build.sh`'s incremental cache warm.
 export CARGO_TARGET_DIR="$ROOT/rs/target/dist"
 TARGET="$CARGO_TARGET_DIR/release"
-# sherpa-rs-sys copies its dylibs into this folder. It does not create it, and since
-# Rust 1.100 Cargo does not either.
-mkdir -p "$TARGET/deps"
-# The oldest macOS that the app supports: the ONNX Runtime needs 13.4. build.sh has
-# the same number. Do not pass it to cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on the linker binds every function at
+# The oldest macOS that the app supports. build.sh has the same number. Do not pass it to
+# cargo as MACOSX_DEPLOYMENT_TARGET: from 12.0 on the linker binds every function at
 # start, and clx would then need macOS 14.2 for the audio tap (audio_tap.rs).
 MIN_MACOS=13.4
 DIST="$ROOT/dist"
@@ -85,8 +84,7 @@ rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"  # not valid icons
 # ── 3. Assemble the bundle ───────────────────────────────────────────────────
 echo "[pkg] assembling $APP_NAME.app…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" \
-         "$APP/Contents/Resources" "$APP/Contents/skills"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/skills"
 
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/CapsLockX.icns"
 
@@ -97,30 +95,11 @@ for b in clx-agent clx-prompt clx-media; do
 done
 [ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$APP/Contents/MacOS/clx-ocr"
 
-# Dylibs → Frameworks. clx links libsherpa-onnx-c-api + libonnxruntime via @rpath.
-cp "$TARGET/libonnxruntime.1.17.1.dylib"   "$APP/Contents/Frameworks/"
-cp "$TARGET/libsherpa-onnx-c-api.dylib"    "$APP/Contents/Frameworks/"
-[ -f "$TARGET/libsherpa-onnx-cxx-api.dylib" ] && \
-    cp "$TARGET/libsherpa-onnx-cxx-api.dylib" "$APP/Contents/Frameworks/" || true
-( cd "$APP/Contents/Frameworks" && ln -sf libonnxruntime.1.17.1.dylib libonnxruntime.dylib )
-
-# ort (via ten-vad) runs in load-dynamic mode and dlopens ONNX Runtime at
-# runtime; bundle the matching build so the app's ORT_DYLIB_PATH resolves. The
-# app dlopens it by absolute path, so it needs no @rpath/install-name fixup.
-ORT_DYLIB="$("$ROOT/scripts/fetch-ort-dylib.sh" "$ARCH" "$CARGO_TARGET_DIR/ort-dylib")"
-cp "$ORT_DYLIB" "$APP/Contents/Frameworks/"
-
 # Skills (agent system prompt) — read-only, resolved via ../skills from the exe.
 cp -R "$ROOT/skills/." "$APP/Contents/skills/"
 
-# ── 4. Repoint rpath: repo target dir → bundled Frameworks ───────────────────
-echo "[pkg] fixing rpath…"
+# ── 4. Does it start on another Mac? ─────────────────────────────────────────
 CLX="$APP/Contents/MacOS/clx"
-chmod u+w "$CLX"
-install_name_tool -delete_rpath "$ROOT/rs/target/release" "$CLX" 2>/dev/null || true
-for b in "$CLX" "$APP/Contents/MacOS/clx-agent"; do
-    install_name_tool -add_rpath "@executable_path/../Frameworks" "$b"
-done
 "$ROOT/scripts/check-mac-libs.sh" "$APP/Contents"
 
 # ── 5. Info.plist ────────────────────────────────────────────────────────────
@@ -148,10 +127,6 @@ PLIST
 
 # ── 6. Codesign inside-out (stable identifier ⇒ permissions persist) ─────────
 echo "[pkg] codesigning…"
-for f in "$APP/Contents/Frameworks/"*.dylib; do
-    [ -L "$f" ] && continue
-    codesign -s - --force --timestamp=none "$f"
-done
 for b in clx-agent clx-prompt clx-media clx-ocr; do
     [ -e "$APP/Contents/MacOS/$b" ] && \
         codesign -s - --force --timestamp=none --identifier "$APP_ID.$b" "$APP/Contents/MacOS/$b"
@@ -159,10 +134,9 @@ done
 # The main binary keeps the historical identifier, but that alone does not keep the
 # permissions. The signature is ad hoc, so macOS ties Accessibility and Screen
 # Recording to this exact file, and users must grant both again after an update.
-codesign -s - --force --timestamp=none --identifier "$APP_ID" \
-    --options runtime "$CLX" 2>/dev/null || \
-    codesign -s - --force --identifier "$APP_ID" "$CLX"
-codesign -s - --force --identifier "$APP_ID" "$APP"
+# Not with the hardened runtime: macOS would then refuse otoji the microphone, which it
+# asks for on behalf of this app.
+codesign -s - --force --timestamp=none --identifier "$APP_ID" "$APP"
 codesign --verify --deep --strict "$APP" && echo "[pkg] signature OK"
 
 # ── 7. Package: zip + pkg ────────────────────────────────────────────────────

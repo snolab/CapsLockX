@@ -8,6 +8,8 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 
+use crate::frame::{frame, NSRect};
+
 /// Check if overlay screen sharing is enabled in config.
 fn overlay_sharing_enabled() -> bool {
     let cfg_path = dirs::config_dir().map(|d| d.join("CapsLockX").join("config.json"));
@@ -145,15 +147,6 @@ extern "C" {
     fn CGContextFillPath(ctx: *mut c_void);
     fn CGContextBeginPath(ctx: *mut c_void);
     fn CGContextClosePath(ctx: *mut c_void);
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NSRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
 }
 
 #[repr(C)]
@@ -538,6 +531,22 @@ extern "C" fn show_main_inner_c(_: *mut c_void) {
     show_main_inner();
 }
 
+/// Where the overlay belongs: in the middle of the upper edge of the screen that is in use.
+unsafe fn overlay_place() -> Option<NSRect> {
+    let screen = msg0(cls(b"NSScreen\0"), sel(b"mainScreen\0"));
+    if screen.is_null() {
+        return None;
+    }
+    let screen = frame(screen);
+    // AppKit counts y from the lower edge.
+    Some(NSRect {
+        x: screen.x + (screen.w - OVERLAY_WIDTH) / 2.0,
+        y: screen.y + screen.h - OVERLAY_HEIGHT - OVERLAY_TOP_MARGIN,
+        w: OVERLAY_WIDTH,
+        h: OVERLAY_HEIGHT,
+    })
+}
+
 fn show_main_inner() {
     eprintln!("[CLX] show_main_inner: entered");
     unsafe {
@@ -547,8 +556,15 @@ fn show_main_inner() {
             sel(b"init\0"),
         );
 
+        let Some(rect) = overlay_place() else {
+            return;
+        };
         let existing = WINDOW_PTR.load(Ordering::Acquire);
         if !existing.is_null() {
+            // Screens come and go, and nobody can drag it.
+            let set_frame: extern "C" fn(*mut c_void, *mut c_void, NSRect, bool) =
+                std::mem::transmute(objc_msgSend as *const ());
+            set_frame(existing, sel(b"setFrame:display:\0"), rect, true);
             let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
                 std::mem::transmute(objc_msgSend as *const ());
             f(existing, sel(b"orderFront:\0"), std::ptr::null_mut());
@@ -559,35 +575,7 @@ fn show_main_inner() {
             return;
         }
 
-        // Get screen size
-        let scr = msg0(cls(b"NSScreen\0"), sel(b"mainScreen\0"));
-        if scr.is_null() {
-            return;
-        }
-        #[cfg(target_arch = "aarch64")]
-        let sf: NSRect = {
-            let f: extern "C" fn(*mut c_void, *mut c_void) -> NSRect =
-                std::mem::transmute(objc_msgSend as *const ());
-            f(scr, sel(b"frame\0"))
-        };
-        #[cfg(target_arch = "x86_64")]
-        let sf = NSRect {
-            x: 0.0,
-            y: 0.0,
-            w: 1920.0,
-            h: 1080.0,
-        };
-
-        let ow = OVERLAY_WIDTH;
-        let oh = OVERLAY_HEIGHT;
-        // Position at top-center (AppKit coords: y=0 is bottom, so top = screen_h - oh - margin)
-        let rect = NSRect {
-            x: (sf.w - ow) / 2.0,
-            y: sf.h - oh - OVERLAY_TOP_MARGIN,
-            w: ow,
-            h: oh,
-        };
-
+        let (ow, oh) = (rect.w, rect.h);
         eprintln!("[CLX] show_main_inner: screen size ok, creating window...");
         // Create window
         let alloc = msg0(cls(b"NSWindow\0"), sel(b"alloc\0"));
@@ -841,25 +829,12 @@ fn show_main_inner() {
                 lbl
             };
 
-            // Layout: [⠿ Move] [model info] [✕]
+            // Layout: [⠿ Move] [otoji] [✕]
             eprintln!("[CLX] show_main_inner: calling make_label(Move)...");
             make_label(4.0, 50.0, "Move"); // removed braille char to test
 
-            // Show active models in center of toolbar.
-            let stt_engine =
-                std::env::var("CLX_STT_ENGINE").unwrap_or_else(|_| "SenseVoice".into());
-            let has_gemini = std::env::var("GEMINI_API_KEY").is_ok() || {
-                let p = dirs::config_dir()
-                    .unwrap_or_default()
-                    .join("CapsLockX")
-                    .join("config.json");
-                std::fs::read_to_string(&p)
-                    .unwrap_or_default()
-                    .contains("AIza")
-            };
-            let correction = if has_gemini { "+Gemini" } else { "" };
-            let model_info = format!("{}{} | free local STT", stt_engine, correction);
-            make_label(60.0, ow - 90.0, &model_info);
+            // Who listens, in the center of the toolbar.
+            make_label(60.0, ow - 90.0, "otoji");
             // ✕ label is just visual — actual close button overlays it below.
 
             eprintln!("[CLX] show_main_inner: labels created, adding close button...");

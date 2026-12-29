@@ -4,32 +4,32 @@ pub mod edit;
 pub mod fn_row;
 pub mod media;
 pub mod mouse;
+pub mod otoji_files;
 pub mod virtual_desktop;
-#[cfg(feature = "stt")]
+#[cfg(feature = "voice")]
 pub mod voice;
 pub mod voice_otoji;
 pub mod voice_ptt;
 #[cfg(test)]
 mod voice_ptt_test;
+#[cfg(feature = "voice")]
+pub mod voice_setup;
 pub mod wake_word;
-#[cfg(not(feature = "stt"))]
+#[cfg(not(feature = "voice"))]
 mod voice {
-    //! No-op stub used when the `stt` feature is disabled (e.g. Windows
-    //! builds, where `whisper-rs 0.13` fails to compile). Mirrors the
-    //! public surface of `VoiceModule` so the rest of `Modules` compiles
-    //! unchanged. All hotkeys silently fall through.
+    //! No-op stub used when the `voice` feature is disabled (Windows, Linux, the portable
+    //! edition for macOS). Mirrors the public surface of `VoiceModule` so the rest of
+    //! `Modules` compiles unchanged. All hotkeys silently fall through.
     use crate::key_code::KeyCode;
     use crate::platform::Platform;
+    use crate::state::ClxConfig;
     use std::sync::Arc;
 
     pub struct VoiceModule;
 
     impl VoiceModule {
-        pub fn with_stt_engine(_platform: Arc<dyn Platform>, _stt_engine: String) -> Self {
-            Self
-        }
-        pub fn with_llm_config(self, _api_key: String, _model: String, _correction: bool) -> Self {
-            self
+        pub fn new(_platform: Arc<dyn Platform>, _cfg: &ClxConfig) -> Arc<Self> {
+            Arc::new(Self)
         }
         pub fn preload(&self) {}
         pub fn start_wake_word(&self, _cfg: super::wake_word::WakeWordConfig) {}
@@ -39,31 +39,12 @@ mod voice {
         pub fn on_key_up(&self, _key: KeyCode) -> bool {
             false
         }
+        pub fn on_space(&self, _pressed: bool) {}
+        pub fn let_go(&self) {}
         pub fn is_mapped_key(&self, _key: KeyCode) -> bool {
             false
         }
-        pub fn stop(&self) {}
-        #[allow(clippy::too_many_arguments)]
-        pub fn update_config(
-            &self,
-            _stt_engine: String,
-            _api_key: String,
-            _model: String,
-            _correction: bool,
-            _tts_chain: String,
-            _stt_polish_chain: String,
-            _aec_gain: f32,
-            _noise_gate: f32,
-            _speech_start_prob: f32,
-            _speech_end_prob: f32,
-            _speech_start_frames: usize,
-            _silence_end_frames: usize,
-            _aec_mode: String,
-            _whisper_model_path: String,
-            _whisper_language: String,
-            _ptt_vad_auto_release_ms: u64,
-        ) {
-        }
+        pub fn update_config(&self, _cfg: &ClxConfig) {}
     }
 }
 pub mod window_manager;
@@ -113,7 +94,7 @@ pub struct Modules {
     mouse: MouseModule,
     media: MediaModule,
     virtual_desktop: VirtualDesktopModule,
-    voice: VoiceModule,
+    voice: Arc<VoiceModule>,
     window_manager: WindowManagerModule,
     platform: Arc<dyn Platform>,
 }
@@ -121,9 +102,7 @@ pub struct Modules {
 impl Modules {
     pub fn new(platform: Arc<dyn Platform>, state: Arc<ClxState>) -> Self {
         let cfg = state.config.read().unwrap();
-        let (best_key, best_model) = cfg.best_llm_key_and_model();
-        // Brainstorm is local-first (Ollama by default); voice/STT keep the
-        // cloud-priority key above.
+        // Brainstorm is local-first (Ollama by default).
         let (bs_key, bs_model) = cfg.brainstorm_llm_key_and_model();
         let s = Self {
             agent: AgentModule::new(Arc::clone(&platform)),
@@ -133,8 +112,7 @@ impl Modules {
             mouse: MouseModule::new(Arc::clone(&platform), Arc::clone(&state)),
             media: MediaModule::new(Arc::clone(&platform)),
             virtual_desktop: VirtualDesktopModule::new(Arc::clone(&platform), Arc::clone(&state)),
-            voice: VoiceModule::with_stt_engine(Arc::clone(&platform), cfg.stt_engine.clone())
-                .with_llm_config(best_key, best_model, cfg.stt_correction),
+            voice: VoiceModule::new(Arc::clone(&platform), &cfg),
             window_manager: WindowManagerModule::new(Arc::clone(&platform), Arc::clone(&state)),
             platform,
         };
@@ -146,7 +124,7 @@ impl Modules {
             hold_ms: cfg.wake_word_hold_ms,
         };
         drop(cfg);
-        // Preload Whisper model in background so first Space+V is instant.
+        // Look in the background whether voice input can work.
         s.voice.preload();
         // Start wake-word listener (no-op unless enabled + paths valid).
         s.voice.start_wake_word(ww_cfg);
@@ -228,6 +206,20 @@ impl Modules {
         false
     }
 
+    /// Space went down as a trigger, or up again.
+    pub fn on_space(&self, pressed: bool) {
+        self.voice.on_space(pressed);
+    }
+
+    /// The release of a key whose press was a command will not be seen.
+    pub fn let_go(&self, key: KeyCode) {
+        if self.voice.is_mapped_key(key) {
+            self.voice.let_go();
+        } else {
+            self.on_key_up(key);
+        }
+    }
+
     pub fn is_mapped_key(&self, key: KeyCode) -> bool {
         key == KeyCode::Comma  // Space+Comma = preferences
             || key == KeyCode::Slash  // Space+Slash = keyboard layout HUD
@@ -250,25 +242,7 @@ impl Modules {
 
     /// Hot-reload voice/brainstorm config from updated preferences.
     pub fn apply_config(&self, cfg: &ClxConfig) {
-        let (best_key, best_model) = cfg.best_llm_key_and_model();
-        self.voice.update_config(
-            cfg.stt_engine.clone(),
-            best_key.clone(),
-            best_model.clone(),
-            cfg.stt_correction,
-            cfg.tts_chain.clone(),
-            cfg.stt_polish_chain.clone(),
-            cfg.aec_gain,
-            cfg.noise_gate,
-            cfg.speech_start_prob,
-            cfg.speech_end_prob,
-            cfg.speech_start_frames,
-            cfg.silence_end_frames,
-            cfg.aec_mode.clone(),
-            cfg.whisper_model_path.clone(),
-            cfg.whisper_language.clone(),
-            cfg.ptt_vad_auto_release_ms,
-        );
+        self.voice.update_config(cfg);
         let (bs_key, bs_model) = cfg.brainstorm_llm_key_and_model();
         self.brainstorm.update_llm_config(&bs_key, &bs_model);
     }
@@ -285,6 +259,5 @@ impl Modules {
         self.edit.stop();
         self.mouse.stop();
         self.window_manager.stop();
-        self.voice.stop();
     }
 }
