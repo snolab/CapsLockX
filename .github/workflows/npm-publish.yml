@@ -1,13 +1,16 @@
 # @deprecated use semantic-release
 name: npm-publish
+# By hand only, on a tag. The package still holds the 1.x files and a launcher that was
+# never tested from npm, so a new tag must not publish it by itself.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   npm-publish:
     if: github.repository == 'snolab/CapsLockX'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v1
@@ -15,7 +18,7 @@ jobs:
         with:
           node-version: "20.x"
           registry-url: "https://registry.npmjs.org"
-      - run: bun install
+      - run: bun install --ignore-scripts
 
       # Which npm dist-tag this version belongs on.
       #

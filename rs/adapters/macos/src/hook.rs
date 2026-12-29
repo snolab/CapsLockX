@@ -314,8 +314,12 @@ pub fn install_and_run() {
 
     // Ensure otoji-tray is running so the mic menu bar icon is always present.
     // Must be called here (after GUI session is established via setup_tray) so
-    // the spawned process inherits CLX's WindowServer connection.
-    capslockx_core::modules::voice_otoji::ensure_tray_running();
+    // the spawned process inherits CLX's WindowServer connection. On a thread of
+    // its own: to find otoji takes a moment, and the keyboard must not wait.
+    std::thread::spawn(|| {
+        use capslockx_core::modules::{otoji_files, voice_otoji};
+        voice_otoji::ensure_tray_running(&otoji_files::find().unwrap_or_default());
+    });
 
     // Watch otoji config for changes and hot-reload voice settings.
     // Polls every 3s; on mtime change re-reads and calls ENGINE.update_config().

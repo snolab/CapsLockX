@@ -4,7 +4,7 @@
 //! state including pre-existing text so we can verify PTT never eats user text.
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -415,5 +415,342 @@ mod tests {
             "existing text 'AAA' must survive, got: {:?}",
             screen_after
         );
+    }
+
+    // ── With the control socket of otoji ─────────────────────────────────────
+
+    fn session(text: &str) -> (Arc<PttSession>, Arc<MockPlatform>, Arc<OtojiBackend>) {
+        let platform = Arc::new(MockPlatform::with_existing_text(text));
+        let otoji = Arc::new(OtojiBackend::new());
+        let ptt = PttSession::new(
+            Arc::clone(&platform) as Arc<dyn Platform>,
+            Arc::clone(&otoji),
+        );
+        ptt.set_placeholder_delay_ms(20);
+        (ptt, platform, otoji)
+    }
+
+    fn wait_for(platform: &MockPlatform, screen: &str) {
+        for _ in 0..1000 {
+            if platform.screen_text() == screen {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "{screen:?} expected, but there is {:?}",
+            platform.screen_text()
+        );
+    }
+
+    #[test]
+    fn a_hold_without_text_is_no_tap_and_leaves_nothing_behind() {
+        // otoji still starts, so there will be no answer.
+        let (ptt, platform, _otoji) = session("a ");
+        assert!(!ptt.on_press());
+        wait_for(&platform, "a .");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        assert_eq!(platform.screen_text(), "a ");
+        assert!(!ptt.is_active());
+        // It gets ready only now. Nobody holds V.
+        ptt.set_mic_ready();
+        ptt.on_otoji_open();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(platform.screen_text(), "a ");
+    }
+
+    #[test]
+    fn otoji_that_ends_takes_the_locked_mode_and_the_mark_with_it() {
+        let (ptt, platform, _otoji) = session("a ");
+        ptt.set_placeholder_delay_ms(60_000);
+        ptt.set_mic_ready();
+        for expected in [PttRelease::Tap, PttRelease::Locked] {
+            ptt.on_press();
+            assert_eq!(ptt.on_release(), expected);
+        }
+        ptt.on_ptt_partial("b");
+        assert_eq!(platform.screen_text(), "a b~");
+        ptt.on_otoji_gone();
+        assert_eq!(platform.screen_text(), "a b", "what was heard stays");
+        assert!(!ptt.is_locked() && !ptt.is_active());
+        // The next one has to get ready first.
+        ptt.set_placeholder_delay_ms(20);
+        ptt.on_press();
+        wait_for(&platform, "a b.");
+        ptt.set_mic_ready();
+        wait_for(&platform, "a b-");
+    }
+
+    /// Takes the commands for otoji and gives them to the test.
+    #[cfg(unix)]
+    pub fn commands(otoji: &OtojiBackend, test: &str) -> std::sync::mpsc::Receiver<String> {
+        use std::io::Read;
+        let socket = format!("/tmp/clx-ptt-{test}-{}.sock", std::process::id());
+        let _ = std::fs::remove_file(&socket);
+        let server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let sleep = std::process::Command::new("/bin/sleep").arg("60").spawn();
+        otoji.pretend(sleep.unwrap(), socket.clone());
+        let (tell, commands) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for client in server.incoming() {
+                let mut command = String::new();
+                client.unwrap().read_to_string(&mut command).unwrap();
+                if tell.send(command.trim().to_string()).is_err() {
+                    let _ = std::fs::remove_file(&socket);
+                    return;
+                }
+            }
+        });
+        commands
+    }
+
+    #[cfg(unix)]
+    pub fn next(commands: &std::sync::mpsc::Receiver<String>) -> String {
+        commands.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_press_that_waits_for_otoji_records_as_soon_as_it_is_ready() {
+        let (ptt, platform, otoji) = session("");
+        let commands = commands(&otoji, "wait");
+        ptt.on_press();
+        wait_for(&platform, ".");
+        assert!(commands.try_recv().is_err(), "otoji would forget it");
+        ptt.set_mic_ready();
+        ptt.on_otoji_open();
+        assert_eq!(next(&commands), "PTT_START");
+        wait_for(&platform, "-");
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        while next(&commands) != "PTT_END" {}
+        ptt.on_ptt_final("hello");
+        assert_eq!(platform.screen_text(), "hello");
+        assert!(!ptt.is_active());
+    }
+
+    #[test]
+    fn the_text_is_corrected_where_it_is_wrong_and_not_typed_anew() {
+        let (ptt, platform, otoji) = session("a ");
+        ptt.set_mic_ready();
+        ptt.on_press();
+        wait_for(&platform, "a -");
+        ptt.on_ptt_partial("one two tree.");
+        assert_eq!(platform.screen_text(), "a one two tree.~");
+        let keys = || platform.op_log().len();
+        let before = keys();
+        ptt.on_ptt_final("one two three.");
+        assert_eq!(platform.screen_text(), "a one two three.");
+        assert!(keys() - before < 10, "{:?}", platform.op_log());
+        // Nothing better will come, so nothing is announced, and nothing is erased later.
+        assert_eq!(platform.op_log().last().unwrap(), "T:hree.");
+
+        otoji
+            .improves
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        ptt.set_placeholder_delay_ms(60_000);
+        ptt.on_press();
+        ptt.on_ptt_partial("four");
+        ptt.on_ptt_final("four");
+        assert_eq!(platform.screen_text(), "a one two three.four…");
+        ptt.on_ptt_upgrade("four!");
+        assert_eq!(platform.screen_text(), "a one two three.four!");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_press_before_the_text_of_the_last_one_has_come_keeps_both() {
+        let (ptt, platform, otoji) = session("");
+        let commands = commands(&otoji, "both");
+        ptt.set_mic_ready();
+        ptt.on_press();
+        wait_for(&platform, "-");
+        ptt.on_ptt_partial("one tw");
+        std::thread::sleep(Duration::from_millis(1200)); // Else it records on.
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        assert_eq!(
+            platform.screen_text(),
+            "one tw~",
+            "the text will replace it"
+        );
+        ptt.on_press();
+        wait_for(&platform, "one tw-");
+        ptt.on_ptt_final("one two");
+        assert_eq!(platform.screen_text(), "one two");
+        ptt.on_ptt_partial("thr");
+        assert_eq!(platform.screen_text(), "one twothr~");
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        ptt.on_ptt_final("three");
+        assert_eq!(platform.screen_text(), "one twothree");
+        assert!(!ptt.is_active());
+        let all = [(); 4].map(|_| next(&commands));
+        assert_eq!(all, ["PTT_START", "PTT_END", "PTT_START", "PTT_END"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_short_hold_records_long_enough_and_a_press_in_that_time_goes_on_with_it() {
+        let (ptt, platform, otoji) = session("");
+        let commands = commands(&otoji, "short");
+        ptt.set_mic_ready();
+        let begin = std::time::Instant::now();
+        let hold = || {
+            ptt.on_press();
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(ptt.on_release(), PttRelease::Hold);
+        };
+        hold();
+        assert_eq!(next(&commands), "PTT_START");
+        hold();
+        assert_eq!(next(&commands), "PTT_END");
+        let time = begin.elapsed();
+        assert!(time > Duration::from_millis(1100), "{time:?}");
+        ptt.on_ptt_final("one two");
+        assert_eq!(platform.screen_text(), "one two");
+        assert!(!ptt.is_active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_text_of_a_short_hold_does_not_erase_what_is_typed_before_it_comes() {
+        let (ptt, platform, otoji) = session("a ");
+        let commands = commands(&otoji, "typed");
+        ptt.set_mic_ready();
+        ptt.on_press();
+        wait_for(&platform, "a -");
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        assert_eq!(platform.screen_text(), "a ");
+        assert!(ptt.awaits_text());
+        platform.type_text("x ");
+        while next(&commands) != "PTT_END" {}
+        ptt.on_ptt_final("yes");
+        assert_eq!(platform.screen_text(), "a x yes");
+        assert!(!ptt.is_active() && !ptt.awaits_text());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tap_before_the_last_text_has_come_does_not_drop_it() {
+        let (ptt, platform, otoji) = session("");
+        let commands = commands(&otoji, "late");
+        ptt.set_mic_ready();
+        // Two holds, and otoji still works on the first one.
+        for _ in 0..2 {
+            ptt.on_press();
+            assert_eq!(next(&commands), "PTT_START"); // The second one comes a little later.
+            std::thread::sleep(Duration::from_millis(1400));
+            assert_eq!(ptt.on_release(), PttRelease::Hold);
+            assert_eq!(next(&commands), "PTT_END");
+        }
+        ptt.on_ptt_final("one ");
+        assert!(ptt.is_active() && ptt.awaits_text(), "one is still to come");
+        ptt.set_placeholder_delay_ms(60_000);
+        ptt.on_press();
+        assert_eq!(ptt.on_release(), PttRelease::Tap);
+        ptt.on_ptt_final("two");
+        assert_eq!(platform.screen_text(), "onetwo");
+        while ptt.awaits_text() {
+            ptt.on_ptt_final("");
+        }
+        assert_eq!(platform.screen_text(), "onetwo");
+        assert!(!ptt.is_active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_answer_to_the_first_tap_does_not_start_the_locked_mode_too_early() {
+        let (ptt, _platform, otoji) = session("");
+        let commands = commands(&otoji, "apart");
+        ptt.set_placeholder_delay_ms(150);
+        ptt.set_mic_ready();
+        ptt.on_press();
+        assert_eq!(ptt.on_release(), PttRelease::Tap);
+        std::thread::sleep(Duration::from_millis(120)); // Else otoji may take them the wrong way round.
+        ptt.on_press();
+        assert_eq!(ptt.on_release(), PttRelease::Locked);
+        let end = std::time::Instant::now();
+        ptt.on_ptt_final("");
+        let all = [(); 5].map(|_| next(&commands));
+        let wanted = ["PTT_START", "PTT_END", "PTT_START", "PTT_END", "PTT_START"];
+        assert_eq!(all, wanted);
+        assert!(
+            end.elapsed() >= Duration::from_millis(100),
+            "{:?}",
+            end.elapsed()
+        );
+        ptt.on_ptt_final("");
+        assert!(ptt.is_active() && ptt.is_locked());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_letter_is_no_command_and_the_text_before_it_still_comes() {
+        let (ptt, platform, otoji) = session("a ");
+        let commands = commands(&otoji, "letter");
+        ptt.set_mic_ready();
+        ptt.on_press();
+        wait_for(&platform, "a -");
+        ptt.cancel();
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        assert_eq!(platform.screen_text(), "a ");
+        assert_eq!([next(&commands), next(&commands)], ["PTT_START", "PTT_END"]);
+        ptt.on_ptt_final("a voice in the room");
+        assert_eq!(platform.screen_text(), "a ");
+        assert!(!ptt.is_active());
+
+        std::thread::sleep(Duration::from_millis(150));
+        ptt.on_press();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        ptt.on_press();
+        ptt.cancel();
+        assert_eq!([next(&commands), next(&commands)], ["PTT_START", "PTT_END"]);
+        ptt.on_ptt_final("one");
+        assert_eq!(platform.screen_text(), "a one");
+        assert!(!ptt.is_active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_locked_mode_can_end_before_otoji_is_ready() {
+        let (ptt, platform, otoji) = session("");
+        let commands = commands(&otoji, "early");
+        ptt.set_placeholder_delay_ms(400);
+        for expected in [PttRelease::Tap, PttRelease::Locked] {
+            ptt.on_press();
+            assert_eq!(ptt.on_release(), expected);
+        }
+        wait_for(&platform, ".");
+        assert!(ptt.on_press());
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        ptt.set_mic_ready();
+        ptt.on_otoji_open();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(platform.screen_text(), "");
+        assert!(commands.try_recv().is_err(), "nobody speaks to it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_press_that_ends_the_locked_mode_is_no_tap_and_no_text_comes_from_taps() {
+        let (ptt, platform, otoji) = session("");
+        let _commands = commands(&otoji, "locked");
+        ptt.set_placeholder_delay_ms(60_000);
+        ptt.set_mic_ready();
+        ptt.on_press();
+        assert_eq!(ptt.on_release(), PttRelease::Tap);
+        ptt.on_ptt_final("a voice in the room");
+        assert_eq!(platform.screen_text(), "");
+
+        ptt.on_press();
+        assert_eq!(ptt.on_release(), PttRelease::Locked);
+        ptt.on_ptt_final("");
+        ptt.on_ptt_final("one");
+        assert!(ptt.is_active(), "it listens on");
+        assert!(ptt.on_press());
+        ptt.on_ptt_final("two");
+        assert_eq!(ptt.on_release(), PttRelease::Hold);
+        assert_eq!(platform.screen_text(), "onetwo");
+        assert!(!ptt.is_active() && !ptt.is_locked());
     }
 }

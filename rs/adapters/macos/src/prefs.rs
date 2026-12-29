@@ -239,6 +239,8 @@ unsafe extern "C" fn handle_script_message(
         "open_setup" => {
             crate::setup::open();
         }
+        "voice_state" => report_voice(false),
+        "install_otoji" => report_voice(true),
         _ if crate::setup::handle(cmd, &parsed) => {}
         _ => {
             eprintln!("[CLX] prefs: unknown command: {}", cmd);
@@ -246,61 +248,83 @@ unsafe extern "C" fn handle_script_message(
     }
 }
 
-/// otoji-tray に SIGUSR1 を送り設定画面を開く。
-/// プロセスが見つからない場合は otoji-tray を起動してから送る。
-fn open_otoji_settings() {
-    let pid = find_otoji_tray_pid();
-    if let Some(pid) = pid {
-        eprintln!("[CLX] prefs: sending SIGUSR1 to otoji-tray pid={}", pid);
-        unsafe {
-            libc::kill(pid, libc::SIGUSR1);
+/// Tell the page whether voice input can work, and install otoji first if the user has asked
+/// for that.
+fn report_voice(install: bool) {
+    extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(queue: *mut c_void, ctx: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+    extern "C" fn tell_page(state: *mut c_void) {
+        let state = unsafe { Box::from_raw(state as *mut serde_json::Value) };
+        if !WEBVIEW_REF.load(Ordering::Acquire).is_null() {
+            unsafe { eval_js(&format!("window.handleVoice({state})")) };
         }
-    } else {
-        eprintln!("[CLX] prefs: otoji-tray not running — spawning");
-        // CLX バイナリと同じディレクトリにある otoji-tray を探す。
-        let tray_path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("otoji-tray")));
-        let Some(tray_path) = tray_path else { return };
-        if !tray_path.exists() {
-            eprintln!(
-                "[CLX] prefs: otoji-tray not found at {}",
-                tray_path.display()
-            );
-            return;
-        }
-        match std::process::Command::new(&tray_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                eprintln!("[CLX] prefs: spawned otoji-tray pid={}", child.id());
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1000));
-                    if let Some(pid) = find_otoji_tray_pid() {
-                        unsafe {
-                            libc::kill(pid, libc::SIGUSR1);
-                        }
-                    }
-                });
-            }
-            Err(e) => eprintln!("[CLX] prefs: failed to spawn otoji-tray: {}", e),
-        }
+    }
+    std::thread::spawn(move || {
+        let state = Box::into_raw(Box::new(voice_state(install))) as *mut c_void;
+        let main = std::ptr::addr_of!(_dispatch_main_q) as *mut c_void;
+        unsafe { dispatch_async_f(main, state, tell_page) };
+    });
+}
+
+/// Not on the main thread: this starts programs.
+#[cfg(feature = "full")]
+pub fn voice_state(install: bool) -> serde_json::Value {
+    use capslockx_core::modules::voice_otoji::tray_program;
+    use capslockx_core::modules::voice_setup::{State, VoiceSetup};
+    let setup = VoiceSetup::shared();
+    if install {
+        let platform: std::sync::Arc<dyn capslockx_core::Platform> =
+            std::sync::Arc::new(crate::output::MacPlatform);
+        setup.install(&platform);
+    }
+    let found = setup.look();
+    match (setup.state(), found) {
+        (State::Installing, _) => serde_json::json!({ "state": "installing" }),
+        (_, Ok(otoji)) => serde_json::json!({
+            "state": "ready", "program": otoji, "has_settings": tray_program(&otoji).is_some(),
+        }),
+        (_, Err(megabytes)) => serde_json::json!({ "state": "missing", "megabytes": megabytes }),
     }
 }
 
-fn find_otoji_tray_pid() -> Option<i32> {
-    let out = std::process::Command::new("pgrep")
-        .args(["-f", "otoji-tray"])
-        .output()
-        .ok()?;
-    String::from_utf8(out.stdout)
-        .ok()?
-        .lines()
-        .next()
-        .and_then(|s| s.trim().parse::<i32>().ok())
+/// The portable edition has no voice input.
+#[cfg(not(feature = "full"))]
+pub fn voice_state(_install: bool) -> serde_json::Value {
+    serde_json::Value::Null
+}
+
+/// Open the settings of otoji. Its tray shows them on SIGUSR1, and is started if it does
+/// not run. Not on the main thread, which also handles the keys.
+fn open_otoji_settings() {
+    use capslockx_core::modules::voice_otoji::{ensure_tray_running, tray_pid};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    static OPENING: AtomicBool = AtomicBool::new(false);
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut tray = tray_pid();
+        if tray.is_none() {
+            let otoji = capslockx_core::modules::otoji_files::find().unwrap_or_default();
+            ensure_tray_running(&otoji);
+            tray = (0..10).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(300));
+                tray_pid()
+            });
+            // Until it listens for the signal, the signal would end it.
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        match tray {
+            Some(pid) => {
+                unsafe { libc::kill(pid, libc::SIGUSR1) };
+            }
+            None => eprintln!("[CLX] prefs: otoji-tray did not start"),
+        }
+        OPENING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Evaluate JavaScript on the preferences page. Main thread.
@@ -375,17 +399,17 @@ unsafe extern "C" fn action_open_prefs(
     open_preferences();
 }
 
-/// Action handler for "Voice Recordings" menu item — open the recordings folder in Finder.
+/// Action handler for "Voice Recordings" menu item — open the folder of otoji, which keeps
+/// them, in Finder.
 unsafe extern "C" fn action_open_voice_folder(
     _this: *mut c_void,
     _cmd: *mut c_void,
     _sender: *mut c_void,
 ) {
     eprintln!("[CLX] opening voice recordings folder");
-    if let Some(dir) = dirs::home_dir().map(|h| h.join(".capslockx").join("voice")) {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
-    }
+    let dir = capslockx_core::modules::voice_otoji::otoji_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
 }
 
 /// Action handler for "Microphone Mode…" menu item — opens the system mic mode picker.

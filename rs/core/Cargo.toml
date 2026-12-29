@@ -37,11 +37,6 @@ name = "sherpa-test"
 path = "src/bin/sherpa-test.rs"
 required-features = ["stt"]
 
-[[bin]]
-name = "voice-test"
-path = "src/bin/voice-test.rs"
-required-features = ["stt"]
-
 # Voice QA harness: TTS-as-ground-truth regression test. No required-features —
 # shells out to system `say` and external `otoji` binary, so it builds cleanly
 # in a stripped no-default-features environment.
@@ -57,11 +52,6 @@ ringbuf      = "0.4"
 dirs         = "5"
 whisper-rs   = { version = "0.13", optional = true }
 sherpa-rs    = { version = "0.6", optional = true }
-ten-vad-rs   = { version = "0.1", optional = true }
-# ten-vad-rs pulls in `ort` (ONNX Runtime). Force load-dynamic so ort dlopens
-# ONNX Runtime at runtime instead of static-linking it: required for x86_64-macOS
-# (ort ships no prebuilt there) and avoids a symbol collision with sherpa's copy.
-ort          = { version = "=2.0.0-rc.11", features = ["load-dynamic"], optional = true }
 serde_json   = "1"
 # JS engine: rquickjs (native, fast) + boa (WASM fallback)
 boa_engine   = "0.21"
@@ -80,6 +70,8 @@ clx-ipc      = { path = "../ipc" }
 # reason to carry.
 getrandom    = "0.2"
 ureq         = "2"
+# Checks what clx downloads for voice input.
+sha2         = { version = "0.10", optional = true }
 msedge-tts   = "0.3"
 rquickjs     = { version = "0.11", features = ["bindgen"] }
 # In-process GGUF text generation (local-first clx+B, no Ollama). Optional:
@@ -102,10 +94,11 @@ web-time = "1"
 
 [features]
 default = []
-# Local STT engines (whisper.cpp, sherpa-onnx, ten-vad).
-# Disabled by default because whisper-rs 0.13 fails to compile on Windows.
-# macOS/Linux builds should opt in: `cargo build --features stt`.
-stt = ["dep:whisper-rs", "dep:sherpa-rs", "dep:ten-vad-rs", "dep:ort"]
+# Voice input with V. otoji does the work, as a program of its own.
+voice = ["dep:sha2"]
+# Speech engines for the test programs above (whisper.cpp, sherpa-onnx). Not for clx itself:
+# it loads no speech model.
+stt = ["dep:whisper-rs", "dep:sherpa-rs"]
 # Cloud LLM features (brainstorm chat, agent, llm_client, cloud_stt). When
 # disabled, all outbound HTTP entry points in those modules collapse to
 # error-returning stubs (same shape as the wasm32 stubs), so Space+B/M

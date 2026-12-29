@@ -324,12 +324,15 @@
   <section>
     <h2>Voice</h2>
     <div style="color:var(--overlay1);font-size:12px;padding:0 0 10px;">
-      STT エンジン・AEC・翻訳・VAD などの音声設定は otoji が管理しています。
+      <b>otoji</b>, a free program of its own, listens and recognizes the speech on this Mac.
+      <span id="otoji_state"></span>
     </div>
-    <button id="open_otoji_settings" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;">Voice Settings… (otoji)</button>
+    <button id="install_otoji" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;display:none;">Install otoji</button>
+    <button id="open_otoji_settings" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;display:none;">Voice Settings… (otoji)</button>
     <div style="color:var(--overlay1);font-size:11px;padding:8px 0 0;">
-      <b>Space+V</b> = voice input (hold) / voice note (click)<br>
-      <b>Shift+Space+V</b> = dual capture (mic + system audio with AEC)
+      <b>Space+V</b> held = what you say is typed at the cursor<br>
+      <b>Space+V</b> once = live subtitles, until the next time<br>
+      <b>Space+V</b> twice = typed at the cursor without holding, until the next time
     </div>
   </section>
 
@@ -360,7 +363,7 @@
       <button class="key-copy" data-for="elevenlabs_api_key">Copy</button>
     </div>
     <div style="color:var(--overlay1);font-size:12px;padding:6px 0 0;">
-      Set keys for each provider. Used for brainstorm, TTS, and STT correction.
+      So far only <code>clx observe</code> uses these keys.
     </div>
   </section>
 
@@ -549,6 +552,29 @@
     document.getElementById('open_otoji_settings').addEventListener('click', function() {
       webkit.messageHandlers.clx.postMessage(JSON.stringify({cmd: 'open_otoji_settings'}));
     });
+
+    var postCmd = function(cmd) { webkit.messageHandlers.clx.postMessage(JSON.stringify({cmd: cmd})); };
+    // Voice input. Null in the edition without it.
+    window.handleVoice = function(voice) {
+      if (!voice) {
+        document.querySelectorAll('#sec-voice, [data-target=sec-voice]').forEach(function(e) { e.remove(); });
+        return;
+      }
+      var is = function(state) { return voice.state === state; };
+      document.getElementById('otoji_state').textContent =
+        is('ready') ? 'It is installed: ' + voice.program :
+        is('installing') ? 'It is being installed. The progress is in the voice overlay.' :
+        'It is not installed yet.';
+      var install = document.getElementById('install_otoji');
+      install.style.display = is('missing') ? '' : 'none';
+      install.textContent = 'Install otoji' + (voice.megabytes ? ' (' + voice.megabytes + ' MB)' : '');
+      document.getElementById('open_otoji_settings').style.display =
+        is('ready') && voice.has_settings ? '' : 'none';
+      if (is('installing')) setTimeout(function() { postCmd('voice_state'); }, 1000);
+    };
+    document.getElementById('install_otoji').addEventListener('click', function() { postCmd('install_otoji'); });
+    window.addEventListener('focus', function() { postCmd('voice_state'); });
+    postCmd('voice_state');
 
     // Called from Rust via evaluateJavaScript
     window.handleArrangePreference = function(sideBySide) {

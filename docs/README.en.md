@@ -9,7 +9,7 @@ What it does:
 - **Vim-style navigation** anywhere (`HJKL` cursor, `YUIO` page, `G` enter, `T` delete, `N`/`P` tab)
 - **Mouse simulation** with physics-based acceleration (`WASD` move, `QE` click, `RF` scroll)
 - **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile, `1`–`9` desktops)
-- **Voice dictation** (`Space+V`) — local SenseVoice / whisper.cpp, with optional LLM polish
+- **Voice dictation** (`Space+V`) — macOS only, with [otoji](https://github.com/snomiao/otoji), which it offers to install
 - **Brainstorm chat** (`Space+B`) — streaming overlay to Gemini / OpenAI / Anthropic / Ollama / MLX
 - **LLM agent** (`Space+M` or `clx agent`) — describe a task in natural language and it operates the UI for you
 
@@ -22,14 +22,7 @@ Repository 🏠: <https://github.com/snolab/CapsLockX>
 
 ## Voice features
 
-`Space+V` toggles voice input; hold to talk push-to-talk style, tap to leave it on. The pipeline:
-
-1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud as fallback. Both mic and system-audio tracks are transcribed in parallel, so you can dictate over a meeting without losing either side.
-2. **Polish chain** (configurable) — short utterances (≤15 chars or ≤5 s) return raw to avoid LLM-induced CER regressions; longer dictation flows through MLX (Qwen 2.5-3B local) or an LLM corrector for punctuation, capitalisation, and disfluency cleanup.
-3. **Translation** (optional) — presets for learning, interpreter, chat, and conversation modes.
-4. **TTS** — ElevenLabs → Gemini → OpenAI → msedge-tts → native system, with automatic fallback.
-
-All settings live in the otoji preferences panel (`clx prefs`).
+See [Voice dictation](README.md#voice-dictation--spacev).
 
 ## LLM agent
 

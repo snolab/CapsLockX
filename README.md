@@ -28,7 +28,7 @@
 | `Space+Z` / `X` / `C` | Windows | Cycle / close / tile (Shift modifies) |
 | `Space+Alt+C` | Windows | Swap and save C / Shift+C modes, then arrange once using the new default |
 | `Space+1`–`9` | Windows | Switch virtual desktop |
-| `Space+V` | **AI** | Voice dictation (local STT + optional LLM polish) |
+| `Space+V` | **AI** | Voice dictation (macOS, installs [otoji](https://github.com/snomiao/otoji) if you say yes) |
 | `Space+B` | **AI** | Brainstorm chat overlay |
 | `Space+M` | **AI** | LLM agent operates the UI |
 | `Space+CapsLock` (chord) | — | Lock into CLX mode until tapped again |
@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/insta
 clx                 # forks to background
 ```
 
-Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). For `Space+V` voice features, also grant **Microphone**.
+Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
 
 ### Linux
 
@@ -82,12 +82,11 @@ See [docs/installation.md](./docs/installation.md) for portable zips, Chocolatey
 
 ### `Space+V` — Voice dictation
 
-Hold to talk push-to-talk style, tap to leave it on. The pipeline:
+- **Hold it and speak:** the words are typed at the cursor.
+- **Tap it:** live subtitles of what you say, until the next tap.
+- **Tap it twice:** the words are typed without holding the key, until the next tap.
 
-1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud as fallback. Mic and system-audio tracks transcribed in parallel.
-2. **Polish chain** — short utterances (≤15 chars or ≤5 s) return raw to avoid LLM-induced CER regressions; longer dictation flows through MLX (Qwen 2.5-3B local) or an LLM corrector.
-3. **Translation** (optional) — learning / interpreter / chat / conversation presets.
-4. **TTS** — ElevenLabs → Gemini → OpenAI → msedge-tts → native, with automatic fallback.
+The speech is recognized on your Mac by [otoji](https://github.com/snomiao/otoji), a free program of its own. If you do not have it, the first `Space+V` offers to install it: a download of about 180 MB. CapsLockX loads no speech model itself. When you have let go, nothing more is written down, except for up to 4 seconds after live subtitles. The microphone closes 30 seconds after the last use.
 
 ### `Space+B` — Brainstorm chat
 

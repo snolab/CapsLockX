@@ -18,11 +18,15 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     if: github.repository == 'snolab/CapsLockX'
     name: Build CapsLockX.app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: write
     strategy:
@@ -38,8 +42,11 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      # The same fixed version as in release-rust.yml.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
 
       - name: Cache Rust build artefacts
         uses: Swatinem/rust-cache@v2
@@ -47,9 +54,6 @@ jobs:
           # package-mac.sh builds into rs/target/dist (isolated from dev cache).
           workspaces: rs -> rs/target/dist
 
-      # ort runs in load-dynamic mode (see rs/core/Cargo.toml); package-mac.sh
-      # fetches and bundles the ONNX Runtime dylib for the target arch itself,
-      # so no extra build-time ONNX Runtime setup is needed here.
       - name: Build + package CapsLockX.app
         run: ./scripts/package-mac.sh
 
