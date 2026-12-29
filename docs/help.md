@@ -102,6 +102,7 @@ These parts exist only on the Mac. Take the app from the `.pkg` or `.zip` file, 
 - Hold `V` while you speak. A short tap only shows subtitles.
 - A very quick tap does nothing? Let go of `V` before Space. The other way round it counts as a letter that you typed.
 - You have an otoji already, and `V` still offers to install one? It needs otoji 0.2.6 or later. Yours stays as it is, the new one goes into a folder of CapsLockX.
+- `V` says that there is a newer otoji? After an update CapsLockX offers the otoji that goes with it, a download of about 14 MB. Press `V` again to install it. If you do not, or have no network, the older one stays in use until CapsLockX starts again.
 - The download of otoji does not work in your network? `npm install -g otoji` installs the same program. Then run `otoji --version` once, so that CapsLockX can find it. If your Node.js comes from nvm or fnm, also run `mkdir -p ~/.local/bin && ln -s "$(command -v otoji)" ~/.local/bin/`. The speech model still comes from github.com.
 
 **No subtitles of a video or a call?** `V` hears only the microphone. Up to 2.1.0 it also heard what the Mac plays; otoji cannot do that yet.
