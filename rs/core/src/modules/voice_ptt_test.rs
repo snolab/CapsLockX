@@ -637,8 +637,10 @@ pub(super) mod tests {
         // Two holds, and otoji still works on the first one.
         for _ in 0..2 {
             ptt.on_press();
+            assert_eq!(next(&commands), "PTT_START"); // The second one comes a little later.
             std::thread::sleep(Duration::from_millis(1400));
             assert_eq!(ptt.on_release(), PttRelease::Hold);
+            assert_eq!(next(&commands), "PTT_END");
         }
         ptt.on_ptt_final("one ");
         assert!(ptt.is_active() && ptt.awaits_text(), "one is still to come");
@@ -652,7 +654,6 @@ pub(super) mod tests {
         }
         assert_eq!(platform.screen_text(), "onetwo");
         assert!(!ptt.is_active());
-        assert_eq!(next(&commands), "PTT_START");
     }
 
     #[cfg(unix)]
