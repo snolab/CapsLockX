@@ -136,7 +136,7 @@ trained:
 cargo build -p capslockx-core --bin clx-rhythm --release   # in rs/
 clx-rhythm demo "Hello"      # the plan, without typing
 clx-rhythm check --made-up   # p50, p90, overlap, how alike neighbours are
-clx-rhythm practice          # a page for this computer only, records after a click
+clx-rhythm practice          # names a file to open; records only after a click
 clx-rhythm train             # judged by recordings it has not learned from
 clx-rhythm undo              # the rhythm before the last training
 clx-rhythm delete --all

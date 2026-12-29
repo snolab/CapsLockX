@@ -321,10 +321,18 @@ fn practice(dir: &Path) -> Result<(), String> {
     let secret: String = (0..32)
         .map(|_| char::from_digit(dice.between(0.0, 16.0) as u32, 16).unwrap())
         .collect();
-    println!(
-        "Open this in a browser on this computer. Nothing is recorded before you press Start."
+    // Not on the terminal, where it could stay in a log.
+    let door = dir.join("practice.html");
+    let url = format!("http://{host}/{secret}/");
+    let link = format!(
+        "<meta http-equiv=\"refresh\" content=\"0;url={url}\"><a href=\"{url}\">Practice</a>"
     );
-    println!("\n  http://{host}/{secret}/\n\nCtrl+C ends it.");
+    write_private(&door, &link)?;
+    println!(
+        "Open this file in a browser on this computer:\n\n  {}\n",
+        door.display()
+    );
+    println!("Nothing is recorded before you press Start. Ctrl+C ends it.");
     for stream in listener.incoming().flatten() {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
         let _ = serve(stream, &host, &secret, dir);
