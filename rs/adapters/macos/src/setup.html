@@ -42,6 +42,13 @@
     <p>Any program running as you can then read the front window through CapsLockX. Leave it off if you do not write scripts.</p>
   </section>
 
+  <section id="voice" hidden>
+    <span class="state" id="voice_ok" hidden>✓ Installed</span>
+    <h2>3. Voice input <span style="font-weight:400">(optional)</span></h2>
+    <p>Hold Space+V and speak instead of typing. otoji, a free program of its own, recognizes the speech on this Mac. macOS asks for the microphone when you speak for the first time.</p>
+    <button id="otoji">Install otoji</button>
+  </section>
+
   <footer>
     <span id="hint" style="float:left;color:var(--dim);font-size:13px;padding-top:16px"></span>
     <button id="done"></button>
@@ -63,6 +70,21 @@
     $('done').className = state.control ? '' : 'quiet';
     $('hint').textContent = state.control ? 'Try it: hold Space and press H J K L.' : '';
   };
+  // Called from Rust. Null in the edition without voice input.
+  window.setupVoice = voice => {
+    const installing = voice?.state === 'installing';
+    $('voice').hidden = !voice;
+    $('voice_ok').hidden = voice?.state !== 'ready';
+    $('otoji').hidden = voice?.state === 'ready';
+    $('otoji').disabled = installing;
+    $('otoji').style.opacity = installing ? 0.4 : 1;
+    const size = voice?.megabytes ? ` (${voice.megabytes} MB)` : '';
+    $('otoji').textContent = installing ? 'Installing otoji…' : 'Install otoji' + size;
+    clearTimeout(window.voiceTimer);
+    if (voice && voice.state !== 'ready')
+      window.voiceTimer = setTimeout(() => send({ cmd: 'setup_voice' }), 1000);
+  };
+  $('otoji').onclick = () => send({ cmd: 'setup_otoji' });
   $('control').onclick = () => send({ cmd: 'setup_control' });
   $('screen').onclick = () => send({ cmd: 'setup_screen' });
   $('reading').onchange = event => send({ cmd: 'setup_reading', on: event.target.checked });
