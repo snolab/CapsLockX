@@ -1,7 +1,9 @@
 name: package-macos-app
 
 # Build the self-contained CapsLockX.app (+ .pkg / .zip) for both macOS
-# architectures using scripts/package-mac.sh. Runs natively per-arch:
+# architectures using scripts/package-mac.sh, and for Apple Silicon also the .dmg
+# and .tar.gz for the terminal. One job makes all of them: Mac runners are scarce,
+# and GitHub cancels a job that gets none within 15 minutes. Runs natively per-arch:
 #   macos-15-intel = Intel (x86_64), macos-15 = Apple Silicon (arm64).
 #
 # Triggers:
@@ -83,4 +85,29 @@ jobs:
           gh release upload "${{ steps.tag.outputs.tag }}" \
             dist/CapsLockX-*-macos-${{ matrix.arch }}.pkg \
             dist/CapsLockX-*-macos-${{ matrix.arch }}.zip \
+            --clobber
+
+      # After the app is uploaded: a fault here must not cost the app as well.
+      - name: Package for the terminal
+        if: matrix.arch == 'arm64'
+        run: ./scripts/package-mac.sh --terminal
+
+      - name: Upload workflow artifact (terminal)
+        if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CapsLockX-macos-arm64-terminal
+          path: |
+            dist/CapsLockX-setup-macos-arm64.dmg
+            dist/CapsLockX-portable-macos-arm64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload to release (terminal)
+        if: matrix.arch == 'arm64' && steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ steps.tag.outputs.tag }}" \
+            dist/CapsLockX-setup-macos-arm64.dmg \
+            dist/CapsLockX-portable-macos-arm64.tar.gz \
             --clobber
