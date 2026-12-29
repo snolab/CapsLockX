@@ -1,5 +1,8 @@
 name: release-rust
 
+# Creates the release and builds for Windows and Linux. All files for the Mac come
+# from package-macos-app.yml.
+
 # Trigger: any "v*" tag push.
 on:
   push:
@@ -233,102 +236,4 @@ jobs:
           gh release upload "${{ github.ref_name }}" \
             CapsLockX-portable-linux-x86_64.tar.gz \
             CapsLockX-setup-linux-x86_64.deb \
-            --clobber
-
-  build-macos:
-    name: Build macOS (aarch64-apple-darwin)
-    needs: create-release
-    runs-on: macos-15 # clx-ocr will need at least the macOS it is built on
-    timeout-minutes: 90
-    if: github.repository == 'snolab/CapsLockX'
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.99.0"
-
-      - name: Cache Rust build artefacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rs -> rs/target
-
-      # ── Portable: core only, no voice input, no AI. Tiny binary (~5 MB). ──
-      - name: Build portable variant
-        working-directory: rs
-        run: cargo build -p capslockx-macos --release --bin capslockx
-
-      - name: Sign + stage portable
-        run: |
-          codesign -s - --force --identifier "com.snomiao.capslockx" rs/target/release/capslockx
-          STAGE="CapsLockX-portable-macos-arm64"
-          mkdir -p "$STAGE"
-          cp rs/target/release/capslockx "$STAGE/clx"
-          cp scripts/install.sh "$STAGE/install.sh"
-          chmod +x "$STAGE/clx" "$STAGE/install.sh"
-          scripts/check-mac-libs.sh "$STAGE"
-          tar czf "CapsLockX-portable-macos-arm64.tar.gz" "$STAGE"
-
-      # ── Full / setup: with voice input and AI. otoji is not in it: clx
-      # offers to install it when the user wants to speak.
-      - name: Build full variant
-        working-directory: rs
-        # sherpa-rs-sys copies its dylibs into target/release/deps. It does not create
-        # that folder, and since Rust 1.100 Cargo does not either. It also panics on
-        # a read-only copy that rust-cache restored, so drop those first.
-        run: |
-          mkdir -p target/release/deps
-          rm -f target/release/deps/libonnxruntime*.dylib target/release/deps/libsherpa*.dylib \
-                target/release/libonnxruntime*.dylib target/release/libsherpa*.dylib
-          cargo build -p capslockx-macos --release --bin capslockx --features full
-
-      - name: Sign full
-        run: codesign -s - --force --identifier "com.snomiao.capslockx" rs/target/release/capslockx
-
-      - name: Compile clx-ocr (Vision OCR helper)
-        # voice_ptt::fetch_frontmost_ocr() looks for a sibling clx-ocr next
-        # to the main binary to enrich PTT context with on-screen text.
-        # Without bundling it, packaged builds silently lose OCR enrichment
-        # that local build.sh users get for free.
-        run: |
-          # Without a target it would need the macOS of this runner. 13.4 as in
-          # scripts/package-mac.sh.
-          swiftc -O -target arm64-apple-macos13.4 -o clx-ocr rs/adapters/macos/src/bin/clx-ocr.swift
-          codesign -s - --force --identifier "com.snomiao.capslockx.ocr" clx-ocr
-
-      - name: Create .dmg (setup variant)
-        run: |
-          brew install create-dmg
-          VERSION="${{ github.ref_name }}"
-          APP_DIR="CapsLockX"
-          mkdir -p "$APP_DIR"
-          cp rs/target/release/capslockx "$APP_DIR/clx"
-          cp clx-ocr "$APP_DIR/clx-ocr"
-          cp scripts/install.sh "$APP_DIR/install.sh"
-          chmod +x "$APP_DIR/clx" "$APP_DIR/clx-ocr" "$APP_DIR/install.sh"
-          scripts/check-mac-libs.sh "$APP_DIR"
-          create-dmg \
-            --volname "CapsLockX ${VERSION}" \
-            --window-pos 200 120 \
-            --window-size 600 400 \
-            --icon-size 80 \
-            --hide-extension "clx" \
-            --no-internet-enable \
-            "CapsLockX-setup-macos-arm64.dmg" \
-            "$APP_DIR/" \
-          || true
-          test -f CapsLockX-setup-macos-arm64.dmg
-
-      - name: Upload macOS packages
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.ref_name }}" \
-            CapsLockX-portable-macos-arm64.tar.gz \
-            CapsLockX-setup-macos-arm64.dmg \
             --clobber

@@ -11,11 +11,15 @@
 # Usage:
 #   scripts/package-mac.sh              # full build (voice + AI) then package
 #   scripts/package-mac.sh --no-build   # package whatever is already in target/release
+#   scripts/package-mac.sh --terminal   # only the .dmg and the .tar.gz for the terminal
 #
 # Output (dist/):
 #   CapsLockX.app                       signed app bundle
 #   CapsLockX-<ver>-macos-arm64.zip     ditto archive (preserves signature)
 #   CapsLockX-<ver>-macos-arm64.pkg     installer (drops the app in /Applications)
+# With --terminal (dist/), a bare `clx` instead of an app:
+#   CapsLockX-setup-macos-arm64.dmg         with voice input and AI
+#   CapsLockX-portable-macos-arm64.tar.gz   without them
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,7 +41,13 @@ DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
 NO_BUILD=0
-[ "${1:-}" = "--no-build" ] && NO_BUILD=1
+TERMINAL=0
+case "${1:-}" in
+    "") ;;
+    --no-build) NO_BUILD=1 ;;
+    --terminal) TERMINAL=1 ;;
+    *) echo "unknown option: $1" >&2; exit 1 ;;
+esac
 
 # ── 1. Build release binaries (voice + AI) ───────────────────────────────────
 # Remap absolute build paths so the PUBLIC release binaries don't leak the
@@ -63,6 +73,37 @@ OCR_BIN="$ROOT/clx-ocr"
 if [ -f "$OCR_SRC" ] && { [ ! -x "$OCR_BIN" ] || [ "$OCR_SRC" -nt "$OCR_BIN" ]; }; then
     echo "[pkg] compiling clx-ocr…"
     swiftc -O -target "$ARCH-apple-macos$MIN_MACOS" -o "$OCR_BIN" "$OCR_SRC"
+fi
+
+# ── The two packages for the terminal ────────────────────────────────────────
+if [ "$TERMINAL" -eq 1 ]; then
+    STAGE="$(mktemp -d)"
+    trap 'rm -rf "$STAGE"' EXIT
+    mkdir -p "$DIST"
+
+    echo "[pkg] building the .dmg…"
+    DIR="$STAGE/dmg"
+    mkdir "$DIR"
+    cp "$TARGET/capslockx" "$DIR/clx"
+    cp "$OCR_BIN" scripts/install.sh "$DIR/"
+    codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
+    codesign -s - --force --identifier "$APP_ID.ocr" "$DIR/clx-ocr"
+    scripts/check-mac-libs.sh "$DIR"
+    hdiutil create -quiet -ov -format UDZO -volname "$APP_NAME $VERSION" \
+        -srcfolder "$DIR" "$DIST/$APP_NAME-setup-macos-$ARCH.dmg"
+
+    # Last, because it replaces the full program in the target folder.
+    echo "[pkg] building the .tar.gz…"
+    ( cd rs && cargo build -p capslockx-macos --release --bin capslockx )
+    NAME="$APP_NAME-portable-macos-$ARCH"
+    DIR="$STAGE/$NAME"
+    mkdir "$DIR"
+    cp "$TARGET/capslockx" "$DIR/clx"
+    cp scripts/install.sh "$DIR/"
+    codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
+    scripts/check-mac-libs.sh "$DIR"
+    tar czf "$DIST/$NAME.tar.gz" -C "$STAGE" "$NAME"
+    exit 0
 fi
 
 # ── 2. Generate CapsLockX.icns from the brand icon ───────────────────────────
