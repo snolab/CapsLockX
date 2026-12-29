@@ -328,12 +328,15 @@
   <section>
     <h2>Voice</h2>
     <div style="color:var(--overlay1);font-size:12px;padding:0 0 10px;">
-      STT エンジン・AEC・翻訳・VAD などの音声設定は otoji が管理しています。
+      <b>otoji</b>, a free program of its own, listens and recognizes the speech on this Mac.
+      <span id="otoji_state"></span>
     </div>
-    <button id="open_otoji_settings" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;">Voice Settings… (otoji)</button>
+    <button id="install_otoji" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;display:none;">Install otoji</button>
+    <button id="open_otoji_settings" style="background:var(--blue);color:var(--base);border:none;border-radius:6px;padding:8px 18px;font-size:13px;cursor:pointer;font-weight:600;display:none;">Voice Settings… (otoji)</button>
     <div style="color:var(--overlay1);font-size:11px;padding:8px 0 0;">
-      <b>Space+V</b> = voice input (hold) / voice note (click)<br>
-      <b>Shift+Space+V</b> = dual capture (mic + system audio with AEC)
+      <b>Space+V</b> held = what you say is typed at the cursor<br>
+      <b>Space+V</b> once = live subtitles, until the next time<br>
+      <b>Space+V</b> twice = typed at the cursor without holding, until the next time
     </div>
   </section>
 
@@ -364,7 +367,7 @@
       <button class="key-copy" data-for="elevenlabs_api_key">Copy</button>
     </div>
     <div style="color:var(--overlay1);font-size:12px;padding:6px 0 0;">
-      Set keys for each provider. Used for brainstorm, TTS, and STT correction.
+      So far only the Gemini key is used, by <code>clx agent</code> and <code>clx observe</code>.
     </div>
   </section>
 
@@ -564,6 +567,7 @@
         var cfg = JSON.parse(json);
         populateForm(cfg);
         postCmd('screen_recording_status');
+        postCmd('voice_state');
         status.textContent = '';
         status.className = '';
       } catch(e) {
@@ -598,8 +602,30 @@
     document.getElementById('screen_recording_ask').addEventListener('click', function() {
       postCmd('request_screen_recording');
     });
+    // Voice input. Null in the edition without it.
+    window.handleVoice = function(voice) {
+      if (!voice) {
+        document.querySelectorAll('#sec-voice, [data-target=sec-voice]').forEach(function(e) { e.remove(); });
+        return;
+      }
+      var is = function(state) { return voice.state === state; };
+      document.getElementById('otoji_state').textContent =
+        is('ready') ? 'It is installed: ' + voice.program :
+        is('installing') ? 'It is being installed. The progress is in the voice overlay.' :
+        'It is not installed yet.';
+      var install = document.getElementById('install_otoji');
+      install.style.display = is('missing') ? '' : 'none';
+      install.textContent = 'Install otoji' + (voice.megabytes ? ' (' + voice.megabytes + ' MB)' : '');
+      document.getElementById('open_otoji_settings').style.display =
+        is('ready') && voice.has_settings ? '' : 'none';
+      if (is('installing')) setTimeout(function() { postCmd('voice_state'); }, 1000);
+    };
+    document.getElementById('install_otoji').addEventListener('click', function() { postCmd('install_otoji'); });
     document.getElementById('open_setup').addEventListener('click', function() { postCmd('open_setup'); });
-    window.addEventListener('focus', function() { postCmd('screen_recording_status'); });
+    window.addEventListener('focus', function() {
+      postCmd('screen_recording_status');
+      postCmd('voice_state');
+    });
     document.getElementById('clx_do_read').addEventListener('change', function() {
       postCmd('screen_recording_status');
     });

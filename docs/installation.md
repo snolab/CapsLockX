@@ -18,7 +18,7 @@ Something does not work? See [Help](help.md).
 
 ## One-line install
 
-These scripts install the newest version, **pre-releases included**. At the moment that is a 2.2 beta. Run the same line again to update.
+These scripts install the version that was released last, **pre-releases included**. Run the same line again to update.
 
 macOS and Linux, in a terminal:
 
@@ -77,7 +77,7 @@ All of them are in **System Settings → Privacy & Security**.
 | Permission | What for |
 |---|---|
 | Accessibility | always. CapsLockX cannot see or press keys without it. |
-| Microphone | only for voice input. If [otoji](https://github.com/snomiao/otoji) is installed, otoji opens the microphone and asks for itself. |
+| Microphone | only for voice input. macOS asks when you speak for the first time. It names CapsLockX, although [otoji](https://github.com/snomiao/otoji) opens the microphone, because CapsLockX starts otoji. |
 | Screen Recording | only for `clx agent`, `clx observe` and `clx ocr` |
 
 If you run one of these commands in a terminal, macOS asks for the permission of your terminal app.
@@ -151,7 +151,7 @@ You need [Rust](https://rustup.rs).
 git clone --filter=blob:none https://github.com/snolab/CapsLockX.git   # leaves out old large files
 cd CapsLockX
 
-# macOS: installs CMake if it is missing, then builds, signs and starts the app
+# macOS: checks the tools, then builds, signs and starts the app
 ./scripts/setup-mac.sh
 
 # Windows
@@ -187,11 +187,12 @@ Two things stay. Delete them yourself if you want them gone:
 ### macOS
 
 1. Delete `CapsLockX` from the Applications folder. After a one-line install also run `sudo rm /usr/local/bin/clx`.
-2. Delete the settings, recordings, speech models and logs:
+2. Delete the settings, recordings, speech models and logs. Leave out the last line if you use otoji without CapsLockX too:
 
    ```bash
    rm -f ~/Library/LaunchAgents/com.snomiao.capslockx.plist
    rm -rf ~/Library/Application\ Support/CapsLockX ~/.capslockx ~/Library/Caches/capslockx ~/Library/Logs/CapsLockX
+   rm -rf ~/Library/Application\ Support/otoji ~/.cache/otoji
    ```
 
 3. Remove CapsLockX from the lists in **System Settings → Privacy & Security**.

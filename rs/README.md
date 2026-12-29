@@ -25,11 +25,12 @@ Where to look first: `core/src/engine.rs` (every key event passes through it), `
 | Feature | What it adds |
 |---|---|
 | (none) | keys, mouse and windows only. This is the default. |
-| `stt` | voice input: whisper.cpp, SenseVoice, voice detection |
+| `voice` | voice input: starts `otoji`, which recognizes the speech, and installs it if it is missing |
+| `stt` | whisper.cpp and SenseVoice, only for the test programs in `core/src/bin`; needs CMake |
 | `ai` | the parts that talk to a language model over the network: chat, agent, cloud speech to text |
-| `local-llm` | a language model inside the program (llama.cpp); `-cuda`, `-vulkan` and `-metal` use the graphics chip |
+| `local-llm` | a language model inside the program (llama.cpp); needs CMake; `-cuda`, `-vulkan` and `-metal` use the graphics chip |
 
-The macOS adapter has one feature, `full`, for `stt` and `ai` together. The other adapters have none.
+The macOS adapter has the feature `full`, for `voice` and `ai` together, and `stt` for one test program. The other adapters have none.
 
 ## Build and test
 

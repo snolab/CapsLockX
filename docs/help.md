@@ -91,16 +91,20 @@ These parts exist only on the Mac. Take the app from the `.pkg` or `.zip` file, 
 
 | Key or command | Needs |
 |---|---|
-| `V` | the program [otoji](https://github.com/snomiao/otoji), so that your words are typed. Without it you get only live subtitles, after a download of about 1 GB. |
+| `V` | the program [otoji](https://github.com/snomiao/otoji). If it is missing, `V` offers to install it: press `V` again while the offer is shown, or use Preferences → Voice. |
 | `B` | [Ollama](https://ollama.com), installed and running. Keys of cloud services in Preferences are not used for it. |
 | `M` | shows a message only. Use `clx agent` in a terminal. |
-| `clx agent` | a key for Google Gemini in the environment variable `GEMINI_API_KEY`. In 2.1.0 also saved Preferences (open them and change something once); later versions take the key from Preferences too |
+| `clx agent` | a key for Google Gemini in the environment variable `GEMINI_API_KEY`. Up to 2.1.1 also saved Preferences (open them and change something once); later versions take the key from Preferences too |
 
-**otoji is installed, and `V` still types nothing?** An app that you start from the Applications folder looks only in the folders of the system, so it does not find an otoji from Homebrew or Cargo. Quit CapsLockX and start it from a terminal. macOS may then ask for the permission of the terminal app:
+**`V` types nothing?**
 
-```bash
-/Applications/CapsLockX.app/Contents/MacOS/clx
-```
+- "The microphone gives no sound": allow CapsLockX under **System Settings → Privacy & Security → Microphone**. After an update you may have to allow it again.
+- Hold `V` while you speak. A short tap only shows subtitles.
+- A very quick tap does nothing? Let go of `V` before Space. The other way round it counts as a letter that you typed.
+- You have an otoji already, and `V` still offers to install one? It needs otoji 0.2.6 or later. Yours stays as it is, the new one goes into a folder of CapsLockX.
+- The download of otoji does not work in your network? `npm install -g otoji` installs the same program. Then run `otoji --version` once, so that CapsLockX can find it. If your Node.js comes from nvm or fnm, also run `mkdir -p ~/.local/bin && ln -s "$(command -v otoji)" ~/.local/bin/`. The speech model still comes from github.com.
+
+**No subtitles of a video or a call?** `V` hears only the microphone. Up to 2.1.0 it also heard what the Mac plays; otoji cannot do that yet.
 
 To stop a running agent, press `Ctrl+C` in its terminal. `Esc` does not stop it.
 

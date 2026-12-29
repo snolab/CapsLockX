@@ -1,17 +1,19 @@
 /// Voice backend using `otoji listen --plain [--aec]` as an external subprocess.
 ///
 /// Otoji opens the microphone itself (VoiceProcessingIO with AEC, or cpal) and
-/// runs SenseVoice in its own process (~500 MB), keeping the CLX process
+/// runs SenseVoice in its own process (~340 MB), keeping the CLX process
 /// lightweight. CLX only drives push-to-talk via otoji's control socket; it no
 /// longer captures audio or pipes a WAV to otoji's stdin.
 ///
 /// JSON-line AsrEvents from otoji stdout are parsed and forwarded to the
 /// platform overlay + cursor input.
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::otoji_files;
 use crate::platform::Platform;
 
 /// Tray icon state — one byte per state, sent over Unix datagram socket
@@ -48,7 +50,8 @@ pub fn notify_tray(state: TrayState) {
     let _ = state;
 }
 
-fn otoji_data_dir() -> std::path::PathBuf {
+/// Where otoji keeps the recordings, their texts and its settings.
+pub fn otoji_data_dir() -> std::path::PathBuf {
     if let Ok(custom) = std::env::var("OTOJI_DATA_DIR") {
         return std::path::PathBuf::from(custom);
     }
@@ -85,90 +88,39 @@ enum AsrEvent {
     PttUpgrade { text: String },
     PttTranslated { text: String, lang: String },
     Vad { active: bool },
+    Decode { ms: u64 },
     Open,
     Other,
 }
 
 fn parse_event(line: &str) -> AsrEvent {
-    // Minimal JSON parsing without pulling in serde for core.
-    let line = line.trim();
-    let get = |key: &str| -> Option<String> {
-        let needle = format!("\"{}\":\"", key);
-        let start = line.find(&needle)? + needle.len();
-        let end = line[start..].find('"')? + start;
-        Some(
-            line[start..end]
-                .replace("\\n", "\n")
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\"),
-        )
-    };
-    let ty = match get("type") {
-        Some(t) => t,
-        None => return AsrEvent::Other,
-    };
-    match ty.as_str() {
-        "partial" => AsrEvent::Partial {
-            text: get("text").unwrap_or_default(),
-        },
-        "final" => AsrEvent::Final {
-            text: get("text").unwrap_or_default(),
-        },
+    let event: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    let get = |key: &str| event[key].as_str().unwrap_or_default().to_string();
+    match get("type").as_str() {
+        "partial" => AsrEvent::Partial { text: get("text") },
+        "final" => AsrEvent::Final { text: get("text") },
         "status" => AsrEvent::Status {
-            message: get("message").unwrap_or_default(),
+            message: get("message"),
         },
         "error" => AsrEvent::Error {
-            message: get("message").unwrap_or_default(),
+            message: get("message"),
         },
-        "ptt_partial" => AsrEvent::PttPartial {
-            text: get("text").unwrap_or_default(),
-        },
-        "ptt_final" => AsrEvent::PttFinal {
-            text: get("text").unwrap_or_default(),
-        },
-        "ptt_upgrade" => AsrEvent::PttUpgrade {
-            text: get("text").unwrap_or_default(),
-        },
+        "ptt_partial" => AsrEvent::PttPartial { text: get("text") },
+        "ptt_final" => AsrEvent::PttFinal { text: get("text") },
+        "ptt_upgrade" => AsrEvent::PttUpgrade { text: get("text") },
         "ptt_translated" => AsrEvent::PttTranslated {
-            text: get("text").unwrap_or_default(),
-            lang: get("lang").unwrap_or_default(),
+            text: get("text"),
+            lang: get("lang"),
         },
-        "vad" => {
-            let active = line.contains("\"active\":true");
-            AsrEvent::Vad { active }
-        }
+        "vad" => AsrEvent::Vad {
+            active: event["speech"] == true,
+        },
+        "decode" => AsrEvent::Decode {
+            ms: event["ms"].as_u64().unwrap_or_default(),
+        },
         "open" => AsrEvent::Open,
         _ => AsrEvent::Other,
     }
-}
-
-/// Write a streaming WAV header (16 kHz, mono, 16-bit PCM, unknown length).
-fn write_wav_header(w: &mut impl Write) -> std::io::Result<()> {
-    let sample_rate: u32 = 16000;
-    let channels: u16 = 1;
-    let bits_per_sample: u16 = 16;
-    let byte_rate = sample_rate * (channels as u32) * (bits_per_sample as u32) / 8;
-    let block_align = channels * bits_per_sample / 8;
-
-    w.write_all(b"RIFF")?;
-    w.write_all(&0xFFFFFFFEu32.to_le_bytes())?; // streaming: large even size
-    w.write_all(b"WAVE")?;
-
-    // fmt chunk
-    w.write_all(b"fmt ")?;
-    w.write_all(&16u32.to_le_bytes())?; // chunk size
-    w.write_all(&1u16.to_le_bytes())?; // PCM format
-    w.write_all(&channels.to_le_bytes())?;
-    w.write_all(&sample_rate.to_le_bytes())?;
-    w.write_all(&byte_rate.to_le_bytes())?;
-    w.write_all(&block_align.to_le_bytes())?;
-    w.write_all(&bits_per_sample.to_le_bytes())?;
-
-    // data chunk — use a large even value for streaming (must be multiple of
-    // block_align=2 so WAV parsers don't reject it).
-    w.write_all(b"data")?;
-    w.write_all(&0xFFFFFFFEu32.to_le_bytes())?;
-    w.flush()
 }
 
 /// What clx starts the tray with. `--no-listen`: it must not open a microphone of its own.
@@ -183,8 +135,8 @@ static TRAY: Mutex<()> = Mutex::new(());
 /// The tray is a separate binary that owns the macOS menu bar item and
 /// reads `notes.jsonl` independently — its lifecycle is not tied to the
 /// listen child, so a sensevoice crash here doesn't take it down.
-/// Takes some tenths of a second.
-pub fn ensure_tray_running() {
+/// Takes some tenths of a second. `otoji` is the program that clx uses.
+pub fn ensure_tray_running(otoji: &Path) {
     if spawn_disabled() {
         return;
     }
@@ -192,56 +144,22 @@ pub fn ensure_tray_running() {
     if !trays().is_empty() {
         return;
     }
-    // Prefer launching the .app bundle — only that has Contents/Resources
-    // with the calligraphy tray-icon PNGs next to the binary. The legacy
-    // `otoji-tray` on PATH falls back to the mic.fill SF Symbol because
-    // NSBundle.mainBundle.resourcePath doesn't reach the bundle assets.
-    #[cfg(target_os = "macos")]
-    {
-        let app_paths = [
-            "/Applications/otoji.app",
-            &format!(
-                "{}/Applications/otoji.app",
-                std::env::var("HOME").unwrap_or_default()
-            ),
-        ];
-        for app in app_paths {
-            if std::path::Path::new(app).exists() {
-                let _ = Command::new("open")
-                    .args(["-g", app, "--args"])
-                    .args(TRAY_ARGS)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                return;
-            }
-        }
-    }
-    // Look for `otoji-tray` alongside the real `otoji` binary (resolve symlinks first).
-    let sibling = Command::new("which")
-        .arg("otoji")
-        .output()
-        .ok()
-        .and_then(|o| {
-            let p = std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim().to_string());
-            // Resolve symlink so we find the real install directory.
-            let real = std::fs::canonicalize(&p).unwrap_or(p);
-            let candidate = real.parent()?.join("otoji-tray");
-            if candidate.exists() {
-                Some(candidate)
-            } else {
-                None
-            }
-        });
-
-    let tray_bin: std::ffi::OsString = if let Some(p) = sibling {
-        p.into()
-    } else {
-        "otoji-tray".into()
+    let Some(program) = tray_program(otoji) else {
+        return;
     };
-
-    let tray = Command::new(&tray_bin)
+    if program.is_dir() {
+        let _ = Command::new("open")
+            .arg("-g")
+            .arg(program)
+            .arg("--args")
+            .args(TRAY_ARGS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        return;
+    }
+    let tray = Command::new(program)
         .args(TRAY_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -253,8 +171,31 @@ pub fn ensure_tray_running() {
     }
 }
 
+/// The tray of otoji, a separate program that is not everywhere where otoji is. `otoji` is the
+/// one that clx uses.
+///
+/// The app bundle comes first — only that has Contents/Resources with the calligraphy
+/// tray-icon PNGs next to the binary. The legacy `otoji-tray` falls back to the mic.fill SF
+/// Symbol because NSBundle.mainBundle.resourcePath doesn't reach the bundle assets.
+pub fn tray_program(otoji: &Path) -> Option<PathBuf> {
+    let mut places = Vec::new();
+    if cfg!(target_os = "macos") {
+        let home = dirs::home_dir().unwrap_or_default();
+        places.extend([
+            "/Applications/otoji.app".into(),
+            home.join("Applications/otoji.app"),
+        ]);
+    }
+    // Alongside the real `otoji` binary (resolve symlinks first).
+    let real = std::fs::canonicalize(otoji).unwrap_or_else(|_| otoji.into());
+    places.push(real.with_file_name("otoji-tray"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    places.extend(std::env::split_paths(&path).map(|folder| folder.join("otoji-tray")));
+    places.into_iter().find(|place| place.exists())
+}
+
 /// Tests start no real programs and end none.
-fn spawn_disabled() -> bool {
+pub fn spawn_disabled() -> bool {
     cfg!(test) || std::env::var_os("CLX_DISABLE_OTOJI_SPAWN").is_some()
 }
 
@@ -343,9 +284,7 @@ fn idle_trays(
 /// Whether a model is being downloaded or unpacked. The tray does that, also without a
 /// window, and begins from the start again if it is quit.
 fn is_downloading() -> bool {
-    let home = || std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let cache = std::env::var_os("OTOJI_CACHE_DIR").map(Into::into);
-    let files = std::fs::read_dir(cache.unwrap_or_else(|| home().join(".cache/otoji")));
+    let files = std::fs::read_dir(otoji_files::models());
     let is_in_work = |file: std::fs::DirEntry| {
         let changed = file.metadata().and_then(|about| about.modified());
         let age = changed.ok().and_then(|at| at.elapsed().ok());
@@ -354,19 +293,6 @@ fn is_downloading() -> bool {
         matches!(kind, Some("partial" | "bz2")) && age.is_some_and(|age| age.as_secs() < 300)
     };
     files.into_iter().flatten().flatten().any(is_in_work)
-}
-
-/// Resolve the `otoji` executable via PATH, following symlinks so the result
-/// points at the real binary (e.g. a dev rebuild behind a Homebrew symlink).
-fn otoji_binary_path() -> Option<std::path::PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join("otoji");
-        if candidate.is_file() {
-            return std::fs::canonicalize(&candidate).ok().or(Some(candidate));
-        }
-    }
-    None
 }
 
 /// Whether to pre-warm otoji at startup (spawn early in standby so the first
@@ -378,6 +304,38 @@ pub fn prewarm_enabled() -> bool {
         std::env::var("CLX_PTT_PREWARM").ok().as_deref(),
         Some("1") | Some("true") | Some("on")
     )
+}
+
+/// The language model that otoji improves the text of push-to-talk with, for `--ptt-polish`.
+/// `CLX_PTT_POLISH_PROVIDER` is set from the preferences. None: the text stays as it was heard.
+fn polish_provider() -> Option<String> {
+    let provider = std::env::var("CLX_PTT_POLISH_PROVIDER").unwrap_or_else(|_| "openai".into());
+    let off = ["", "none", "off", "raw", "disabled", "false"];
+    (!off.contains(&provider.trim().to_ascii_lowercase().as_str())).then_some(provider)
+}
+
+/// Whether that language model is set up, so that something can come of it.
+pub fn has_polisher() -> bool {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    polish_provider().is_some_and(|provider| is_set_up(&provider, is_set))
+}
+
+/// "openai" is any server that speaks like OpenAI. Without a setting, otoji asks Ollama on this
+/// computer, but names no model, and gets nothing but an error.
+fn is_set_up(provider: &str, is_set: impl Fn(&str) -> bool) -> bool {
+    const OPENAI: [&str; 3] = [
+        "OTOJI_POLISH_MODEL",
+        "OTOJI_POLISH_BASE_URL",
+        "OTOJI_POLISH_API_KEY",
+    ];
+    let (gemini, anthropic) = (is_set("GEMINI_API_KEY"), is_set("ANTHROPIC_API_KEY"));
+    let openai = OPENAI.into_iter().any(is_set);
+    match provider {
+        "gemini" => gemini,
+        "anthropic" => anthropic,
+        "openai" => openai,
+        _ => gemini || anthropic || openai,
+    }
 }
 
 /// Resolve the whisper.cpp ggml model used for the PTT upgrade pass.
@@ -397,29 +355,70 @@ fn resolve_whisper_upgrade_model() -> Option<String> {
     }
 }
 
-/// Fingerprint the on-disk `otoji` binary as `(mtime_secs, size)`. Two spawns
-/// of the same binary share a fingerprint; a rebuild changes it. `None` if the
-/// binary can't be located or stat'd.
-fn otoji_binary_fingerprint() -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(otoji_binary_path()?).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some((mtime, meta.len()))
+/// Empty if a program has ended in order, or because somebody has asked it to.
+fn failure(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGTERM) {
+        return String::new();
+    }
+    match status.success() {
+        true => String::new(),
+        false => status.to_string(),
+    }
+}
+
+/// What the one who has started otoji has to know about it.
+pub enum News {
+    /// It listens and takes commands.
+    Ready,
+    /// The microphone gives only zeros. It does so as long as clx has no permission for it.
+    Silence,
+    /// After `Silence`, somebody speaks.
+    Speech,
+    /// It has ended, and not because of `stop`. `why` is empty if somebody else has asked it to.
+    Ended { was_ready: bool, why: String },
+}
+
+/// Ends a program that listens when clx is gone, also after a crash: else the program goes on
+/// and keeps the microphone open.
+pub(super) struct EndWithClx {
+    /// A shell that waits for the end of its input. Only clx has the other end of that and
+    /// writes nothing, so what comes is the end of clx.
+    shell: Option<Child>,
+}
+
+impl EndWithClx {
+    pub fn new(program: &Child) -> Self {
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", "read -r _; kill \"$0\"", &program.id().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let shell = cfg!(unix).then(|| shell.spawn().ok()).flatten();
+        Self { shell }
+    }
+}
+
+impl Drop for EndWithClx {
+    /// The program has ended, or clx sees to that itself.
+    fn drop(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            let _ = shell.kill();
+            let _ = shell.wait();
+        }
+    }
 }
 
 pub struct OtojiBackend {
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<(Child, EndWithClx)>>>,
     reader_stop: Arc<AtomicBool>,
     /// TCP control socket address (used on Windows instead of Unix signals).
     control_addr: Arc<Mutex<Option<String>>>,
-    /// (mtime_secs, size) of the `otoji` binary captured when the live child
-    /// was spawned. Used to detect a rebuilt binary so the warm pool restarts
-    /// otoji instead of pinning a stale process. `None` until first spawn.
-    spawned_binary_fp: Arc<Mutex<Option<(u64, u64)>>>,
+    /// The last news was `Silence`.
+    deaf: Arc<AtomicBool>,
+    /// The otoji that was started last can send a better text after a `ptt_final`.
+    pub(super) improves: AtomicBool,
 }
 
 impl OtojiBackend {
@@ -428,13 +427,14 @@ impl OtojiBackend {
             child: Arc::new(Mutex::new(None)),
             reader_stop: Arc::new(AtomicBool::new(false)),
             control_addr: Arc::new(Mutex::new(None)),
-            spawned_binary_fp: Arc::new(Mutex::new(None)),
+            deaf: Arc::new(AtomicBool::new(false)),
+            improves: AtomicBool::new(false),
         }
     }
 
     /// Get the PID of the running otoji subprocess (for signal sending).
     pub fn pid(&self) -> Option<u32> {
-        self.child.lock().unwrap().as_ref().map(|c| c.id())
+        self.child.lock().unwrap().as_ref().map(|(c, _)| c.id())
     }
 
     /// Get the control socket address (for TCP-based PTT control on Windows).
@@ -484,53 +484,29 @@ impl OtojiBackend {
         }
     }
 
-    /// Check if `otoji` binary is available on PATH.
-    /// Uses `which` instead of running the binary to avoid hanging on broken builds.
-    pub fn is_available() -> bool {
-        Command::new("which")
-            .arg("otoji")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-
-    /// Start otoji listen subprocess with stdin audio piping. Returns true if started.
+    /// Start `otoji listen` unless it runs. `tell` is called on the thread that reads from it.
     pub fn start(
         &self,
+        program: &Path,
         platform: Arc<dyn Platform>,
-        input_active: Arc<AtomicBool>,
-        typed_text: Arc<Mutex<String>>,
         ptt: Option<Arc<super::voice_ptt::PttSession>>,
         aec_enabled: bool,
-        stt_engine: String,
-        whisper_model_path: String,
-        whisper_language: String,
-    ) -> bool {
+        tell: impl Fn(News) + Send + 'static,
+    ) -> Result<(), String> {
         // Refuse to spawn real subprocesses under `cargo test` or when
         // explicitly disabled. Without this, tests that touch VoiceModule
         // would fork dozens of `otoji listen` (and the tray) processes
         // that survive the test binary, polluting the user's session.
         if spawn_disabled() {
-            return false;
+            return Err("this is a test".into());
         }
 
         let mut guard = self.child.lock().unwrap();
         if guard.is_some() {
-            // A warm instance is alive — reuse it, UNLESS the on-disk `otoji`
-            // binary has been rebuilt since we spawned it (a dev rebuild). The
-            // warm pool would otherwise pin the stale binary indefinitely, so
-            // restart to pick up the new one. If we can't fingerprint either
-            // side, keep the warm instance (don't churn on transient stat fail).
-            let outdated = matches!(
-                (*self.spawned_binary_fp.lock().unwrap(), otoji_binary_fingerprint()),
-                (Some(spawned), Some(current)) if current != spawned
-            );
-            if !outdated {
-                return true; // reuse warm instance
+            if !self.deaf.load(Ordering::Relaxed) {
+                return Ok(()); // reuse warm instance
             }
-            eprintln!("[CLX] voice-otoji: otoji binary changed on disk → restarting to use the rebuilt version");
+            // The permission can have come since. Only a new otoji is sure to have it.
             drop(guard);
             self.stop();
             guard = self.child.lock().unwrap();
@@ -539,8 +515,14 @@ impl OtojiBackend {
         // Let otoji open the mic itself (`otoji listen --plain [--aec]`) instead
         // of clx capturing audio and piping a WAV to otoji's stdin. With --aec
         // otoji uses VoiceProcessingIO (echo cancellation); without it, cpal.
-        // NOTE: otoji must hold its own microphone TCC grant for this to work.
-        let mut cmd = Command::new("otoji");
+        // macOS asks the user on behalf of clx, with the text in the Info.plist of clx.
+        let mut cmd = Command::new(program);
+        #[cfg(unix)]
+        {
+            // Under this name it is looked for here, in main.rs and in the overlay.
+            use std::os::unix::process::CommandExt;
+            cmd.arg0("otoji");
+        }
         let ctx_path = super::voice_ptt::ptt_context_file_path();
         let mut args: Vec<String> = vec![
             "listen".into(),
@@ -553,26 +535,9 @@ impl OtojiBackend {
             ctx_path,
         ];
 
-        // PTT polish provider. A value of none/off/raw/disabled/"" omits the
-        // flag entirely, so otoji returns the raw SenseVoice transcript with no
-        // LLM post-processing. Otherwise the "openai" route goes through
-        // OpenAiPolisher (OTOJI_POLISH_BASE_URL / _API_KEY / _MODEL env vars;
-        // default = Cloudflare Workers AI, falling back to Gemini via the
-        // "auto" chain in resolve_polisher).
-        let polish_provider =
-            std::env::var("CLX_PTT_POLISH_PROVIDER").unwrap_or_else(|_| "openai".into());
-        let polish_disabled = matches!(
-            polish_provider.trim().to_ascii_lowercase().as_str(),
-            "" | "none" | "off" | "raw" | "disabled" | "false"
-        );
-        if !polish_disabled {
-            args.push("--ptt-polish".into());
-            args.push(polish_provider);
-        } else {
-            eprintln!(
-                "[CLX] voice-otoji: PTT polish disabled (provider='{}')",
-                polish_provider
-            );
+        match polish_provider() {
+            Some(provider) => args.extend(["--ptt-polish".into(), provider]),
+            None => eprintln!("[CLX] voice-otoji: PTT polish disabled"),
         }
         // Translation (Phase 1: env-driven).
         // CLX_TRANSLATE_TO: target language BCP-47 code (e.g. "en"). Empty = off.
@@ -625,8 +590,10 @@ impl OtojiBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null()) // otoji opens the mic itself; no audio piped in
-            .env("OTOJI_RELAUNCHED", "1")
-            .env("OTOJI_REBUILDING", "1"); // prevent auto-rebuild + exec which breaks pipes
+            .envs(otoji_files::NO_REBUILD); // it would break the pipes
+        if let Some(model) = otoji_files::other_model() {
+            cmd.env("OTOJI_SENSEVOICE_DIR", model);
+        }
 
         // PTT whisper upgrade: SenseVoice streams live, then on release otoji
         // re-transcribes the held segment with whisper.cpp and rewrites the text
@@ -634,16 +601,17 @@ impl OtojiBackend {
         // otoji; it falls back to the raw SenseVoice text if anything fails.
         // Override with CLX_PTT_WHISPER_MODEL; otherwise auto-detect the common
         // Homebrew whisper.cpp turbo model. Empty/missing → feature off.
-        if let Some(model) = resolve_whisper_upgrade_model() {
+        let whisper = resolve_whisper_upgrade_model();
+        let improves = whisper.is_some() || has_polisher();
+        self.improves.store(improves, Ordering::Relaxed);
+        if let Some(model) = whisper {
             cmd.env("OTOJI_PTT_WHISPER_MODEL", model);
         }
 
-        // Pre-warm: start otoji in standby so it loads the model + opens the mic
-        // immediately but suppresses the ambient VAD path until the first PTT
-        // (instant) or note-mode RESUME. Avoids recording everything while idle.
-        if prewarm_enabled() {
-            cmd.env("OTOJI_START_STANDBY", "1");
-        }
+        // In standby, otoji writes down only what is said while V is held. Else it does so
+        // with all that it hears, and keeps it, also after V is up. The live subtitles need
+        // that, and ask for it with RESUME.
+        cmd.env("OTOJI_START_STANDBY", "1");
 
         // On Windows, prevent a visible CMD window from flashing.
         #[cfg(target_os = "windows")]
@@ -660,7 +628,7 @@ impl OtojiBackend {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[CLX] voice-otoji: failed to spawn otoji: {}", e);
-                return false;
+                return Err(e.to_string());
             }
         };
 
@@ -677,32 +645,33 @@ impl OtojiBackend {
         let stop = Arc::clone(&self.reader_stop);
         stop.store(false, Ordering::Relaxed);
 
-        // Whisper-upgrade buffer: previously populated by clx's own mic capture.
-        // Now that otoji owns the mic, clx no longer sees the raw PCM, so this
-        // stays empty and the whisper-upgrade path in the reader is inert. The
-        // sherpa/sensevoice default is unaffected (otoji transcribes natively).
-        let ptt_audio_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-
         // Clone ptt for the reader thread.
         let ptt_for_reader = ptt.clone();
 
-        // mic is owned by otoji now — clx no longer spawns a capture thread.
-        // `platform` is retained in the signature for API stability but unused.
-        let _ = &platform;
+        self.deaf.store(false, Ordering::Relaxed);
+        let deaf = Arc::clone(&self.deaf);
+        let why = Arc::new(Mutex::new(String::new()));
 
         // Stderr reader — forward otoji logs to CLX stderr
         std::thread::Builder::new()
             .name("otoji-stderr".into())
             .spawn({
                 let stop = Arc::clone(&stop);
+                let why = Arc::clone(&why);
                 move || {
                     let reader = BufReader::new(stderr);
+                    let mut before = String::new();
                     for line in reader.lines() {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
                         if let Ok(line) = line {
                             eprintln!("[otoji] {}", line);
+                            // `Error: VPIO mic`, then `Caused by:`, then the cause.
+                            if line.starts_with("Error: ") || before == "Caused by:" {
+                                *why.lock().unwrap() = line.trim().to_string();
+                            }
+                            before = line;
                         }
                     }
                 }
@@ -710,13 +679,8 @@ impl OtojiBackend {
             .ok();
 
         // Stdout reader — parse AsrEvents
-        let ptt_audio_buf_for_reader = Arc::clone(&ptt_audio_buf);
-        let stt_engine_for_reader = stt_engine.clone();
-        let whisper_model_path_for_reader = whisper_model_path.clone();
-        let whisper_language_for_reader = whisper_language.clone();
         let child_arc_for_reader = Arc::clone(&self.child);
         let control_addr_for_reader = Arc::clone(&self.control_addr);
-        let reader_stop_signal = Arc::clone(&self.reader_stop);
         let reader_pid = child_pid;
         std::thread::Builder::new()
             .name("otoji-reader".into())
@@ -726,12 +690,13 @@ impl OtojiBackend {
                 let child_arc = child_arc_for_reader;
                 let control_addr = control_addr_for_reader;
                 move || {
-                    let ptt_audio_buf = ptt_audio_buf_for_reader;
-                    let stt_engine = stt_engine_for_reader;
-                    let whisper_model_path = whisper_model_path_for_reader;
-                    let whisper_language = whisper_language_for_reader;
                     let reader = BufReader::new(stdout);
-                    let mut partial_text = String::new();
+                    let mut was_ready = false;
+                    let speech = || {
+                        if deaf.swap(false, Ordering::Relaxed) {
+                            tell(News::Speech);
+                        }
+                    };
                     // Track the most recent PTT original text so that when a
                     // `ptt_translated` event arrives we can render both lines
                     // in the voice overlay. Updated on ptt_final/ptt_upgrade.
@@ -750,7 +715,7 @@ impl OtojiBackend {
 
                         match parse_event(&line) {
                             AsrEvent::Partial { text } => {
-                                partial_text = text.clone();
+                                speech();
                                 platform.update_voice_subtitle(&text);
                                 // Note-mode tray: ASR is mid-decode.
                                 if ptt.is_none() {
@@ -760,18 +725,6 @@ impl OtojiBackend {
                             AsrEvent::Final { text } => {
                                 platform.update_voice_subtitle(&text);
 
-                                if input_active.load(Ordering::Relaxed) {
-                                    let prev = typed_text.lock().unwrap().clone();
-                                    if !prev.is_empty() {
-                                        for _ in prev.chars() {
-                                            platform.key_tap(crate::key_code::KeyCode::Backspace);
-                                        }
-                                    }
-                                    platform.type_text(&text);
-                                    *typed_text.lock().unwrap() = text.clone();
-                                }
-
-                                partial_text.clear();
                                 // Note-mode tray: segment landed in notes —
                                 // flash "saved" then return to listening.
                                 // (Final events come from continuous-listen
@@ -810,7 +763,7 @@ impl OtojiBackend {
                                                     // a duplicate row carries no info and
                                                     // wastes space.
                                                     if tr != original {
-                                                        eprintln!("[CLX] note-translate: → {:?}", &tr[..tr.len().min(80)]);
+                                                        eprintln!("[CLX] note-translate: → {} chars", tr.chars().count());
                                                         platform_tr.update_voice_subtitle_translation(&tr);
                                                     } else {
                                                         eprintln!("[CLX] note-translate: same as source, not updating bottom lane");
@@ -822,13 +775,17 @@ impl OtojiBackend {
                                 }
                             }
                             AsrEvent::PttPartial { text } => {
+                                speech();
                                 if let Some(ref p) = ptt {
                                     p.on_ptt_partial(&text);
                                 }
                             }
                             AsrEvent::PttFinal { text } => {
                                 last_ptt_original = text.clone();
-                                platform.update_voice_subtitle(&text);
+                                // An empty one would only erase a message.
+                                if !text.is_empty() {
+                                    platform.update_voice_subtitle(&text);
+                                }
                                 // Force VAD off in the overlay — otoji stops
                                 // receiving PCM after PTT release, so it can
                                 // never observe the silence transition itself
@@ -837,29 +794,6 @@ impl OtojiBackend {
                                 platform.update_voice_overlay(&[], false, &[], false);
                                 if let Some(ref p) = ptt {
                                     p.on_ptt_final(&text);
-                                }
-                                // whisper upgrade: run whisper-cli on buffered PTT audio
-                                // and replace SenseVoice result via ptt_upgrade path.
-                                if stt_engine == "whisper" {
-                                    let pcm_bytes = std::mem::take(&mut *ptt_audio_buf.lock().unwrap());
-                                    if !pcm_bytes.is_empty() {
-                                        let model = resolve_whisper_model(&whisper_model_path);
-                                        let lang  = whisper_language.clone();
-                                        let platform2 = Arc::clone(&platform);
-                                        let ptt2 = ptt.clone();
-                                        std::thread::Builder::new()
-                                            .name("whisper-upgrade".into())
-                                            .spawn(move || {
-                                                if let Some(upgraded) = run_whisper_cli(&model, &lang, &pcm_bytes) {
-                                                    eprintln!("[CLX] whisper-upgrade: {:?}", &upgraded[..upgraded.len().min(80)]);
-                                                    platform2.update_voice_subtitle(&upgraded);
-                                                    if let Some(ref p) = ptt2 {
-                                                        p.on_ptt_upgrade(&upgraded);
-                                                    }
-                                                }
-                                            })
-                                            .ok();
-                                    }
                                 }
                             }
                             AsrEvent::PttUpgrade { text } => {
@@ -883,6 +817,9 @@ impl OtojiBackend {
                             }
                             AsrEvent::Vad { active } => {
                                 eprintln!("[CLX] otoji-reader: vad active={active}");
+                                if active {
+                                    speech();
+                                }
                                 // Forward to the wake-word release watchdog
                                 // regardless of which mode is active —
                                 // it polls these globals to decide when to
@@ -906,8 +843,15 @@ impl OtojiBackend {
                                     });
                                 }
                             }
+                            AsrEvent::Decode { ms } => {
+                                if let Some(ref p) = ptt {
+                                    p.on_decode(std::time::Duration::from_millis(ms));
+                                }
+                            }
                             AsrEvent::Open => {
                                 eprintln!("[CLX] voice-otoji: open — control socket ready");
+                                was_ready = true;
+                                platform.update_voice_subtitle("Listening…");
                                 // otoji's control socket is now bound. If PTT was
                                 // pressed before the socket was ready, send it now.
                                 if let Some(ref p) = ptt {
@@ -917,16 +861,22 @@ impl OtojiBackend {
                                     p.set_mic_ready();
                                     p.on_otoji_open();
                                 }
+                                tell(News::Ready);
                                 if ptt.is_none() {
                                     notify_tray(TrayState::ListenSilent);
                                 }
                             }
                             AsrEvent::Status { message } => {
                                 eprintln!("[CLX] otoji-status: {}", message);
+                                if message.contains("all-zero samples") {
+                                    deaf.store(true, Ordering::Relaxed);
+                                    tell(News::Silence);
+                                }
                             }
                             AsrEvent::Error { message } => {
                                 eprintln!("[CLX] voice-otoji: error: {}", message);
                                 platform.update_voice_subtitle(&format!("ERR: {}", message));
+                                *why.lock().unwrap() = message;
                             }
                             AsrEvent::Other => {}
                         }
@@ -936,35 +886,34 @@ impl OtojiBackend {
                     // A newer start() may have replaced the slot, so check the
                     // PID before clearing — otherwise we'd orphan a live child.
                     let mut guard = child_arc.lock().unwrap();
-                    let same_generation = guard.as_ref().map(|c| c.id()) == Some(reader_pid);
+                    let same_generation = guard.as_ref().map(|(c, _)| c.id()) == Some(reader_pid);
                     if same_generation {
                         // Take + wait reaps the zombie on Unix and frees fds.
-                        if let Some(mut c) = guard.take() {
-                            let _ = c.wait();
-                        }
+                        let status = guard.take().map(|(mut child, _)| child.wait());
                         *control_addr.lock().unwrap() = None;
-                        // Signal the mic capture thread / cpal stream to exit
-                        // so a respawn doesn't stack a second mic on top.
-                        reader_stop_signal.store(true, Ordering::Relaxed);
                         drop(guard);
-                        platform.update_voice_subtitle("otoji exited — press V to restart");
+                        // What it has said last can still be on its way.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        let mut why = std::mem::take(&mut *why.lock().unwrap());
+                        if let (Some(Ok(status)), true) = (status, why.is_empty()) {
+                            why = failure(status);
+                        }
+                        tell(News::Ended { was_ready, why });
                     }
                 }
             })
             .ok();
 
-        *guard = Some(child);
-        // Record which binary this child runs so the warm pool can detect a
-        // later rebuild and restart instead of pinning the stale process.
-        *self.spawned_binary_fp.lock().unwrap() = otoji_binary_fingerprint();
-        true
+        let end = EndWithClx::new(&child);
+        *guard = Some((child, end));
+        Ok(())
     }
 
     /// Stop the otoji subprocess and all its children.
     pub fn stop(&self) {
         self.reader_stop.store(true, Ordering::Relaxed);
         let mut guard = self.child.lock().unwrap();
-        if let Some(ref mut child) = *guard {
+        if let Some((ref mut child, _)) = *guard {
             let pid = child.id();
             eprintln!("[CLX] voice-otoji: stopping otoji pid={}", pid);
             #[cfg(unix)]
@@ -989,10 +938,20 @@ impl OtojiBackend {
             let _ = child.wait();
         }
         *guard = None;
+        *self.control_addr.lock().unwrap() = None;
     }
 
+    /// Whether it runs, and is of use.
     pub fn is_running(&self) -> bool {
-        self.child.lock().unwrap().is_some()
+        self.child.lock().unwrap().is_some() && !self.deaf.load(Ordering::Relaxed)
+    }
+
+    /// Take another program for otoji, and listen for the commands to it at `control_addr`.
+    #[cfg(test)]
+    pub fn pretend(&self, child: Child, control_addr: String) {
+        let end = EndWithClx::new(&child);
+        *self.child.lock().unwrap() = Some((child, end));
+        *self.control_addr.lock().unwrap() = Some(control_addr);
     }
 }
 
@@ -1168,86 +1127,6 @@ fn pick_best_key() -> (String, String) {
     ("ollama".into(), model_pref)
 }
 
-/// Auto-detect the largest non-test GGML model in the whisper.cpp share dir.
-/// Returns the first model found if configured path is empty.
-fn resolve_whisper_model(configured: &str) -> String {
-    if !configured.is_empty() {
-        return configured.to_string();
-    }
-    let dir = "/opt/homebrew/share/whisper-cpp";
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return String::new();
-    };
-    let mut best: Option<(u64, std::path::PathBuf)> = None;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.ends_with(".bin") || name.starts_with("for-tests-") {
-            continue;
-        }
-        if let Ok(meta) = p.metadata() {
-            let sz = meta.len();
-            if best.as_ref().map_or(true, |(b, _)| sz > *b) {
-                best = Some((sz, p));
-            }
-        }
-    }
-    best.map(|(_, p)| p.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// Write raw i16 PCM bytes as a WAV file to a temp path, run whisper-cli,
-/// return the trimmed transcript. Returns None on error or empty output.
-/// The caller is responsible for any further cleanup if needed.
-fn run_whisper_cli(model: &str, lang: &str, pcm_bytes: &[u8]) -> Option<String> {
-    if model.is_empty() {
-        eprintln!("[CLX] whisper-upgrade: no model found, skipping");
-        return None;
-    }
-    let tmp = format!("/tmp/clx-ptt-whisper-{}.wav", std::process::id());
-    // Prepend a proper WAV header for the accumulated PCM bytes (16kHz mono i16).
-    let data_len = pcm_bytes.len() as u32;
-    let sample_rate: u32 = 16000;
-    let byte_rate: u32 = sample_rate * 2;
-    let mut wav = Vec::with_capacity(44 + pcm_bytes.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36u32 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.extend_from_slice(pcm_bytes);
-    if std::fs::write(&tmp, &wav).is_err() {
-        eprintln!("[CLX] whisper-upgrade: failed to write temp WAV");
-        return None;
-    }
-    let result = std::process::Command::new("whisper-cli")
-        .args(["-m", model, "-f", &tmp, "-l", lang, "-np", "-nt"])
-        .output();
-    let _ = std::fs::remove_file(&tmp);
-    match result {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
-        }
-        Err(e) => {
-            eprintln!("[CLX] whisper-upgrade: whisper-cli error: {e}");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1298,9 +1177,57 @@ mod tests {
     }
 
     #[test]
-    fn wav_header_size() {
-        let mut buf = Vec::new();
-        write_wav_header(&mut buf).unwrap();
-        assert_eq!(buf.len(), 44); // standard WAV header
+    fn parse_decode() {
+        match parse_event(r#"{"type":"decode","ms":1500}"#) {
+            AsrEvent::Decode { ms } => assert_eq!(ms, 1500),
+            other => panic!("expected Decode, got {:?}", other),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_listens_ends_with_clx_and_only_then() {
+        let listen = || Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let (mut one, mut other) = (listen(), listen());
+        let mut end = EndWithClx::new(&one);
+        drop(EndWithClx::new(&other));
+        // When clx ends, so does everything that it holds.
+        drop(end.shell.as_mut().unwrap().stdin.take());
+        assert!(!one.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none(), "clx is still there");
+        let _ = (other.kill(), other.wait());
+    }
+
+    #[test]
+    fn a_language_model_counts_only_when_it_is_set_up() {
+        let set_up = |provider: &str, set: &[&str]| is_set_up(provider, |name| set.contains(&name));
+        // The default of the preferences.
+        assert!(!set_up("openai", &[]));
+        assert!(!set_up("openai", &["GEMINI_API_KEY"]));
+        assert!(set_up("openai", &["OTOJI_POLISH_MODEL"]));
+        assert!(set_up("openai", &["OTOJI_POLISH_BASE_URL"]));
+        assert!(!set_up("gemini", &["OTOJI_POLISH_MODEL"]));
+        assert!(set_up("gemini", &["GEMINI_API_KEY"]));
+        assert!(set_up("anthropic", &["ANTHROPIC_API_KEY"]));
+        assert!(!set_up("auto", &[]));
+        assert!(set_up("auto", &["ANTHROPIC_API_KEY"]));
+    }
+
+    #[test]
+    fn parse_text_with_quotes_and_line_breaks() {
+        let line = r#"{"type":"ptt_final","text":"a \"b\"\nc \\ d \u6c34"}"#;
+        match parse_event(line) {
+            AsrEvent::PttFinal { text } => assert_eq!(text, "a \"b\"\nc \\ d 水"),
+            other => panic!("expected PttFinal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_vad_and_noise() {
+        let is_speech = |line| matches!(parse_event(line), AsrEvent::Vad { active: true });
+        assert!(is_speech(r#"{"type":"vad","speech":true}"#));
+        assert!(!is_speech(r#"{"type":"vad","speech":false}"#));
+        assert!(matches!(parse_event("not JSON"), AsrEvent::Other));
+        assert!(matches!(parse_event(""), AsrEvent::Other));
     }
 }

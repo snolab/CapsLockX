@@ -36,6 +36,46 @@ pub fn report_screen_recording(ask: bool) {
     });
 }
 
+/// Tell the page whether voice input can work, and install otoji first if the user has asked
+/// for that.
+pub fn report_voice(install: bool) {
+    std::thread::spawn(move || {
+        let state = voice_state(install);
+        crate::permission::on_main(move |_| {
+            if !WEBVIEW_REF.load(Ordering::Acquire).is_null() {
+                unsafe { eval_js(&format!("window.handleVoice({state})")) };
+            }
+        });
+    });
+}
+
+/// Not on the main thread: this starts programs.
+#[cfg(feature = "full")]
+pub fn voice_state(install: bool) -> serde_json::Value {
+    use capslockx_core::modules::voice_otoji::tray_program;
+    use capslockx_core::modules::voice_setup::{State, VoiceSetup};
+    let setup = VoiceSetup::shared();
+    if install {
+        let platform: std::sync::Arc<dyn capslockx_core::Platform> =
+            std::sync::Arc::new(crate::output::MacPlatform);
+        setup.install(&platform);
+    }
+    let found = setup.look();
+    match (setup.state(), found) {
+        (State::Installing, _) => serde_json::json!({ "state": "installing" }),
+        (_, Ok(otoji)) => serde_json::json!({
+            "state": "ready", "program": otoji, "has_settings": tray_program(&otoji).is_some(),
+        }),
+        (_, Err(megabytes)) => serde_json::json!({ "state": "missing", "megabytes": megabytes }),
+    }
+}
+
+/// The portable edition has no voice input.
+#[cfg(not(feature = "full"))]
+pub fn voice_state(_install: bool) -> serde_json::Value {
+    serde_json::Value::Null
+}
+
 /// Serialize hotkey saves with preferences UI work on the main queue. Read the
 /// latest engine value there, so rapid toggles cannot persist out of order.
 pub fn save_arrange_preference() {
@@ -237,6 +277,8 @@ unsafe extern "C" fn handle_script_message(
         }
         "screen_recording_status" => report_screen_recording(false),
         "request_screen_recording" => report_screen_recording(true),
+        "voice_state" => report_voice(false),
+        "install_otoji" => report_voice(true),
         "close" => {
             close_preferences();
         }
@@ -266,7 +308,8 @@ fn open_otoji_settings() {
     std::thread::spawn(|| {
         let mut tray = tray_pid();
         if tray.is_none() {
-            ensure_tray_running();
+            let otoji = capslockx_core::modules::otoji_files::find().unwrap_or_default();
+            ensure_tray_running(&otoji);
             tray = (0..10).find_map(|_| {
                 std::thread::sleep(Duration::from_millis(300));
                 tray_pid()
@@ -356,17 +399,17 @@ unsafe extern "C" fn action_open_prefs(
     open_preferences();
 }
 
-/// Action handler for "Voice Recordings" menu item — open the recordings folder in Finder.
+/// Action handler for "Voice Recordings" menu item — open the folder of otoji, which keeps
+/// them, in Finder.
 unsafe extern "C" fn action_open_voice_folder(
     _this: *mut c_void,
     _cmd: *mut c_void,
     _sender: *mut c_void,
 ) {
     eprintln!("[CLX] opening voice recordings folder");
-    if let Some(dir) = dirs::home_dir().map(|h| h.join(".capslockx").join("voice")) {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
-    }
+    let dir = capslockx_core::modules::voice_otoji::otoji_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
 }
 
 /// Action handler for "Microphone Mode…" menu item — opens the system mic mode picker.

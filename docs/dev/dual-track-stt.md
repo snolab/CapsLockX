@@ -1,5 +1,9 @@
 # Dual-Track STT Architecture
 
+> **Not in use since 2.1.1.** This describes the speech engine that ran inside clx. Now
+> [otoji](https://github.com/snomiao/otoji) recognizes the speech, and it hears only the
+> microphone. This page stays as a reference for the day when otoji can take system audio.
+
 ## Overview
 
 CapsLockX supports simultaneous transcription of microphone audio and system audio

@@ -19,6 +19,23 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 - **Fixed for Intel Macs, not tried on one yet:** the chat window and the key map should no longer end the program.
 - **Fixed:** the web search of the chat also works with Chinese and Japanese words, and a long agent log with such text no longer stops the display.
 
+### [2.1.1](https://github.com/snolab/CapsLockX/releases/tag/v2.1.1) (2026-12-29)
+
+A repair of 2.1.0. Most of it is about voice input on macOS.
+
+- **macOS:** CapsLockX loads no speech model itself any more. Up to 2.1.0 it did at every start when [otoji](https://github.com/snomiao/otoji) was missing, and took about 2.4 GB of memory, even if you never used voice input.
+- **macOS:** if otoji is missing, `V` offers to install it. Press `V` again while the offer is shown, or use the button in Preferences. The download is about 180 MB, or 14 MB if an older CapsLockX has already got the speech model.
+- **macOS:** a held `V` types what you say for everybody. Without otoji it only showed subtitles.
+- **macOS:** the microphone closes 30 seconds after the last use, or after the last text if that comes later, and when CapsLockX ends. In that time nothing more is written down, except for up to 4 seconds after live subtitles.
+- **macOS:** there are no subtitles of what the Mac plays, such as a video or a call, for the time being. otoji hears only the microphone so far.
+- **Fixed on macOS:** letting go of `V` before anything was recognized no longer switches the subtitles on, and no longer leaves a "." in your text. After a double tap, the next tap ends everything. Words of less than a second are typed too.
+- **Fixed on macOS:** the panel of `V` is always on the screen where you work, also with a second display.
+- **Fixed:** you can let go of the two keys in any order. When Space or CapsLock was up before `V`, the microphone stayed on (macOS). On Windows and macOS, a key that was still held then repeated in your text. Only in a very quick tap on `Space+V`, let go of `V` first: the other way round it counts as a letter that you typed.
+- **Fixed:** a word that ends in `v`, with a quick Space after it, no longer starts a voice note, which opened the microphone (macOS). On all systems the app now also gets the release of the last letter before a quick Space.
+- **Fixed on macOS:** a held key no longer repeats without end in a password field.
+- **macOS:** the files no longer need `brew install openssl@3`.
+- **macOS:** the app needs macOS 13.4 or later. Until now it said 12, which was wrong.
+
 ### [2.2.0-beta.4](https://github.com/snolab/CapsLockX/releases/tag/v2.2.0-beta.4) (2026-12-28)
 
 A pre-release for Windows, macOS and Linux, and the first 2.2 beta with macOS files. It also has everything of beta.0 to beta.3.

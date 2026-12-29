@@ -81,7 +81,7 @@ Headset, AirPods (built-in AEC), directional mic. Out of scope here, but the
 Whisper transcription every 3 seconds. Use it to A/B test:
 
 ```bash
-cd rs && cargo build -p capslockx-macos --bin test-vpio --features full --release
+cd rs && cargo build -p capslockx-macos --bin test-vpio --features stt --release
 ./target/release/test-vpio
 ```
 

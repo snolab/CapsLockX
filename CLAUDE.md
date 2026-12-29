@@ -14,7 +14,8 @@ rs/
       edit.rs              — Space+HJKL cursor, Space+YUIO page nav, Space+G enter, Space+T delete
       mouse.rs             — Space+WASD mouse movement (AccModel physics)
       media.rs             — media keys
-      voice.rs             — Space+V voice input (STT via SenseVoice/Whisper)
+      voice.rs             — Space+V voice input (STT by the subprocess otoji)
+      voice_setup.rs       — offers to install otoji when it is missing
       brainstorm.rs        — Space+B LLM chat (streams to overlay)
       agent.rs             — Space+M LLM agent (controls computer via CLX commands)
       window_manager.rs    — Space+Z window cycle, Space+X close, Space+C tile
@@ -74,7 +75,6 @@ the signature is ad hoc, and a rebuild that changes the binary can lose both gra
 
 After building, clx auto-deduplicates (kills old instance on startup).
 Launch: `clx` (forks to background) or `clx -f` (foreground).
-The `bin/clx` wrapper script sets `DYLD_LIBRARY_PATH` for onnxruntime.
 
 ## Build (Windows)
 ```
@@ -94,12 +94,14 @@ Only commit when the user says "commit". Only push when the user says "push".
 Never chain implement → build → commit → push in one shot.
 
 ## Voice Module Rules
-- Do not suppress or gate mic STT: both mic and sys tracks must always run and produce output, even if system audio is playing. The user wants to see both transcriptions simultaneously.
+- **clx never loads a speech model itself.** otoji does the STT, as a program of its own. When it is missing, V offers to install it (`voice_setup.rs`); there is no fallback engine in clx.
+- Do not suppress or gate mic STT, even if system audio is playing. The user wants to see the transcription of both at the same time, but otoji can only hear the mic so far, so since 2.1.1 there is no system audio track.
 - Echo/bleed in the mic track is acceptable; do not add energy gates, mic suppression, or silence-feeding to VAD when sys audio is active.
-- **The microphone belongs to otoji, not clx.** `otoji listen` opens the input device itself (`rs/core/src/modules/voice_otoji.rs`), so the Microphone TCC grant is otoji's. clx must NOT request mic permission — do not re-add a `check_and_request_mic_permission`-style call in `main.rs`. clx only *reads* the mic mode (query-only `active_microphone_mode()` in `mic_mode.rs`) for the tray label / Voice Isolation tip; that opens nothing and needs no grant.
+- otoji writes down and keeps only what is said while V is held or the live subtitles are on. Otherwise it is in standby (`STANDBY`/`RESUME` in `voice.rs`), so that nothing else that the microphone hears ends up on the disk.
+- **The microphone belongs to otoji, not clx.** `otoji listen` opens the input device itself (`rs/core/src/modules/voice_otoji.rs`). macOS then asks in the name of clx, because clx has started otoji, and takes the text from `NSMicrophoneUsageDescription` in the Info.plist of clx: without it, macOS ends otoji. clx must NOT request mic permission — do not re-add a `check_and_request_mic_permission`-style call in `main.rs`. clx only *reads* the mic mode (query-only `active_microphone_mode()` in `mic_mode.rs`) for the tray label / Voice Isolation tip; that opens nothing and needs no grant.
 
 ## STT polish chain
-Default: `min-chars:15,min-duration:5s,mlx:qwen2.5-3b,llm-corrector,raw`. The two leading pseudo-stages short-circuit the chain (return raw text immediately) on short voice commands, where LLM polish makes CER about 6× worse — see [`lib/otoji/docs/2026-05-14-polish-bench.md`](lib/otoji/docs/2026-05-14-polish-bench.md). Long dictation still flows through MLX/llm-corrector. Stages are parsed in `rs/core/src/modules/voice.rs::polish_stt_with_chain`; callers can override via the otoji settings panel. Existing user configs are auto-migrated on load (`lib/otoji/src/config.rs::apply_migrations`).
+Default: `min-chars:15,min-duration:5s,mlx:qwen2.5-3b,llm-corrector,raw`. The two leading pseudo-stages short-circuit the chain (return raw text immediately) on short voice commands, where LLM polish makes CER about 6× worse — see [`lib/otoji/docs/2026-05-14-polish-bench.md`](lib/otoji/docs/2026-05-14-polish-bench.md). Long dictation still flows through MLX/llm-corrector. The chain is a setting of otoji (`stt_polish_chain`), to be changed in its settings panel. Existing user configs are auto-migrated on load (`lib/otoji/src/config.rs::apply_migrations`).
 
 ## Privacy: never use user's real prompts as examples
 When writing few-shot examples or documentation for LLM prompts (polish, translate, agent system prompts, `lib/otoji/src/polish.rs`, `skills/clx-agent/SKILL.md`, etc.), do not copy phrases from the user's voice logs, chat messages, transcripts, or `tmp/clx-watchdog.log`. Always synthesize generic, unrelated examples (e.g. `kafka`, `npm run`, `下雨了`, `water bottle`).

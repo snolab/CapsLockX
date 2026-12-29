@@ -14,7 +14,7 @@ CapsLockX is a cross-platform keyboard productivity layer, rewritten in Rust. Pr
 
 ## Quick start
 
-One line in a terminal installs the newest version, at the moment a 2.2 beta:
+One line in a terminal installs the newest version, pre-releases included:
 
 ```bash
 # macOS and Linux
@@ -36,7 +36,7 @@ For the stable version 2.1.0, download a file as described below. npm and Chocol
 2. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg). macOS blocks it at first: choose **Open Anyway** in System Settings → Privacy & Security.
 3. Start CapsLockX from the Applications folder.
 
-Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). For voice features also grant **Microphone**.
+Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
 
 ### Windows
 
@@ -97,7 +97,7 @@ Only on a Mac, with the app from the `.pkg` or `.zip` file.
 
 | Key | Action |
 |---|---|
-| `V` | **Voice dictation** — hold to talk, tap to toggle. Needs [otoji](https://github.com/snomiao/otoji). See below. |
+| `V` | **Voice dictation** — hold to talk, tap for live subtitles. See below. |
 | `B` | **Brainstorm chat** — floating overlay with the reply of a local model. Needs [Ollama](https://ollama.com). |
 | `M` | **Agent** — shows a message only for now. Use `clx agent` in a terminal. |
 
@@ -111,14 +111,11 @@ Only on a Mac, with the app from the `.pkg` or `.zip` file.
 
 ## Voice dictation — `Space+V`
 
-Hold `Space+V` and talk. Release to insert a polished transcript at the cursor. This needs the separate program [otoji](https://github.com/snomiao/otoji); without it, a tap shows live subtitles only.
+Hold `Space+V` and talk: the words are typed at the cursor. Tap it for live subtitles of what you say, until the next tap. Tap it twice to type without holding the key, until the next tap.
 
-- **Local first**: SenseVoice + whisper.cpp run on-device. Gemini cloud is used only if you give it a key.
-- **Polish chain**: short voice commands return raw text immediately; longer dictation flows through MLX (Qwen 2.5) or an LLM corrector for punctuation, capitalisation, and disfluency cleanup. Chain is user-configurable.
-- **Translation modes**: optional preset for learning / interpreter / chat / conversation flows.
-- **TTS**: ElevenLabs → Gemini → OpenAI → msedge-tts → native system, with automatic fallback.
-
-→ See [voice details](README.en.md#voice-features) and the settings of otoji.
+- **On your Mac**: [otoji](https://github.com/snomiao/otoji), a free program of its own, recognizes the speech. If you do not have it, the first `Space+V` offers to install it, a download of about 180 MB.
+- **Only when you speak**: CapsLockX loads no speech model itself. otoji starts with the first `Space+V` and ends 30 seconds after the last use, and the microphone closes with it. In these 30 seconds it writes nothing down, except for up to 4 seconds after live subtitles.
+- **Cloud**: only if you give otoji a key. [Privacy](privacy.md) says what is sent then.
 
 ## Brainstorm chat — `Space+B`
 
@@ -126,7 +123,7 @@ A floating overlay panel for quick questions without context-switching to a brow
 
 ## LLM agent — `clx agent`
 
-Only on macOS. It needs a Gemini key in `GEMINI_API_KEY`. In 2.1.0 you must also have saved Preferences once; later versions take the key from Preferences too. `Ctrl+C` stops it.
+Only on macOS. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.1 you must also have saved Preferences once; later versions take the key from Preferences too. `Ctrl+C` stops it.
 
 Give the agent a task in natural language; it reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates your computer via the CLX command language:
 

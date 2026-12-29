@@ -22,7 +22,8 @@ to install Ollama, and what do the alternative runtimes actually cost?
 - Your **voice/STT stack already embeds a local runtime in-process**
   (`sherpa-onnx` / ONNX Runtime in `lib/otoji`). So "self-contained local
   inference, no server" is a pattern the repo already ships — just for speech,
-  not text.
+  not text. (Since 2.1.1 no longer: speech runs in otoji, a program of its own,
+  and clx ships no ONNX Runtime.)
 - **Recommendation:** add an in-process **llama.cpp (`llama-cpp-2`) GGUF
   provider** as the default, keep Ollama as an optional fast-path. ~+3 MB to the
   binary, no install, no server, reuses the existing model-sizing logic.

@@ -1,4 +1,4 @@
-//! The window that takes a new user through the permissions, once.
+//! The window that takes a new user through the permissions and voice input, once.
 //!
 //! It opens on the first start, and later from the preferences. The guide next
 //! to System Settings is `permission.rs`; this decides when to start it and
@@ -70,8 +70,12 @@ pub fn on_start(may_control: bool) -> bool {
 /// Show the window. Main thread. Returns whether it is showing.
 pub fn open() -> bool {
     if WINDOW.load(Ordering::Acquire).is_null() {
+        // The menu bar, the title and the Dock need about 130 points. If the page does not fit
+        // into what is left, it scrolls. Its button is at the end.
+        let screen = core_graphics::display::CGDisplay::main().bounds().size;
+        let height = 690.0_f64.min(screen.height - 130.0);
         let Some((window, webview)) =
-            (unsafe { prefs::web_window(HTML, "Set up CapsLockX", 480.0, 540.0, false) })
+            (unsafe { prefs::web_window(HTML, "Set up CapsLockX", 480.0, height, false) })
         else {
             return false;
         };
@@ -82,6 +86,7 @@ pub fn open() -> bool {
     if !OPEN.swap(true, Ordering::SeqCst) {
         eprintln!("[CLX] setup: opened");
         std::thread::spawn(watch);
+        report_voice(false);
     }
     true
 }
@@ -129,6 +134,18 @@ fn push(state: State) {
     }
 }
 
+/// Tell the page whether voice input can work, and install otoji first if the user has asked
+/// for that.
+fn report_voice(install: bool) {
+    std::thread::spawn(move || {
+        let voice = prefs::voice_state(install);
+        let js = format!("window.setupVoice && window.setupVoice({voice})");
+        permission::on_main(move |_| unsafe {
+            prefs::eval_js_in(WEBVIEW.load(Ordering::Acquire), &js)
+        });
+    });
+}
+
 /// A message from the page. Main thread. Returns whether it was one of ours.
 pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
     if cmd.starts_with("setup_") {
@@ -145,7 +162,12 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
                 };
                 permission::on_main(move |_| push(state));
             });
+            report_voice(false);
         }
+        // It asks every second until voice is ready. Space+V can install otoji too.
+        "setup_voice" if OPEN.load(Ordering::SeqCst) => report_voice(false),
+        "setup_voice" => {}
+        "setup_otoji" => report_voice(true),
         "setup_control" => permission::ask_accessibility(),
         "setup_screen" => {
             std::thread::spawn(|| {

@@ -189,8 +189,8 @@ jobs:
         run: cargo build -p capslockx-linux --release
 
   build-macos:
-    name: Build & Test (macos-latest / aarch64-apple-darwin)
-    runs-on: macos-latest
+    name: Build & Test (macos-15 / aarch64-apple-darwin)
+    runs-on: macos-15 # a macos-latest often does not come: GitHub gives up after 15 minutes
     timeout-minutes: 60
     needs: changes
     if: ${{ needs.changes.outputs.core != 'false' || needs.changes.outputs.macos != 'false' }}
@@ -214,13 +214,9 @@ jobs:
         run: cargo check -p capslockx-core -p capslockx-macos --all-targets
 
       # The edition with voice and AI: the .dmg, .pkg and .zip of a release.
-      # sherpa-rs-sys copies its dylibs into deps, a folder that newer versions of
-      # Cargo do not create.
-      - name: cargo check (voice and AI)
+      - name: cargo test (voice and AI)
         working-directory: rs
-        run: |
-          mkdir -p target/debug/deps
-          cargo check -p capslockx-core -p capslockx-macos --features capslockx-macos/full --all-targets
+        run: cargo test -p capslockx-core -p capslockx-macos --features capslockx-macos/full
 
       - name: cargo clippy
         working-directory: rs

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 
+use super::voice_otoji::EndWithClx;
 use super::voice_ptt::PttSession;
 
 /// Maximum time we keep PTT held after a wake event, even if the user
@@ -63,24 +64,6 @@ pub fn note_vad(active: bool) {
     }
 }
 
-/// Path used to locate otoji on disk. Must live next to `clx`.
-fn otoji_bin() -> std::path::PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join("otoji");
-            if p.is_file() {
-                return p;
-            }
-            // `./clx` is sibling of `./lib/otoji/target/release/otoji` during dev.
-            let dev = dir.join("lib/otoji/target/release/otoji");
-            if dev.is_file() {
-                return dev;
-            }
-        }
-    }
-    std::path::PathBuf::from("otoji")
-}
-
 /// Config slice consumed by the listener. Mirrors the `wake_word_*` fields
 /// in `ClxConfig`. Kept here (instead of importing `ClxConfig`) so the
 /// wake_word module can be unit-tested without a full engine state.
@@ -114,7 +97,7 @@ impl WakeWordConfig {
 }
 
 pub struct WakeWordListener {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<(Child, EndWithClx)>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -153,7 +136,7 @@ impl WakeWordListener {
         let threshold = cfg.threshold;
         let hold_ms = cfg.hold_ms;
 
-        let bin = otoji_bin();
+        let bin = super::otoji_files::find().unwrap_or_else(|| "otoji".into());
         let mut cmd = Command::new(&bin);
         cmd.arg("kws")
             .arg("--model")
@@ -204,8 +187,9 @@ impl WakeWordListener {
             })
             .ok();
 
+        let end = EndWithClx::new(&child);
         Some(Self {
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(Some((child, end))),
             stop,
         })
     }
@@ -213,7 +197,7 @@ impl WakeWordListener {
     /// Stop the KWS child. Safe to call multiple times.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        if let Some((mut c, _)) = self.child.lock().unwrap().take() {
             let _ = c.kill();
             let _ = c.wait();
         }

@@ -310,12 +310,11 @@ fn main() {
     tray::setup_tray();
     voice_overlay::init_overlay();
 
-    // NOTE: clx does NOT request microphone permission. The mic is owned by the
-    // otoji subprocess (`otoji listen` opens the input device itself — see
-    // voice_otoji.rs), so the Microphone TCC grant belongs to otoji, not clx.
-    // Requesting it here would put clx in the Microphone privacy list too and
-    // pop a redundant permission dialog. We still read the mic *mode* below
-    // (a query-only system setting) for the tray label and Voice Isolation tip.
+    // NOTE: clx does NOT request microphone permission. The mic is opened by the
+    // otoji subprocess (see voice_otoji.rs), when the user speaks for the first
+    // time. macOS asks for the permission then, under the name of clx, because
+    // clx has started otoji. We still read the mic *mode* below (a query-only
+    // system setting) for the tray label and Voice Isolation tip.
 
     // Prompt user to enable Voice Isolation if not active.
     mic_mode::ensure_voice_isolation();

@@ -31,7 +31,7 @@
 | `Space+Z` / `X` / `C` | Windows | Cycle / close / tile (Shift modifies); on Linux only `X` |
 | `Space+Alt+C` | Windows | Swap and save C / Shift+C modes, then arrange once using the new default (since 2.2 beta) |
 | `Space+1`–`9` | Windows | Switch virtual desktop (Windows; macOS, not in a release yet) |
-| `Space+V` | **AI** | Voice dictation (macOS, needs [otoji](https://github.com/snomiao/otoji)) |
+| `Space+V` | **AI** | Voice dictation (macOS, installs [otoji](https://github.com/snomiao/otoji) if you say yes) |
 | `Space+B` | **AI** | Brainstorm chat overlay (macOS, needs [Ollama](https://ollama.com)) |
 | `Space+M` | **AI** | Agent mode: shows a message only for now, use `clx agent` (macOS) |
 | `Space+CapsLock` (chord) | — | Lock into CLX mode until tapped again; while both are held, `1`–`0`, `-`, `=` are F1–F12 |
@@ -57,7 +57,7 @@ CapsLock does the same as Space in this table. **Start with CapsLock**: it waits
 
 ## Quick start
 
-One line in a terminal installs the newest version, at the moment a 2.2 beta:
+One line in a terminal installs the newest version, pre-releases included:
 
 ```bash
 # macOS and Linux
@@ -79,7 +79,7 @@ For the stable version 2.1.0, download a file as described below. npm and Chocol
 2. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
 3. Start CapsLockX from the Applications folder.
 
-Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). macOS 27 gives it [another name](./docs/installation.md#permissions). `Space+V` also needs **Microphone**: otoji asks for it, or CapsLockX if otoji is not installed.
+Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). macOS 27 gives it [another name](./docs/installation.md#permissions). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
 
 ### Windows
 
@@ -96,16 +96,15 @@ See [docs/installation.md](./docs/installation.md) for the portable zip, permiss
 
 ## AI features
 
-These work only on a Mac, with the app from the `.pkg` or `.zip` file. To type what you say, `Space+V` needs the separate program [otoji](https://github.com/snomiao/otoji); without it, a tap shows live subtitles only. The Gemini fallback works only if you give it a key. [Privacy](./docs/privacy.md) says what each feature sends.
+These work only on a Mac, with the app from the `.pkg` or `.zip` file. [Privacy](./docs/privacy.md) says what each feature sends.
 
 ### `Space+V` — Voice dictation
 
-Hold to talk push-to-talk style, tap to leave it on. The pipeline:
+- **Hold it and speak:** the words are typed at the cursor.
+- **Tap it:** live subtitles of what you say, until the next tap.
+- **Tap it twice:** the words are typed without holding the key, until the next tap.
 
-1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud as fallback. Mic and system-audio tracks transcribed in parallel.
-2. **Polish chain** — short utterances (≤15 chars or ≤5 s) return raw to avoid LLM-induced CER regressions; longer dictation flows through MLX (Qwen 2.5-3B local) or an LLM corrector.
-3. **Translation** (optional) — learning / interpreter / chat / conversation presets.
-4. **TTS** — ElevenLabs → Gemini → OpenAI → msedge-tts → native, with automatic fallback.
+The speech is recognized on your Mac by [otoji](https://github.com/snomiao/otoji), a free program of its own. If you do not have it, the first `Space+V` offers to install it: a download of about 180 MB. CapsLockX loads no speech model itself. When you have let go, nothing more is written down, except for up to 4 seconds after live subtitles. The microphone closes 30 seconds after the last use.
 
 ### `Space+B` — Brainstorm chat
 
@@ -113,7 +112,7 @@ Ask a question, and the answer appears in an overlay panel. It needs [Ollama](ht
 
 ### `clx agent` — LLM agent
 
-`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. In 2.1.0 you must also have saved Preferences once; later versions take the key from Preferences too.
+`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.1 you must also have saved Preferences once; later versions take the key from Preferences too.
 
 Describe a task; the agent reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates the UI via the CLX command language:
 
@@ -170,13 +169,13 @@ skills/clx-agent/          agent system prompt + tool docs (editable at runtime 
 First-time development setup (requires Apple Command Line Tools and Rust):
 
 ```bash
-./scripts/setup-mac.sh             # Install missing CMake, build, sign, and launch
+./scripts/setup-mac.sh             # Check the tools, build, sign, and launch
 ./scripts/setup-mac.sh --signing   # Also create a stable local signing identity
-./scripts/setup-mac.sh --no-build  # Prepare dependencies only
+./scripts/setup-mac.sh --no-build  # Check the tools only
 ```
 
-The setup script can be rerun safely. It checks the Apple and Rust toolchains,
-installs CMake through Homebrew only when missing, and delegates to `build.sh`.
+The setup script can be rerun safely. It checks the Apple and Rust toolchains and
+delegates to `build.sh`.
 Use `./bin/clx` to launch when `clx` is not on your PATH. Subsequent builds:
 
 ```bash

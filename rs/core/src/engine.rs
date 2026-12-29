@@ -264,7 +264,7 @@ impl ClxEngine {
             None => return false,
         }
         self.forget_command(code);
-        self.modules.on_key_up(code);
+        self.modules.let_go(code);
         true
     }
 
@@ -375,7 +375,7 @@ impl ClxEngine {
         self.state.exit_fn_mode();
         let commands = std::mem::take(&mut *self.command_keys.lock().unwrap());
         for code in commands.into_keys() {
-            self.modules.on_key_up(code);
+            self.modules.let_go(code);
         }
         self.modules.stop_all();
         eprintln!("[CLX] emergency_stop: all keys released, CLX mode off");
@@ -490,6 +490,9 @@ impl ClxEngine {
 
         self.state.enter_fn_mode();
         self.store_trigger(code);
+        if code == KeyCode::Space {
+            self.modules.on_space(true);
+        }
 
         // ── 200 ms hold timeout (native only) ─────────────────────────────
         // If Space is held >200ms with no combo action, deactivate FN mode
@@ -582,6 +585,9 @@ impl ClxEngine {
     fn clx_up(&self, code: KeyCode) {
         let trigger = *self.trigger_key.lock().unwrap();
         let fn_acted = self.fn_acted.load(Ordering::Relaxed);
+        if code == KeyCode::Space {
+            self.modules.on_space(false);
+        }
 
         self.state.exit_fn_mode();
 

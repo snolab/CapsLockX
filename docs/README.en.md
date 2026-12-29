@@ -11,7 +11,7 @@ What it does:
 - **Vim-style navigation** anywhere (`HJKL` cursor, `YUIO` page, `G` enter, `T` delete, `N`/`P` tab)
 - **Mouse simulation** with physics-based acceleration (`WASD` move, `E` click, `Q` right click, `RF` scroll)
 - **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile; `1`–`9` desktops, on Windows; on macOS not in a release yet)
-- **Voice dictation** (`Space+V`) — macOS only, needs [otoji](https://github.com/snomiao/otoji) to type what you say
+- **Voice dictation** (`Space+V`) — macOS only, with [otoji](https://github.com/snomiao/otoji), which it offers to install
 - **Brainstorm chat** (`Space+B`) — macOS only, a local model in an overlay, needs [Ollama](https://ollama.com)
 - **LLM agent** (`clx agent`) — macOS only: describe a task in natural language and it operates the UI for you
 
@@ -24,18 +24,11 @@ Repository 🏠: <https://github.com/snolab/CapsLockX>
 
 ## Voice features
 
-`Space+V` toggles voice input; hold to talk push-to-talk style, tap to leave it on. The pipeline:
-
-1. **STT** — SenseVoice (local) or whisper.cpp; Gemini cloud only if you give it a key. Both mic and system-audio tracks are transcribed in parallel, so you can dictate over a meeting without losing either side.
-2. **Polish chain** (configurable) — short utterances (≤15 chars or ≤5 s) return raw to avoid LLM-induced CER regressions; longer dictation flows through MLX (Qwen 2.5-3B local) or an LLM corrector for punctuation, capitalisation, and disfluency cleanup.
-3. **Translation** (optional) — presets for learning, interpreter, chat, and conversation modes.
-4. **TTS** — ElevenLabs → Gemini → OpenAI → msedge-tts → native system, with automatic fallback.
-
-The voice settings are in otoji.
+See [Voice dictation](README.md#voice-dictation--spacev).
 
 ## LLM agent
 
-The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.0 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
+The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.1 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
 
 ```
 k a                  tap key 'a'
