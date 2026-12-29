@@ -13,12 +13,24 @@ use std::time::{Duration, Instant};
 /// The oldest otoji that does all that clx asks for.
 const OLDEST: [u32; 3] = [0, 2, 6];
 
+/// The otoji that clx installs, see `voice_setup`.
+pub const VERSION: &str = "0.2.7";
+
 /// The model that otoji reads unless it is told otherwise.
 pub const MODEL: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17";
 
 /// An otoji that is new enough. One that the user has installed comes first, because they
 /// keep it up to date. This starts programs, so it is not for the thread that handles keys.
 pub fn find() -> Option<PathBuf> {
+    find_since(OLDEST)
+}
+
+/// The same, but a copy that an older clx has installed counts as missing.
+pub fn find_up_to_date() -> Option<PathBuf> {
+    find_since(version_in(VERSION)?)
+}
+
+fn find_since(oldest_own_copy: [u32; 3]) -> Option<PathBuf> {
     let name = format!("otoji{}", std::env::consts::EXE_SUFFIX);
     let of_the_user = folders_of_the_user()
         .into_iter()
@@ -29,8 +41,11 @@ pub fn find() -> Option<PathBuf> {
             let version = version_of(program);
             version.is_some_and(|version| version >= OLDEST) && !is_node_script(program)
         })
-        // One that does not start counts as missing, and is replaced.
-        .or_else(|| own_copy(&own_folder()?).filter(|program| version_of(program).is_some()))
+        .or_else(|| {
+            // One that does not start counts as missing, and is replaced.
+            let copy = own_copy(&own_folder()?, oldest_own_copy);
+            copy.filter(|program| version_of(program).is_some())
+        })
 }
 
 fn folders_of_the_user() -> Vec<PathBuf> {
@@ -64,15 +79,30 @@ pub fn own_folder() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("CapsLockX").join("otoji"))
 }
 
-/// The newest copy in clx's own folder.
-pub fn own_copy(folder: &Path) -> Option<PathBuf> {
-    let copies = std::fs::read_dir(folder).ok()?.flatten();
-    let copies = copies.filter_map(|copy| {
-        let version = version_in(copy.file_name().to_str()?)?;
-        let program = copy.path().join("bin/otoji");
-        (version >= OLDEST && program.is_file()).then_some((version, program))
-    });
-    copies.max().map(|(_, program)| program)
+/// The newest copy in clx's own folder, if that is not older than `oldest`.
+pub fn own_copy(folder: &Path, oldest: [u32; 3]) -> Option<PathBuf> {
+    let mut copies = own_copies(folder);
+    copies.retain(|(version, copy)| *version >= oldest && copy.join("bin/otoji").is_file());
+    Some(copies.into_iter().max()?.1.join("bin/otoji"))
+}
+
+/// Delete the copies that are older than the one that clx installs. Their folders are named by
+/// nothing but the version, so one that somebody else has put there stays.
+pub fn remove_older_copies(folder: &Path) {
+    for (version, copy) in own_copies(folder) {
+        let is_ours = copy.ends_with(version.map(|number| number.to_string()).join("."));
+        if is_ours && Some(version) < version_in(VERSION) {
+            let _ = std::fs::remove_dir_all(copy);
+        }
+    }
+}
+
+/// The folders in clx's own folder that are named by a version.
+fn own_copies(folder: &Path) -> Vec<([u32; 3], PathBuf)> {
+    let copies = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    copies
+        .filter_map(|copy| Some((version_in(copy.file_name().to_str()?)?, copy.path())))
+        .collect()
 }
 
 /// npm and bun install a script. Its first run puts the program in its place, if it may. If it
@@ -205,6 +235,7 @@ mod tests {
         assert_eq!(version_in("0.10.0-beta.2"), Some([0, 10, 0]));
         assert!(version_in("0.10.0") > version_in("0.2.6"));
         assert!(version_in("0.1.62").is_some_and(|version| version < OLDEST));
+        assert!(version_in(VERSION) >= Some(OLDEST));
         // An old otoji answers with its usage line.
         assert_eq!(version_in("node <room>"), None);
         assert_eq!(version_in(""), None);
@@ -213,16 +244,31 @@ mod tests {
     #[test]
     fn the_newest_own_copy_counts_and_not_one_that_is_too_old_or_not_finished() {
         let folder = Folder::new("own-copy");
-        assert_eq!(own_copy(&folder.0), None);
+        let own_copy = |oldest| own_copy(&folder.0, oldest);
+        assert_eq!(own_copy(OLDEST), None);
         folder.file("0.2.5/bin/otoji");
         folder.file("new/bin/otoji");
-        assert_eq!(own_copy(&folder.0), None);
-        let first = folder.file("0.2.6/bin/otoji");
-        assert_eq!(own_copy(&folder.0), Some(first));
+        assert_eq!(own_copy(OLDEST), None);
+        // From an older clx.
+        let older = folder.file("0.2.6/bin/otoji");
+        assert_eq!(own_copy(OLDEST), Some(older));
+        assert_eq!(own_copy([0, 2, 7]), None);
         let newest = folder.file("0.2.10/bin/otoji");
         folder.file("0.2.11/README.md");
-        assert_eq!(own_copy(&folder.0), Some(newest));
-        assert_eq!(own_copy(&folder.0.join("nowhere")), None);
+        assert_eq!(own_copy(OLDEST), Some(newest.clone()));
+        assert_eq!(own_copy([0, 2, 7]), Some(newest));
+    }
+
+    #[test]
+    fn only_older_copies_are_deleted() {
+        let folder = Folder::new("older-copies");
+        let old = [folder.file("0.2.6/bin/otoji"), folder.file("0.1.90/a")];
+        let ours = folder.file(&format!("{VERSION}/bin/otoji"));
+        let others = ["90.0.1/a", "0.2.6 mine/a", "notes/0.2.6"].map(|path| folder.file(path));
+        remove_older_copies(&folder.0);
+        assert!(!old.iter().any(|file| file.parent().unwrap().exists()));
+        assert!(ours.is_file() && others.iter().all(|file| file.is_file()));
+        remove_older_copies(&folder.0.join("nowhere"));
     }
 
     #[test]

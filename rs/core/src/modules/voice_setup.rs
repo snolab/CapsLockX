@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use once_cell::sync::Lazy;
 use sha2::{Digest, Sha256};
 
-use super::otoji_files;
+use super::otoji_files::{self, VERSION};
 use super::voice_otoji::spawn_disabled;
 use crate::platform::Platform;
 
@@ -25,23 +25,25 @@ struct Download {
     sha256: &'static str,
 }
 
-/// The otoji that clx installs. It is a package of npm, but needs no Node.js. For another
-/// version, compare the file with the `dist.integrity` in the registry before you take its hash.
-const VERSION: &str = "0.2.6";
+/// The otoji that clx installs, `VERSION` of it. It is a package of npm, but needs no Node.js.
+/// For another version, compare the files with the `dist.integrity` in the registry before you
+/// take their hashes.
 const PROGRAM: Option<Download> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    Some(Download {
-        url: "https://registry.npmjs.org/otoji/-/otoji-0.2.6-darwin-arm64.tgz",
-        bytes: 13_787_882,
-        sha256: "bcebd55837a18a109586455d4b2db6bbdf1e3be63017daaf186ef4fa0d8a9255",
-    })
+    Some(ARM64)
 } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-    Some(Download {
-        url: "https://registry.npmjs.org/otoji/-/otoji-0.2.6-darwin-x64.tgz",
-        bytes: 14_875_853,
-        sha256: "188346c26ccdad6a0bf8af2af81c425f8a665a7478e261b53fad52b2171a3c1d",
-    })
+    Some(X64)
 } else {
     None
+};
+const ARM64: Download = Download {
+    url: "https://registry.npmjs.org/otoji/-/otoji-0.2.7-darwin-arm64.tgz",
+    bytes: 13_791_009,
+    sha256: "44605b6fe182126848e67318cbf04fbd42f1943e7f5422006ddf0f68b55f0332",
+};
+const X64: Download = Download {
+    url: "https://registry.npmjs.org/otoji/-/otoji-0.2.7-darwin-x64.tgz",
+    bytes: 14_885_655,
+    sha256: "d9241895f54076b131aa8e0a33f71d3fea510d1659c1dbe0909dfb018df13c36",
 };
 
 /// The speech model `otoji_files::MODEL`.
@@ -83,11 +85,24 @@ const NEWS: Duration = Duration::from_secs(6);
 const READY: &str =
     "Voice is ready. Hold Space+V and speak.\nA short tap starts and stops live subtitles.";
 
-fn offer(megabytes: u64) -> String {
+const TRY_AGAIN: &str = "Press Space+V to try again.";
+const OLDER_GOES_ON: &str = "The older one that you have goes on working.";
+
+fn failure(why: &str, what_now: &str) -> String {
+    format!("otoji could not be installed: {why}.\n{what_now}")
+}
+
+fn offer(megabytes: u64, has_older: bool) -> String {
     let size = match megabytes {
         0 => String::new(),
         _ => format!(" ({megabytes} MB)"),
     };
+    if has_older {
+        return format!(
+            "There is a newer otoji for voice input, version {VERSION}.\n\
+             Press Space+V again to install it{size}. Otherwise the older one stays in use."
+        );
+    }
     format!(
         "Voice input needs otoji, a free program that runs on this Mac.\n\
          Press Space+V again to install it{size}."
@@ -102,8 +117,9 @@ pub enum State {
     Ready(PathBuf),
 }
 
-/// The otoji to start, or how many megabytes have to be downloaded for one.
-type Look = dyn Fn() -> Result<PathBuf, u64> + Send + Sync;
+/// The otoji to start, or how many megabytes have to be downloaded for one. It is told whether
+/// one that an older clx has installed will do.
+type Look = dyn Fn(bool) -> Result<PathBuf, u64> + Send + Sync;
 /// Tells its progress to the function that it is given.
 type Install = dyn Fn(&dyn Fn(&str)) -> Result<(), String> + Send + Sync;
 
@@ -111,6 +127,11 @@ pub struct VoiceSetup {
     state: Mutex<State>,
     /// Since when V has something to answer in the overlay.
     asked: Mutex<Option<Instant>>,
+    /// For how long: `OFFER`, but less in a test.
+    offer: Duration,
+    /// An otoji that an older clx has installed will do. The new one is not wanted, or could not
+    /// be installed. That is asked again when clx has started again.
+    takes_older: AtomicBool,
     /// While it installs: the user has put the overlay away.
     is_hidden: AtomicBool,
     /// Counts the messages in the overlay.
@@ -124,12 +145,14 @@ pub struct VoiceSetup {
 
 impl VoiceSetup {
     pub fn new(
-        look: impl Fn() -> Result<PathBuf, u64> + Send + Sync + 'static,
+        look: impl Fn(bool) -> Result<PathBuf, u64> + Send + Sync + 'static,
         install: impl Fn(&dyn Fn(&str)) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         Self {
             state: Mutex::new(State::Missing),
             asked: Mutex::new(None),
+            offer: OFFER,
+            takes_older: AtomicBool::new(false),
             is_hidden: AtomicBool::new(false),
             messages: AtomicU64::new(0),
             shown: AtomicU64::new(0),
@@ -151,7 +174,7 @@ impl VoiceSetup {
 
     /// Look for otoji. Not on the thread that handles the keys.
     pub fn look(&self) -> Result<PathBuf, u64> {
-        let found = (self.look)();
+        let found = (self.look)(self.takes_older.load(Ordering::SeqCst));
         let mut state = self.state.lock().unwrap();
         if *state != State::Installing {
             *state = match &found {
@@ -160,6 +183,11 @@ impl VoiceSetup {
             };
         }
         found
+    }
+
+    fn take_older(&self) -> Result<PathBuf, u64> {
+        self.takes_older.store(true, Ordering::SeqCst);
+        self.look()
     }
 
     /// V was pressed, and otoji is not ready. Returns at once.
@@ -176,14 +204,20 @@ impl VoiceSetup {
             }
             return;
         }
-        if asked.is_some_and(|time| time < OFFER) {
+        if asked.is_some_and(|time| time < self.offer) {
             self.install(platform);
             return;
         }
         let (this, platform) = (Arc::clone(self), Arc::clone(platform));
         spawn("voice-look", move || match this.look() {
             Ok(_) => _ = this.say(&platform, READY, NEWS),
-            Err(megabytes) => this.ask(&platform, &offer(megabytes)),
+            Err(megabytes) => {
+                let has_older = (this.look)(true).is_ok();
+                let is_ignored = this.ask(&platform, &offer(megabytes, has_older));
+                if is_ignored && has_older {
+                    let _ = this.take_older();
+                }
+            }
         });
     }
 
@@ -209,27 +243,31 @@ impl VoiceSetup {
             say("Installing otoji…");
             let result = (this.install)(&say);
             *this.state.lock().unwrap() = State::Missing;
-            let found = this.look().map_err(|_| "it is still not there".to_string());
-            match result.and(found) {
-                Ok(program) => {
+            let found = match &result {
+                Ok(()) => this.look(),
+                Err(_) => this.take_older(),
+            };
+            let why = match (result, &found) {
+                (Ok(()), Ok(program)) => {
                     eprintln!("[CLX] voice: installed {}", program.display());
                     this.say(&platform, READY, NEWS);
+                    return;
                 }
-                Err(why) => {
-                    eprintln!("[CLX] voice: otoji is not installed: {why}");
-                    let text = format!(
-                        "otoji could not be installed: {why}.\nPress Space+V to try again."
-                    );
-                    this.ask(&platform, &text);
-                }
-            }
+                (Ok(()), Err(_)) => "it is still not there".to_string(),
+                (Err(why), _) => why,
+            };
+            eprintln!("[CLX] voice: otoji is not installed: {why}");
+            match found {
+                Ok(_) => this.say(&platform, &failure(&why, OLDER_GOES_ON), NEWS),
+                Err(_) => this.ask(&platform, &failure(&why, TRY_AGAIN)),
+            };
         });
     }
 
-    /// Show something that V again answers with yes.
-    fn ask(&self, platform: &Arc<dyn Platform>, text: &str) {
+    /// Show something that V again answers with yes, and wait for that. True if nobody has.
+    fn ask(&self, platform: &Arc<dyn Platform>, text: &str) -> bool {
         *self.asked.lock().unwrap() = Some(Instant::now());
-        self.say(platform, text, OFFER);
+        self.say(platform, text, self.offer)
     }
 
     /// Show `text` for some time, and wait until that is over. False if something else has
@@ -266,11 +304,14 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn look() -> Result<PathBuf, u64> {
+fn look(takes_older: bool) -> Result<PathBuf, u64> {
     if spawn_disabled() {
         return Err(0);
     }
-    let program = otoji_files::find();
+    let program = match takes_older {
+        true => otoji_files::find(),
+        false => otoji_files::find_up_to_date(),
+    };
     let has_model = otoji_files::has_model();
     match program {
         Some(program) if has_model => Ok(program),
@@ -315,7 +356,7 @@ pub fn clean_up() {
 }
 
 fn install_missing(own: &Path, say: &dyn Fn(&str)) -> Result<(), String> {
-    if otoji_files::find().is_none() {
+    if otoji_files::find_up_to_date().is_none() {
         let program = PROGRAM.ok_or("it has to be installed by hand on this computer")?;
         install_program(own, &program, say)?;
     }
@@ -335,7 +376,9 @@ fn install_program(own: &Path, program: &Download, say: &dyn Fn(&str)) -> Result
     }
     let to = own.join(VERSION);
     let _ = fs::remove_dir_all(&to);
-    fs::rename(&new, &to).map_err(text)
+    fs::rename(&new, &to).map_err(text)?;
+    otoji_files::remove_older_copies(own);
+    Ok(())
 }
 
 fn install_model(
@@ -476,13 +519,28 @@ mod tests {
         install: impl Fn(&dyn Fn(&str)) -> Result<(), String> + Send + Sync + 'static,
     ) -> (Arc<VoiceSetup>, Arc<MockPlatform>, Arc<dyn Platform>) {
         let there = Arc::clone(there);
-        let look = move || match there.load(Ordering::SeqCst) {
+        let look = move |_| match there.load(Ordering::SeqCst) {
             true => Ok(PathBuf::from("/x/otoji")),
             false => Err(177),
         };
         let platform = Arc::new(MockPlatform::new());
         let setup = Arc::new(VoiceSetup::new(look, install));
         (setup, Arc::clone(&platform), platform)
+    }
+
+    /// The same with an otoji that an older clx has installed. An offer is soon over.
+    fn setup_with_older(
+        install: impl Fn(&dyn Fn(&str)) -> Result<(), String> + Send + Sync + 'static,
+    ) -> (Arc<VoiceSetup>, Arc<MockPlatform>, Arc<dyn Platform>) {
+        let look = |takes_older| match takes_older {
+            true => Ok(PathBuf::from("/x/older")),
+            false => Err(14),
+        };
+        let mut setup = VoiceSetup::new(look, install);
+        setup.offer = Duration::from_millis(100);
+        assert_eq!(setup.look(), Err(14));
+        let platform = Arc::new(MockPlatform::new());
+        (Arc::new(setup), Arc::clone(&platform), platform)
     }
 
     #[test]
@@ -576,6 +634,31 @@ mod tests {
     }
 
     #[test]
+    fn an_older_otoji_goes_on_when_the_new_one_cannot_be_installed() {
+        let why = "there is no connection to example.com";
+        let (setup, log, platform) = setup_with_older(move |_| Err(why.into()));
+        setup.install(&platform);
+        let text = wait_for(&log, OLDER_GOES_ON);
+        assert!(text.contains(why), "{text}");
+        assert_eq!(setup.state(), State::Ready("/x/older".into()));
+    }
+
+    #[test]
+    fn an_older_otoji_goes_on_when_the_new_one_is_not_wanted() {
+        let (setup, log, platform) = setup_with_older(|_| panic!("nobody has said yes"));
+        setup.on_press(&platform);
+        let text = wait_for(&log, "Press Space+V again");
+        assert!(text.contains(VERSION) && text.contains("14 MB"), "{text}");
+        let begin = Instant::now();
+        while setup.state() == State::Missing {
+            assert!(begin.elapsed().as_secs() < 10, "V only offers");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(setup.state(), State::Ready("/x/older".into()));
+        assert_eq!(log.count(|call| *call == Call::HideVoiceOverlay), 1);
+    }
+
+    #[test]
     fn an_otoji_that_was_installed_by_hand_is_found_without_a_restart() {
         let there = Arc::new(AtomicBool::new(false));
         let (setup, log, platform) = setup(&there, |_| panic!("nothing is missing"));
@@ -610,13 +693,30 @@ mod tests {
     #[test]
     fn texts_fit_into_the_overlay() {
         // It cuts lines of more than 88 characters, and shows four rows of about 60.
-        let failed = "otoji could not be installed: there is no connection to registry.npmjs.org.";
-        for text in [offer(177), offer(0), READY.to_string(), failed.to_string()] {
+        let why = "there is no connection to registry.npmjs.org";
+        for text in [
+            offer(177, false),
+            offer(0, false),
+            offer(177, true),
+            failure(why, TRY_AGAIN),
+            failure(why, OLDER_GOES_ON),
+            READY.to_string(),
+        ] {
             assert!(
                 text.lines().all(|line| line.chars().count() <= 88),
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn what_is_downloaded_is_the_version_that_clx_looks_for() {
+        for (program, of) in [(ARM64, "arm64"), (X64, "x64")] {
+            let end = format!("/otoji-{VERSION}-darwin-{of}.tgz");
+            assert!(program.url.ends_with(&end), "{}", program.url);
+            assert!(program.bytes > 1_000_000 && program.sha256.len() == 64);
+        }
+        assert_ne!(ARM64.sha256, X64.sha256);
     }
 
     /// These need `tar`, and a program that can be started.
@@ -687,17 +787,24 @@ mod tests {
 
         const OTOJI: &str = "#!/bin/sh\necho 'otoji 0.2.6 (a test)'\n";
 
+        /// What there is in `own`, however old.
+        fn own_copy(own: &Path) -> Option<PathBuf> {
+            otoji_files::own_copy(own, [0, 0, 0])
+        }
+
         #[test]
         fn the_program_is_downloaded_and_put_where_it_is_found() {
             let folder = Folder::new("program");
             let own = folder.0.join("own");
             folder.file("package/bin/otoji", OTOJI);
+            folder.file("own/0.2.6/bin/otoji", OTOJI);
             let program = folder.serve("package");
             let said = Mutex::new(Vec::new());
             let say = |text: &str| said.lock().unwrap().push(text.to_string());
             assert_eq!(install_program(&own, &program, &say), Ok(()));
-            let there = own.join("0.2.6/bin/otoji");
-            assert_eq!(otoji_files::own_copy(&own), Some(there));
+            let there = own.join(VERSION).join("bin/otoji");
+            assert_eq!(own_copy(&own), Some(there));
+            assert!(!own.join("0.2.6").exists(), "it takes 40 MB");
             assert_eq!(
                 said.lock().unwrap().last().unwrap(),
                 "Installing otoji… 100%"
@@ -711,11 +818,12 @@ mod tests {
             let folder = Folder::new("other-file");
             let own = folder.0.join("own");
             folder.file("package/bin/otoji", OTOJI);
+            let older = folder.file("own/0.2.6/bin/otoji", OTOJI);
             let mut program = folder.serve("package");
             program.sha256 = "0000";
             let why = install_program(&own, &program, &|_| ()).unwrap_err();
             assert!(why.contains("did not send the right file"), "{why}");
-            assert_eq!(otoji_files::own_copy(&own), None);
+            assert_eq!(own_copy(&own), Some(older));
             // One that is longer than expected is not even read to its end.
             program.bytes = 10;
             assert!(install_program(&own, &program, &|_| ()).is_err());
@@ -729,7 +837,7 @@ mod tests {
             let program = folder.serve("package");
             let why = install_program(&own, &program, &|_| ()).unwrap_err();
             assert!(why.contains("does not start"), "{why}");
-            assert_eq!(otoji_files::own_copy(&own), None);
+            assert_eq!(own_copy(&own), None);
         }
 
         #[test]
