@@ -71,13 +71,12 @@ irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 
 
 On a Mac, then start CapsLockX from the Applications folder and give it the Accessibility permission. On Linux, read [the Linux section](./docs/installation.md#linux) first.
 
-For the stable version 2.1.0, download a file as described below. npm and Chocolatey are not usable at the moment.
+For the stable version 2.1.1, download a file as described below. npm and Chocolatey are not usable at the moment.
 
 ### macOS
 
-1. Run `brew install openssl@3`. The 2.1.0 files need this library from [Homebrew](https://brew.sh).
-2. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
-3. Start CapsLockX from the Applications folder.
+1. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
+2. Start CapsLockX from the Applications folder.
 
 Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). macOS 27 gives it [another name](./docs/installation.md#permissions). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
 

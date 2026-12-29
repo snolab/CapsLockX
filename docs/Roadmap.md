@@ -6,7 +6,7 @@ Three lists: what works now, what comes next, and what may come one day. Checked
 
 ## Works now
 
-Version 2.1.0 (2026-09-14) is the newest stable release for Windows, macOS and Linux. "2.2 beta" means the pre-releases since 2026-12-18, which have files for macOS since 2.2.0-beta.4.
+Version 2.1.1 (2026-12-29) is the newest stable release for Windows, macOS and Linux. "2.2 beta" means the pre-releases since 2026-12-18, which have files for macOS since 2.2.0-beta.4.
 
 | Area | What works | Where |
 |---|---|---|

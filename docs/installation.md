@@ -1,6 +1,6 @@
 # CapsLockX Installation Guide
 
-This page is about version 2.1.0, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
+This page is about version 2.1.1, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
 
 To install with one line instead, see [One-line install](#one-line-install). npm and Chocolatey are not usable at the moment.
 
@@ -8,8 +8,8 @@ To install with one line instead, see [One-line install](#one-line-install). npm
 |---|---|
 | Windows 10 or 11, 64 bit (x86_64) | [CapsLockX-setup-windows-x86_64.exe](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-windows-x86_64.exe) |
 | Windows, without installation | [CapsLockX-portable-windows-x86_64.zip](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-portable-windows-x86_64.zip) |
-| Mac with Apple chip | [CapsLockX-2.1.0-macos-arm64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-arm64.pkg) |
-| Mac with Intel chip | [CapsLockX-2.1.0-macos-x86_64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.0/CapsLockX-2.1.0-macos-x86_64.pkg) |
+| Mac with Apple chip | [CapsLockX-2.1.1-macos-arm64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-arm64.pkg) |
+| Mac with Intel chip | [CapsLockX-2.1.1-macos-x86_64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-x86_64.pkg) |
 | Linux, x86_64 (experimental) | [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb) |
 
 The old AutoHotkey program (1.x, Windows only) is in the [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). It is no longer developed, so please take 2.x for a new installation.
@@ -41,10 +41,10 @@ irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 
 To choose a version, set `CLX_VERSION` to its tag. On macOS and Linux put it before `bash`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | CLX_VERSION=v2.1.0 bash
+curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | CLX_VERSION=v2.1.1 bash
 ```
 
-On Windows run `$env:CLX_VERSION = "v2.1.0"` first.
+On Windows run `$env:CLX_VERSION = "v2.1.1"` first.
 
 ## Windows
 
@@ -58,15 +58,9 @@ Portable zip: extract it anywhere and start `clx.exe`. Do not use the `install.p
 
 You need macOS 13.4 or later.
 
-1. The 2.1.0 files use a library from [Homebrew](https://brew.sh). Without it CapsLockX does not start. Install it first:
-
-   ```bash
-   brew install openssl@3
-   ```
-
-2. Open the downloaded `.pkg`. macOS blocks it, because CapsLockX has no paid Apple certificate yet, so Apple has not checked the file. If you got it from the releases page above, open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
-3. Start CapsLockX from the Applications folder. If macOS blocks it again, choose **Open Anyway** again.
-4. Give the permission to control the keyboard, see the next section.
+1. Open the downloaded `.pkg`. macOS blocks it, because CapsLockX has no paid Apple certificate yet, so Apple has not checked the file. If you got it from the releases page above, open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+2. Start CapsLockX from the Applications folder. If macOS blocks it again, choose **Open Anyway** again.
+3. Give the permission to control the keyboard, see the next section.
 
 There are other files for the Mac. The `.zip` holds the same app. The `.dmg` and the `.tar.gz` are for Apple chips only and hold a bare program for the terminal, not an app. The `.tar.gz` has no voice and no chat. The `.dmg` has the voice part, but its chat does not work.
 

@@ -51,7 +51,7 @@ If Space starts actions while you write quickly, switch Space off in Preferences
 ## CapsLockX does not start on a Mac
 
 - **macOS says that it cannot check the app:** open System Settings → Privacy & Security, scroll down and choose **Open Anyway**. [Installation](installation.md#macos) says why.
-- **Nothing happens at all:** version 2.1.0 needs a library from Homebrew. Run `brew install openssl@3` and start it again.
+- **Nothing happens at all:** version 2.1.0 needed a library from Homebrew. Install the newest version, it does not.
 
 ## Permission given, but nothing works
 
