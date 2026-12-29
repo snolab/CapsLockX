@@ -221,6 +221,19 @@ pub trait Platform: Send + Sync + 'static {
     /// Default implementation maps ASCII characters to key taps.
     /// Platform adapters can override with native text input (e.g. CGEvent
     /// unicode strings, SendInput with KEYEVENTF_UNICODE, etc.).
+    /// A character that stays down until [`Platform::text_up`]. Where that is not
+    /// possible, all of it happens here.
+    fn text_down(&self, one: &str) {
+        self.type_text(one);
+    }
+    fn text_up(&self, _one: &str) {}
+
+    /// The same for a key with modifiers.
+    fn combo_down(&self, key: KeyCode, mods: &[KeyCode]) {
+        self.key_tap_with_mods(key, mods, 1);
+    }
+    fn combo_up(&self, _key: KeyCode, _mods: &[KeyCode]) {}
+
     fn type_text(&self, text: &str) {
         for ch in text.chars() {
             let needs_shift = ch.is_ascii_uppercase()

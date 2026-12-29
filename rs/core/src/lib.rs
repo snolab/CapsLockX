@@ -15,6 +15,7 @@ pub mod excerpt;
 pub mod hold;
 pub mod hotstring;
 pub mod human;
+pub mod rhythm;
 pub mod js;
 pub mod key_code;
 pub mod llm_client;

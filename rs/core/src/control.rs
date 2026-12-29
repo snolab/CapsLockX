@@ -7,11 +7,14 @@
 //! |---|---|
 //! | `? ping` | `capslockx <version>` |
 //! | `? pos` | `x y` |
+//! | `? mode` | the mode that counts for this connection |
 //! | `? tree` | JSON: controls and texts of the front window |
 //! | `? ocr`, `? ocr x y w h` | JSON: texts seen in the front window, or a region |
 //!
-//! `cfg mode=human` changes how the pointer moves, see [`Pace`]. It holds for all
-//! clients, until the next `cfg` or the end of clx. `cfg` alone answers with it.
+//! `cfg mode=human` changes how the pointer moves and how keys are typed, see
+//! [`Pace`]. It holds for all clients, until the next `cfg` or the end of clx.
+//! `cfg` alone answers with it. `mode=human` does the same for one connection only,
+//! comes before `cfg`, and is gone when the connection is, however it ends.
 //!
 //! `md` keeps a mouse button down between lines. While it does, this looks at it
 //! every [`WATCH`] and lets go when the owner moves the mouse, the client is gone
@@ -27,10 +30,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use clx_ipc::Peer;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::effects::{self, Effect, Point, Runner};
-use crate::hold::{self, Hold, Pace};
+use crate::hold::{self, Hold, Keyboard, Pace, Pointer};
+use crate::human::Dice;
 use crate::platform::{MouseButton, Platform};
+use crate::rhythm::{self, Press, Rhythm};
 
 /// How long a client may sit silent mid-connection before another may act.
 const IDLE_LEASE: Duration = Duration::from_millis(500);
@@ -129,8 +135,36 @@ impl Turn {
 /// One connection.
 struct Session {
     runner: Runner,
+    /// For every client.
     pace: Arc<Mutex<Pace>>,
+    /// For this connection. Nothing has to put it back.
+    own: Manner,
     shared: Arc<Shared>,
+}
+
+/// What `mode=human kbd=laptop mousemode=trackpad` sets. Each stays as it is until
+/// it is named.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Manner {
+    pace: Option<Pace>,
+    /// These two count only where the pace is human.
+    keyboard: Option<Keyboard>,
+    pointer: Option<Pointer>,
+}
+
+impl Manner {
+    /// `None` if a word is not a setting, so that nothing is changed halfway.
+    fn with(mut self, settings: &[&str]) -> Option<Self> {
+        for setting in settings {
+            match setting.split_once('=')? {
+                ("mode" | "speed", name) => self.pace = Some(Pace::from_name(name)?),
+                ("kbd", "laptop") => self.keyboard = Some(Keyboard::Laptop),
+                ("mousemode", "trackpad") => self.pointer = Some(Pointer::Trackpad),
+                _ => return None,
+            }
+        }
+        Some(self)
+    }
 }
 
 /// The part of a connection that the watcher of a held button needs too.
@@ -285,7 +319,7 @@ impl Shared {
             Effect::ButtonDown(_) | Effect::Click { .. } | Effect::Drag { .. } => {
                 Err("a mouse button is down; `mu` first".into())
             }
-            other => runner.perform(other, self.platform()),
+            other => self.keys(other, pace, runner),
         };
         let mut grip = self.grip();
         // What the watcher saw came first, and explains the rest.
@@ -293,6 +327,41 @@ impl Shared {
             (Some(why), _) | (None, Err(why)) => Err(self.stop(&mut grip, why)),
             (None, Ok(())) => Ok(()),
         }
+    }
+
+    /// Everything that is not the mouse.
+    fn keys(&self, effect: &Effect, pace: Pace, runner: &mut Runner) -> Result<(), String> {
+        if pace != Pace::Human {
+            return runner.perform(effect, self.platform());
+        }
+        let go_on = || self.wanted().and_then(|()| self.grip().may_go_on());
+        match effect {
+            Effect::Type(text) => {
+                let ones: Vec<&str> = text.graphemes(true).collect();
+                let presses: Vec<Press> = ones.iter().map(|one| Press::Text(one)).collect();
+                match self.press_keys(&presses, &go_on) {
+                    Ok(()) => runner.was_typed(text),
+                    Err((why, count)) => {
+                        runner.was_typed(&ones[..count].concat());
+                        return Err(self.stop(&mut self.grip(), why));
+                    }
+                }
+                Ok(())
+            }
+            Effect::Key { key, mods } => self
+                .press_keys(&[Press::Combo(*key, mods)], &go_on)
+                .map_err(|(why, _)| self.stop(&mut self.grip(), why)),
+            other => runner.perform(other, self.platform()),
+        }
+    }
+
+    fn press_keys(
+        &self,
+        presses: &[Press],
+        go_on: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), (String, usize)> {
+        let events = Rhythm::load().plan(&Press::strokes(presses), &mut Dice::new());
+        rhythm::perform(self.platform(), presses, &events, go_on)
     }
 
     fn moving(
@@ -317,6 +386,7 @@ impl Session {
         Self {
             runner: Runner::new(),
             pace,
+            own: Manner::default(),
             shared: Arc::new(Shared {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 platform,
@@ -333,6 +403,15 @@ impl Session {
         let answer = match (line.trim().strip_prefix('?'), &words[..]) {
             (Some(query), _) => Some(self.query(query.trim()).map(Some)),
             (None, ["cfg", settings @ ..]) => Some(self.configure(settings)),
+            (None, settings @ [first, ..]) if is_setting(first) => {
+                Some(match self.own.with(settings) {
+                    Some(own) => {
+                        self.own = own;
+                        Ok(None)
+                    }
+                    None => Err(SETTINGS.into()),
+                })
+            }
             _ => None,
         };
         if let Some(answer) = answer {
@@ -370,7 +449,7 @@ impl Session {
 
     fn perform(&mut self, effect: &Effect) -> Result<(), String> {
         let shared = &self.shared;
-        let pace = *self.pace.lock().unwrap_or_else(|e| e.into_inner());
+        let pace = self.pace();
         // Both under one lock, or a drag that is stopped in between would let
         // this line through.
         let held = {
@@ -408,8 +487,14 @@ impl Session {
                     },
                 )
             }
-            other => self.runner.perform(other, shared.platform()),
+            other => shared.keys(other, pace, &mut self.runner),
         }
+    }
+
+    fn pace(&self) -> Pace {
+        self.own
+            .pace
+            .unwrap_or_else(|| *self.pace.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// `cfg`, `cfg mode=human`. `speed` is another word for `mode`.
@@ -418,10 +503,9 @@ impl Session {
         match settings {
             [] => Ok(Some(format!("mode={}", pace.name()))),
             [setting] => {
-                *pace = setting
-                    .split_once('=')
-                    .filter(|(key, _)| matches!(*key, "mode" | "speed"))
-                    .and_then(|(_, name)| Pace::from_name(name))
+                let own = Manner::default().with(&[setting]);
+                *pace = own
+                    .and_then(|own| own.pace)
                     .ok_or("settings are `cfg mode=normal`, `cfg mode=human` and `cfg mode=god`")?;
                 Ok(None)
             }
@@ -432,6 +516,15 @@ impl Session {
     fn query(&self, query: &str) -> Result<String, String> {
         let words: Vec<&str> = query.split_whitespace().collect();
         match words[..] {
+            ["mode"] => Ok(match self.pace() {
+                Pace::Human => format!(
+                    "human kbd={:?} mousemode={:?}",
+                    self.own.keyboard.unwrap_or_default(),
+                    self.own.pointer.unwrap_or_default()
+                )
+                .to_lowercase(),
+                pace => pace.name().into(),
+            }),
             ["ping"] => Ok(format!("capslockx {}", env!("CARGO_PKG_VERSION"))),
             ["pos"] => match self.shared.platform.cursor_pos() {
                 Some((x, y)) => Ok(format!("{x} {y}")),
@@ -448,6 +541,14 @@ impl Session {
             _ => Err("unknown query; try `? ping`, `? pos`, `? tree` or `? ocr`".into()),
         }
     }
+}
+
+const SETTINGS: &str = "settings are `mode=normal`, `mode=human` and `mode=god`, `kbd=laptop` and \
+                        `mousemode=trackpad`";
+
+fn is_setting(word: &str) -> bool {
+    let key = word.split_once('=').map(|(key, _)| key);
+    matches!(key, Some("mode" | "speed" | "kbd" | "mousemode"))
 }
 
 impl Drop for Session {
@@ -601,6 +702,85 @@ mod tests {
         assert_eq!(b.handle("mu"), Ok(None));
         assert_eq!(moves(&mut b, "drag 0 0 -> 900 0"), 2);
         assert!(!button_is_down(&p));
+    }
+
+    #[test]
+    fn a_mode_of_one_connection_stays_there() {
+        let (p, mut a, mut b) = pair();
+        *p.cursor.lock().unwrap() = Some((0, 0));
+        assert!(a.handle("mode=quick").is_err());
+        for bad in ["kbd=piano", "mode=human kbd=x", "kbd=laptop x"] {
+            assert!(a.handle(bad).is_err(), "{bad}");
+        }
+        // A device alone changes nothing yet, and stays when the mode comes later.
+        assert_eq!(a.handle("kbd=laptop"), Ok(None));
+        assert_eq!(a.handle("? mode"), Ok(Some("normal".into())));
+        assert_eq!(a.handle("speed=human"), Ok(None));
+        let human = "human kbd=laptop mousemode=trackpad";
+        assert_eq!(a.handle("? mode"), Ok(Some(human.into())));
+        // Neither the other connection nor the setting for all has changed.
+        assert_eq!(b.handle("? mode"), Ok(Some("normal".into())));
+        assert_eq!(a.handle("cfg"), Ok(Some("mode=normal".into())));
+        assert_eq!(b.handle("cfg mode=god"), Ok(None));
+        assert_eq!(a.handle("? mode"), Ok(Some(human.into())));
+        a.handle(r#"k "ab""#).unwrap();
+        assert_eq!(typed(&p), ["a", "b"]);
+        drop(a);
+        p.clear();
+        b.handle(r#"k "ab""#).unwrap();
+        assert_eq!(typed(&p), ["ab"]);
+        assert_eq!(b.handle("cfg"), Ok(Some("mode=god".into())));
+    }
+
+    #[test]
+    fn a_human_types_whole_characters_and_whole_combos() {
+        let (p, mut s, _) = dragging();
+        s.handle("mode=human").unwrap();
+        let start = Instant::now();
+        s.handle("k \"e\u{301}水👩\u{200d}👧🇯🇵\\n\"").unwrap();
+        assert_eq!(typed(&p), ["e\u{301}", "水", "👩\u{200d}👧", "🇯🇵", "\n"]);
+        assert!(start.elapsed() > Duration::from_millis(5 * 40));
+        p.clear();
+        s.handle("k c-s-t").unwrap();
+        let human = p.calls();
+        p.clear();
+        s.handle("mode=normal").unwrap();
+        s.handle("k c-s-t").unwrap();
+        assert_eq!(human, p.calls());
+        // `retype` still knows what is there.
+        s.handle("mode=human").unwrap();
+        s.handle(r#"k "tea""#).unwrap();
+        p.clear();
+        s.handle(r#"retype "teas""#).unwrap();
+        assert_eq!(typed(&p), ["s"]);
+    }
+
+    #[test]
+    fn human_typing_ends_with_its_client() {
+        let (p, mut s, gone) = dragging();
+        s.handle("mode=human").unwrap();
+        let (seen, leave) = (p.clone(), gone.clone());
+        let t = thread::spawn(move || {
+            while typed(&seen).len() < 2 {
+                thread::sleep(Duration::from_millis(1));
+            }
+            leave.store(true, Ordering::SeqCst);
+        });
+        let why = s.handle(r#"k "abcdefghijklmnop""#).unwrap_err();
+        assert!(why.contains("gone"), "{why}");
+        t.join().unwrap();
+        assert!((2..=3).contains(&typed(&p).len()));
+        assert!(s.handle(r#"k "x""#).is_err());
+    }
+
+    #[test]
+    fn a_wait_is_as_long_as_it_says_in_every_mode() {
+        let (_, mut s, _) = dragging();
+        s.handle("mode=human").unwrap();
+        let start = Instant::now();
+        s.handle("w 50ms").unwrap();
+        let took = start.elapsed().as_millis();
+        assert!((50..150).contains(&took), "{took}");
     }
 
     #[test]

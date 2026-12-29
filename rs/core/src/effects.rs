@@ -442,6 +442,12 @@ impl Runner {
         Self::default()
     }
 
+    /// `text` was typed by somebody else on behalf of this script, so that
+    /// `retype` can go on from it.
+    pub fn was_typed(&mut self, text: &str) {
+        self.typed = text.to_owned();
+    }
+
     /// Perform one effect.
     ///
     /// `Wait` blocks the calling thread, so drive this somewhere that can

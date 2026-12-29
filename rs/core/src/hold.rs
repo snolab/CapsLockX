@@ -33,7 +33,7 @@ const FRAME: Duration = Duration::from_millis(8);
 /// grab and a drop rather than a flick.
 const DWELL: Duration = Duration::from_millis(80);
 
-/// How the pointer gets somewhere: `clx-do cfg mode=...`.
+/// How things are done: `clx-do cfg mode=...`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pace {
     /// A movement is one jump. A `drag` goes in even steps, slow enough for
@@ -60,6 +60,23 @@ impl Pace {
             .into_iter()
             .find(|pace| pace.name() == name)
     }
+}
+
+/// Which hand model is used where the pace is human. Kept apart from the pace, so that
+/// one can be set without the other, in any order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keyboard {
+    /// [`crate::rhythm`]
+    #[default]
+    Laptop,
+}
+
+/// The same for the pointer and for scrolling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pointer {
+    /// [`crate::human`]: a far way in several strokes, scrolling that runs out.
+    #[default]
+    Trackpad,
 }
 
 /// A button that is down. Every way out must go through [`Hold::release`].

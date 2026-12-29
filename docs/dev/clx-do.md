@@ -20,9 +20,11 @@ larger and slower to start.
 | 0 | every line was performed |
 | 1 | at least one was not; stderr says which and why |
 | 2 | clx is not running |
-| 64 | bad usage |
+| 3 | the time of a `wait`, `click … 5s` or `fill … 5s`, or the tries of a `repeat … until`, ran out |
+| 64 | bad usage, or a line is not written correctly |
 
-A failed line does not stop the ones after it, except in a drag, see below.
+A failed line does not stop the ones after it, except in a drag and in a script
+that works with elements, see below.
 
 ## Lines
 
@@ -39,6 +41,38 @@ socket adds queries:
 
 Linux can move the pointer relatively only, so `m 400 300` and `? pos` answer
 with an error there.
+
+## Elements, waiting and deciding
+
+```sh
+clx-do find                                       # what is in the front window
+clx-do 'click button "Save"' 'wait text "Saved *" 10s'
+clx-do 'click button "Restore" if exists'
+clx-do 'type inputbox "Search" with "water bottle"'
+```
+
+`clx-do --help` describes these lines and has examples. How they work:
+
+- `find`, `click` with an element, `type`, `wait`, `assert`, `if`, `repeat`, `print`
+  and `fail` never reach clx. `clx-do` performs them with `? tree`, `m`, `click` and
+  `k`, so netcat, plugins and `clx agent` do not know them.
+- From the first of them on, a failed line ends the script. What follows was
+  written for a window that is not there.
+- A file and arguments are checked to the end before the first line is performed.
+  From stdin, a line is performed when it comes, and a block at its `end`.
+- `click` needs exactly one match, or a word that says which: `first`, `last`,
+  `all`, `#2`. Things with the same name of which one lies in the other are one.
+- When the pointer needed more than 0.3 seconds (`mode=human`), `click` looks once
+  more, and clicks only if the element is still in its place.
+- For half a second after an action, a place counts only when two looks agree on it,
+  because the action can move things. Before the button goes down, the pointer must
+  be where it was sent; a person at the mouse makes the line fail.
+- `click … 5s` looks until the element is there and enabled, and clicks what that
+  very look has found.
+- `--hud` is a panel of `clx-do` itself. It does not need clx, and passes signals on.
+- `type` clicks the field, waits until that field has the focus, presses Cmd+A,
+  types, and reads the field again. An app without "Select All" fails there.
+- If `? tree` was cut off, a missing element counts as unknown, not as absent.
 
 ## Dragging
 
@@ -73,16 +107,56 @@ with an error there, and `mode=human` still jumps.
 ## Modes
 
 ```sh
+clx-do --mode human -f sort.clx   # for this script only
 clx-do cfg mode=human    # from now on, for every client
 clx-do cfg               # mode=human
 clx-do 'cfg mode=god' 'drag 200 300 -> 600 300' 'cfg mode=normal'
 ```
 
-| Mode | `m` | `click` | `drag` | `scroll` |
-|---|---|---|---|---|
-| `normal` | jumps | at once | even steps, a short pause at both ends | at once |
-| `human` | walks | presses for a moment | walks to the start and to the end | strokes that run out |
-| `god` | jumps | at once | press, one jump, release, no pause | at once |
+| Mode | `m` | `click` | `drag` | `scroll` | `k` |
+|---|---|---|---|---|---|
+| `normal` | jumps | at once | even steps, a short pause at both ends | at once | at once |
+| `human` | walks | presses for a moment | walks to the start and to the end | strokes that run out | key by key |
+| `god` | jumps | at once | press, one jump, release, no pause | at once | at once |
+
+`mode=human` as a line of its own, or `--mode human`, is kept with the connection and
+is gone when that ends, so nothing has to be put back. It comes before `cfg`. `? mode`
+answers with what counts for this connection. `kbd=laptop` and `mousemode=trackpad`
+name the hand models that `human` uses; they are the only ones so far, and the default.
+
+### Keys
+
+`rs/core/src/rhythm.rs` plans when each key goes down and up. It gets the kind of each
+key, never the character, so it cannot change what is typed. A network of 20 weights
+gives the hold and the time to the next key; seven more numbers give the scatter, and
+the times between modifier and key. They come from made-up typing until they are
+trained:
+
+```sh
+cargo build -p capslockx-core --bin clx-rhythm --release   # in rs/
+clx-rhythm demo "Hello"      # the plan, without typing
+clx-rhythm check --made-up   # p50, p90, overlap, how alike neighbours are
+clx-rhythm practice          # a page for this computer only, records after a click
+clx-rhythm train             # judged by recordings it has not learned from
+clx-rhythm undo              # the rhythm before the last training
+clx-rhythm delete --all
+```
+
+Recordings are in `~/.capslockx/typing`, the result in `~/.capslockx/rhythm.json`, both
+readable only by their owner. Recordings hold times, kinds of keys, and how far
+the finger had to go, which can tell which key it was. No rhythm uses that last part yet; whether it is worth more
+weights can only be told from a person's own recordings. Never commit or
+send either: a rhythm can identify a person.
+
+What is planned is more than what the system gets:
+
+| | Planned | macOS | Windows, Linux |
+|---|---|---|---|
+| Key down and up, overlaps | yes | yes | both at the time of the down |
+| Modifier before and after its key | yes | the key waits; modifiers travel inside its events | the same |
+| Key codes | no | for combos and named keys; typed characters carry only themselves | as the platform does |
+
+### Pointer
 
 Walking follows a hand on a trackpad: a fast push that often falls short and
 sometimes goes beyond, then up to five more until it is there, the last bit
@@ -107,7 +181,11 @@ without any pause before the release; write it as
 
 `? tree` and `? ocr` are off until you tick **Let clx-do read the screen** in
 the preferences, and work on macOS only. Each item has `text`, a frame `x y w h`
-and its centre `cx cy`, which `m` takes as is:
+and its centre `cx cy`, which `m` takes as is. Where it applies there are also `value`
+(`1` and `0` for a switch), `sort` (`ascending`, `descending`), `enabled: false`,
+`focused: true`, `secret: true` for password fields, and for text fields `label`, which
+is the label or the placeholder. `states: true` says that clx is new enough for these.
+
 
 ```sh
 clx-do '? ocr' | jq -r '.items[] | select(.text == "Save") | "m \(.cx) \(.cy)", "click"' | clx-do

@@ -8,6 +8,9 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 
 ### Not released yet
 
+- **`clx-do`:** finds elements by role and name, clicks them, types into fields, waits, asserts, and has `if` and `repeat`. `clx-do --help` shows how. On macOS only.
+- **`clx-do --mode human`:** moves, clicks, scrolls and now also types like a hand, for one script only. `cfg mode=human` still is for all, and types like a hand too.
+- **`clx-do --hud "text" -- command`:** keeps a "hands off" panel on the screen while the command runs. On macOS only.
 - **Fixed on macOS:** saving Preferences no longer resets the settings that the page does not show. The menu bar icon no longer takes more memory with each press of a trigger, and `Z` no longer writes window titles into the log.
 - **macOS:** `Z` goes through the windows of one display after the other, then on to the next desktop, and from the last desktop back to the first. Desktops without a window are skipped.
 - **macOS:** trigger + `1` to `9` and `0` goes to that desktop, and with Shift the window comes along. Desktops that are missing are added. With one display, going from one desktop to another takes about half a second instead of one second for each desktop on the way, also for `Z`.
