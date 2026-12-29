@@ -58,22 +58,36 @@ CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$CARGO_HOME_DIR=cargo --remap-path-prefix=$ROOT=. --remap-path-prefix=$HOME=home"
 # --remap-path-prefix is a rustc flag; native -sys crates (whisper.cpp, etc.)
 # are built by cc-rs and need the clang equivalent or they leak the build path.
-PREFIX_MAP="-ffile-prefix-map=$ROOT=. -ffile-prefix-map=$HOME=home"
-export CFLAGS="${CFLAGS:-} $PREFIX_MAP"
-export CXXFLAGS="${CXXFLAGS:-} $PREFIX_MAP"
+# Without the last flag they are compiled for the macOS of the SDK, not for the oldest one.
+C_FLAGS="-ffile-prefix-map=$ROOT=. -ffile-prefix-map=$HOME=home -mmacosx-version-min=$MIN_MACOS"
+export CFLAGS="${CFLAGS:-} $C_FLAGS"
+export CXXFLAGS="${CXXFLAGS:-} $C_FLAGS"
 if [ "$NO_BUILD" -eq 0 ]; then
     echo "[pkg] building release binaries (--features full, path-remapped)…"
     ( cd rs && cargo build -p capslockx-macos --release --features full \
         --bin capslockx --bin clx-agent --bin clx-prompt --bin clx-media )
 fi
 
-# Vision OCR helper (Swift). Rebuild if source is newer.
+# Vision OCR helper (Swift). Rebuild if source is newer. Do not take the one that build.sh
+# leaves in $ROOT: it can be made for the macOS of this machine.
 OCR_SRC="$ROOT/rs/adapters/macos/src/bin/clx-ocr.swift"
-OCR_BIN="$ROOT/clx-ocr"
+OCR_BIN="$TARGET/clx-ocr"
 if [ -f "$OCR_SRC" ] && { [ ! -x "$OCR_BIN" ] || [ "$OCR_SRC" -nt "$OCR_BIN" ]; }; then
     echo "[pkg] compiling clx-ocr…"
     swiftc -O -target "$ARCH-apple-macos$MIN_MACOS" -o "$OCR_BIN" "$OCR_SRC"
 fi
+
+# Copy a program into a package, without the paths of this Mac that are still in it: the
+# bundled OpenSSL keeps its build folder and the flags from above as text. The new text has
+# the same length, or the program would break. It breaks the signature, so sign afterwards.
+copy_program() { # <program> <copy>
+    local path
+    cp "$1" "$2"
+    for path in "$ROOT" "$CARGO_HOME_DIR" "$HOME"; do
+        LOCAL_PATH="$path" perl -0777 -pi -e \
+            's|\Q$ENV{LOCAL_PATH}\E|"/" . "x" x (length($ENV{LOCAL_PATH}) - 1)|ge' "$2"
+    done
+}
 
 # ── The two packages for the terminal ────────────────────────────────────────
 if [ "$TERMINAL" -eq 1 ]; then
@@ -84,12 +98,14 @@ if [ "$TERMINAL" -eq 1 ]; then
     echo "[pkg] building the .dmg…"
     DIR="$STAGE/dmg"
     mkdir "$DIR"
-    cp "$TARGET/capslockx" "$DIR/clx"
-    cp "$OCR_BIN" scripts/install.sh "$DIR/"
+    copy_program "$TARGET/capslockx" "$DIR/clx"
+    copy_program "$OCR_BIN" "$DIR/clx-ocr"
+    git archive HEAD:scripts install.sh | tar -xf - -C "$DIR"
     codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
     codesign -s - --force --identifier "$APP_ID.ocr" "$DIR/clx-ocr"
     scripts/check-mac-libs.sh "$DIR"
-    hdiutil create -quiet -ov -format UDZO -volname "$APP_NAME $VERSION" \
+    # Without -fs it is APFS as the building macOS writes it. Every macOS can read HFS+.
+    hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "$APP_NAME $VERSION" \
         -srcfolder "$DIR" "$DIST/$APP_NAME-setup-macos-$ARCH.dmg"
 
     # Last, because it replaces the full program in the target folder.
@@ -98,11 +114,11 @@ if [ "$TERMINAL" -eq 1 ]; then
     NAME="$APP_NAME-portable-macos-$ARCH"
     DIR="$STAGE/$NAME"
     mkdir "$DIR"
-    cp "$TARGET/capslockx" "$DIR/clx"
-    cp scripts/install.sh "$DIR/"
+    copy_program "$TARGET/capslockx" "$DIR/clx"
+    git archive HEAD:scripts install.sh | tar -xf - -C "$DIR"
     codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
     scripts/check-mac-libs.sh "$DIR"
-    tar czf "$DIST/$NAME.tar.gz" -C "$STAGE" "$NAME"
+    tar --uid 0 --gid 0 --uname root --gname wheel -czf "$DIST/$NAME.tar.gz" -C "$STAGE" "$NAME"
     exit 0
 fi
 
@@ -130,14 +146,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/skills"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/CapsLockX.icns"
 
 # Main binary is named `clx` so the daemon's `pgrep -x clx` dedup keeps working.
-cp "$TARGET/capslockx" "$APP/Contents/MacOS/clx"
+copy_program "$TARGET/capslockx" "$APP/Contents/MacOS/clx"
 for b in clx-agent clx-prompt clx-media; do
-    [ -x "$TARGET/$b" ] && cp "$TARGET/$b" "$APP/Contents/MacOS/$b"
+    [ -x "$TARGET/$b" ] && copy_program "$TARGET/$b" "$APP/Contents/MacOS/$b"
 done
-[ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$APP/Contents/MacOS/clx-ocr"
+[ -x "$OCR_BIN" ] && copy_program "$OCR_BIN" "$APP/Contents/MacOS/clx-ocr"
 
-# Skills (agent system prompt) — read-only, resolved via ../skills from the exe.
-cp -R "$ROOT/skills/." "$APP/Contents/skills/"
+# Skills (agent system prompt) — read-only, resolved via ../skills from the exe. Taken from
+# the last commit: an editor or the Finder may have left something private in the folder.
+git archive HEAD skills | tar -xf - -C "$APP/Contents"
 
 # ── 4. Does it start on another Mac? ─────────────────────────────────────────
 CLX="$APP/Contents/MacOS/clx"
@@ -184,7 +201,8 @@ codesign --verify --deep --strict "$APP" && echo "[pkg] signature OK"
 BASE="$APP_NAME-$VERSION-macos-$ARCH"
 echo "[pkg] zipping…"
 rm -f "$DIST/$BASE.zip"
-ditto -c -k --keepParent "$APP" "$DIST/$BASE.zip"
+# Only the files: access lists can name the user, and the times would show the time zone.
+TZ=UTC ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$APP" "$DIST/$BASE.zip"
 
 echo "[pkg] building installer .pkg…"
 pkgbuild --install-location /Applications \
@@ -192,9 +210,15 @@ pkgbuild --install-location /Applications \
     --identifier "$APP_ID" \
     --version "$VERSION" \
     "$DIST/$BASE.pkg" >/dev/null
+# pkgbuild notes the name of the user. Pack the same files again without it.
+PKG_FILES="$DIST/pkg"
+rm -rf "$PKG_FILES"
+pkgutil --expand "$DIST/$BASE.pkg" "$PKG_FILES"
+rm "$DIST/$BASE.pkg"
+( cd "$PKG_FILES" && xar --compression none --distribution -cf "$DIST/$BASE.pkg" ./* )
 
 # Cleanup intermediates.
-rm -rf "$ICONSET"
+rm -rf "$ICONSET" "$PKG_FILES"
 
 echo
 echo "[pkg] done — artifacts in dist/:"
