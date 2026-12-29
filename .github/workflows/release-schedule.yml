@@ -176,12 +176,14 @@ jobs:
         if: steps.promote.outputs.ok != 'false'
         run: |
           channel="${{ steps.what.outputs.channel }}"
+          # Beta tags have to be left out for prod: HEAD is a beta tag at this point,
+          # and against that one there is never anything new.
           if [ "$channel" = "prod" ]; then
-            pattern='v[0-9]*.[0-9]*.[0-9]*'
+            which=(--match 'v[0-9]*' --exclude '*-*')
           else
-            pattern='v*-beta.*'
+            which=(--match 'v*-beta.*')
           fi
-          last="$(git describe --tags --abbrev=0 --match "$pattern" 2>/dev/null || true)"
+          last="$(git describe --tags --abbrev=0 "${which[@]}" 2>/dev/null || true)"
           if [ -z "$last" ]; then
             echo "no previous $channel tag — releasing the first one"
             echo "go=true" >> "$GITHUB_OUTPUT"
