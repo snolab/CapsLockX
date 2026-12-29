@@ -3,9 +3,14 @@
 /// Instantiate with a `Arc<dyn Platform>`, then call `on_key_event` for every
 /// (non-injected) key event from the adapter.  Returns whether to suppress the
 /// event or let it pass through to the application.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use crate::key_code::{KeyCode, Modifiers};
 use crate::modules::Modules;
@@ -18,11 +23,17 @@ pub enum CoreResponse {
     PassThrough,
 }
 
+/// No held key waits that long for its next repeat, also not with the slowest settings.
+const PAUSE: Duration = Duration::from_secs(5);
+
 pub struct ClxEngine {
     state: Arc<ClxState>,
     modules: Modules,
     platform: Arc<dyn Platform>,
     held_keys: Arc<Mutex<HashSet<KeyCode>>>,
+    /// The keys whose press was a command, with the time of it or of its last repeat. The rest
+    /// of what they do belongs to it.
+    command_keys: Mutex<HashMap<KeyCode, Instant>>,
     prior_key: Mutex<KeyCode>,
     trigger_key: Arc<Mutex<Option<KeyCode>>>,
     fn_acted: Arc<AtomicBool>,
@@ -55,6 +66,7 @@ impl ClxEngine {
             modules,
             platform,
             held_keys: Arc::new(Mutex::new(HashSet::new())),
+            command_keys: Mutex::new(HashMap::new()),
             prior_key: Mutex::new(KeyCode::Unknown(0)),
             trigger_key: Arc::new(Mutex::new(None)),
             fn_acted: Arc::new(AtomicBool::new(false)),
@@ -81,6 +93,9 @@ impl ClxEngine {
                 false
             }
         };
+        let is_repeat = is_repeat && !self.missed_release(code);
+        // Also for a press, because its last release may not have been seen.
+        let was_command = !is_repeat && self.forget_command(code);
 
         // ── 1b. Keep the chord flag in step with the physical key set ────────
         // The F-row layer is active exactly while BOTH triggers are down, so
@@ -163,23 +178,62 @@ impl ClxEngine {
             }
         }
 
+        // ── 3d. The release goes to who got the press ─────────────────────────
+        // Whichever key is up first. Voice would listen on for ever if it did not hear of
+        // the release of V because Space was up before it. And at the end of a word, a quick
+        // Space is often down before the last letter is up. That release is no command: for
+        // voice it is a tap on V, which starts a voice note and opens the microphone.
+        if !pressed {
+            return if was_command && self.modules.on_key_up(code) {
+                CoreResponse::Suppress
+            } else {
+                CoreResponse::PassThrough
+            };
+        }
+
         // ── 4. Non-trigger key while CLX is active ────────────────────────────
         if self.state.is_clx_active() {
-            if pressed && !is_repeat {
+            if !is_repeat {
                 self.fn_acted.store(true, Ordering::Relaxed);
                 let mods = self.compute_mods();
                 if self.modules.on_key_down(code, &mods) {
+                    let mut keys = self.command_keys.lock().unwrap();
+                    keys.insert(code, Instant::now());
                     return CoreResponse::Suppress;
                 }
-            } else if pressed && is_repeat && self.modules.is_mapped_key(code) {
+            } else if self.modules.is_mapped_key(code) {
                 // Suppress auto-repeat of mapped keys so they don't leak through.
-                return CoreResponse::Suppress;
-            } else if !pressed && self.modules.on_key_up(code) {
                 return CoreResponse::Suppress;
             }
         }
 
+        // The same for a command whose Space or CapsLock is up already.
+        if is_repeat && self.command_keys.lock().unwrap().contains_key(&code) {
+            return CoreResponse::Suppress;
+        }
         CoreResponse::PassThrough
+    }
+
+    /// Returns whether `code` was the key of a command.
+    fn forget_command(&self, code: KeyCode) -> bool {
+        self.command_keys.lock().unwrap().remove(&code).is_some()
+    }
+
+    /// A key that we take for held was pressed. If that is no repeat, somebody else got its
+    /// release, such as a program with more rights than clx on Windows. Then this ends the old
+    /// command, and the press is a new one.
+    fn missed_release(&self, code: KeyCode) -> bool {
+        match self.command_keys.lock().unwrap().get_mut(&code) {
+            Some(last) if last.elapsed() > PAUSE => {}
+            Some(last) => {
+                *last = Instant::now();
+                return false;
+            }
+            None => return false,
+        }
+        self.forget_command(code);
+        self.modules.on_key_up(code);
+        true
     }
 
     /// Ensure a key is in held_keys (inject it if missing).
@@ -199,13 +253,18 @@ impl ClxEngine {
         self.entered_from_locked.store(false, Ordering::Relaxed);
         self.state.exit_clx_mode();
         self.state.exit_fn_mode();
+        let commands = std::mem::take(&mut *self.command_keys.lock().unwrap());
+        for code in commands.into_keys() {
+            self.modules.on_key_up(code);
+        }
         self.modules.stop_all();
         eprintln!("[CLX] emergency_stop: all keys released, CLX mode off");
     }
 
-    /// Whether a CLX combo is being held, such as Space+N.
+    /// Whether a CLX combo is being held, such as Space+N. Also when only the N is left.
     pub fn is_holding(&self) -> bool {
         self.state.is_clx_active() && !self.held_keys.lock().unwrap().is_empty()
+            || !self.command_keys.lock().unwrap().is_empty()
     }
 
     /// The OS now hides key events from us, so no release will arrive for what
@@ -649,6 +708,89 @@ mod tests {
         assert_eq!(resp, CoreResponse::PassThrough);
         engine.on_key_event(KeyCode::Space, false);
         engine.on_key_event(KeyCode::A, false);
+    }
+
+    /// The end of a word and a quick Space: the Space is down before the letter is up.
+    /// Returns the answer to the release of the letter.
+    fn type_word_end(engine: &ClxEngine, letter: KeyCode) -> CoreResponse {
+        let press = engine.on_key_event(letter, true);
+        assert_eq!(press, CoreResponse::PassThrough);
+        engine.on_key_event(KeyCode::Space, true);
+        let release = engine.on_key_event(letter, false);
+        engine.on_key_event(KeyCode::Space, false);
+        release
+    }
+
+    #[test]
+    fn the_end_of_a_word_is_no_command() {
+        let (engine, platform) = engine_with_space();
+        for letter in [KeyCode::V, KeyCode::H, KeyCode::E, KeyCode::Z] {
+            let release = type_word_end(&engine, letter);
+            assert_eq!(release, CoreResponse::PassThrough, "{letter:?}");
+        }
+        // A tap on V would start a voice note.
+        let calls = platform.calls();
+        let is_space = |c: &Call| matches!(c, Call::KeyDown(KeyCode::Space) | Call::KeyUp(_));
+        assert!(calls.iter().all(is_space), "{calls:?}");
+        assert_eq!(key_taps(&platform, KeyCode::Space), 4, "the spaces arrive");
+    }
+
+    #[test]
+    fn a_command_goes_on_and_ends_after_its_space() {
+        let (engine, _platform) = engine_with_space();
+        engine.on_key_event(KeyCode::Space, true);
+        engine.on_key_event(KeyCode::H, true);
+        engine.on_key_event(KeyCode::Space, false);
+        assert!(engine.is_holding());
+        let repeat = engine.on_key_event(KeyCode::H, true);
+        assert_eq!(repeat, CoreResponse::Suppress, "it is no letter now");
+        let release = engine.on_key_event(KeyCode::H, false);
+        assert_eq!(release, CoreResponse::Suppress);
+        assert!(!engine.is_holding());
+        let next = type_word_end(&engine, KeyCode::H);
+        assert_eq!(next, CoreResponse::PassThrough);
+    }
+
+    #[test]
+    fn a_key_whose_release_was_not_seen_is_a_letter_after_a_pause() {
+        let (engine, _platform) = engine_with_space();
+        engine.on_key_event(KeyCode::Space, true);
+        engine.on_key_event(KeyCode::H, true);
+        engine.on_key_event(KeyCode::Space, false);
+        let repeat = engine.on_key_event(KeyCode::H, true);
+        assert_eq!(repeat, CoreResponse::Suppress);
+        for last in engine.command_keys.lock().unwrap().values_mut() {
+            *last -= PAUSE;
+        }
+        for pressed in [true, false] {
+            let answer = engine.on_key_event(KeyCode::H, pressed);
+            assert_eq!(answer, CoreResponse::PassThrough);
+        }
+    }
+
+    #[test]
+    fn hidden_input_ends_a_command_after_its_space() {
+        let (engine, _platform) = engine_with_space();
+        engine.on_key_event(KeyCode::Space, true);
+        engine.on_key_event(KeyCode::H, true);
+        engine.on_key_event(KeyCode::Space, false);
+        assert!(engine.input_hidden());
+        assert!(!engine.input_hidden(), "nothing is held any more");
+        let release = engine.on_key_event(KeyCode::H, false);
+        assert_eq!(release, CoreResponse::PassThrough);
+    }
+
+    #[test]
+    fn a_command_ends_also_after_a_letter_whose_release_was_not_seen() {
+        let (engine, _platform) = engine_with_space();
+        engine.on_key_event(KeyCode::H, true);
+        engine.emergency_stop(); // a password field
+        engine.on_key_event(KeyCode::Space, true);
+        engine.on_key_event(KeyCode::H, true);
+        // Otherwise the cursor would run on.
+        let release = engine.on_key_event(KeyCode::H, false);
+        assert_eq!(release, CoreResponse::Suppress);
+        engine.on_key_event(KeyCode::Space, false);
     }
 
     #[test]
