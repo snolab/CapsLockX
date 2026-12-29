@@ -1,6 +1,8 @@
 #!/bin/bash
 # Fail if a program or library in a folder needs something which another Mac may not
-# have: only macOS itself and the files in this folder are allowed.
+# have: only macOS itself and the files in this folder are allowed. Fail also if a file
+# contains the folder of this repository or the login name in a path: packages get
+# published, and nobody should see whose Mac has built them.
 #
 # Usage: scripts/check-mac-libs.sh <folder>
 set -euo pipefail
@@ -32,5 +34,11 @@ while IFS= read -r -d '' file; do
     done < <(otool -L "$file" | awk '/^\t/ {print $1}')
 done < <(find "$1" -type f -print0)
 [ "$checked" -gt 0 ] || { echo "no programs in $1" >&2; exit 1; }
+me="$(id -un)"
+while IFS= read -r file; do
+    echo "$file contains a path of this Mac" >&2
+    bad=1
+done < <(LC_ALL=C grep -rlaF -e "$(cd "$(dirname "$0")/.." && pwd)" -e "$HOME" \
+    -e "Users/$me/" -e "Users-$me-" -e "~$me/" "$1")
 [ "$bad" = 0 ] && echo "$checked files need only macOS and each other"
 exit "$bad"
