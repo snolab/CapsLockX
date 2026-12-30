@@ -10,7 +10,7 @@
 - **Voice & AI**
   - [Voice dictation (Space+V)](/README.md?id=voice-dictation-spacev)
   - [Brainstorm chat (Space+B)](/README.md?id=brainstorm-chat-spaceb)
-  - [LLM agent (`clx agent`)](/README.md?id=llm-agent-clx-agent)
+  - [Your own agent (Space+M)](/README.md?id=your-own-agent-spacem)
 
 - **Design notes per system (dev)**
   - [macOS adapter](/macos-adapter.md)

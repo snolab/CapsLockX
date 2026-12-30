@@ -27,7 +27,7 @@ Where to look first: `core/src/engine.rs` (every key event passes through it), `
 | (none) | keys, mouse and windows only. This is the default. |
 | `voice` | voice input: starts `otoji`, which recognizes the speech, and installs it if it is missing |
 | `stt` | whisper.cpp and SenseVoice, only for the test programs in `core/src/bin`; needs CMake |
-| `ai` | the parts that talk to a language model over the network: chat, agent, cloud speech to text |
+| `ai` | the parts that talk to a language model over the network: chat, cloud speech to text |
 | `local-llm` | a language model inside the program (llama.cpp); needs CMake; `-cuda`, `-vulkan` and `-metal` use the graphics chip |
 
 The macOS adapter has the feature `full`, for `voice` and `ai` together, and `stt` for one test program. The other adapters have none.
@@ -37,8 +37,8 @@ The macOS adapter has the feature `full`, for `voice` and `ai` together, and `st
 Run these in `rs/`. [ci-rust.yml](../.github/workflows/ci-rust.yml) runs the same checks.
 
 ```sh
-# Windows: makes target/release/clx.exe
-cargo build -p capslockx-windows --release
+# Windows: makes target/release/clx.exe and clx-do.exe
+cargo build -p capslockx-windows -p clx-ipc --release
 cargo build -p capslockx-windows --profile release-fast   # quicker to build, for trying things out
 cargo test -p clx-ipc -p capslockx-core -p capslockx-windows
 

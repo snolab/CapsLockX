@@ -1,5 +1,11 @@
 # CLX Agent Language — Real-Time LLM-to-Input Control System
 
+> **Gone (2026-12-30).** clx has no agent of its own any more. `CLX+M` calls the
+> agent of the user, such as Claude Code or Codex, which works with
+> [`clx-do`](../dev/clx-do.md). `clx agent`, `clx dino` and `clx observe` were
+> removed after 2.2.0-beta.8, with all code that these pages name. The pages
+> stay as notes. What follows was true before that.
+>
 > **Status (2026-12-25).** These pages are design notes, most of them from
 > March 2026. Only a small part was built. Each page starts with a line that
 > says what exists.

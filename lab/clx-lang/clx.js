@@ -9,8 +9,8 @@
  *   clx[ g ]               => { k "hi"; w 200ms; k enter }
  *
  * Pattern side is the gesture notation (lab/chord-fn-row/#notation).
- * Action side is the existing CLX agent command language (CLAUDE.md), which
- * `clx agent --exec` already runs, plus bare built-ins like `lock toggle`.
+ * Action side is the existing CLX effect language (rs/core/src/effects.rs), which
+ * `clx-do` already runs, plus bare built-ins like `lock toggle`.
  *
  * Deliberately a hand-written lexer + recursive-descent parser with spans on
  * every node: it is small enough to port to Rust line-for-line, and the
@@ -592,7 +592,7 @@
     return { kind: "Block", cmds: [one], span: one.span };
   };
 
-  // The CLX agent command language, plus bare built-ins.
+  // The CLX effect language, plus bare built-ins.
   P.command = function (inBlock) {
     var head = this.peek();
     if (head.t !== "ID") {

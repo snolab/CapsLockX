@@ -1,7 +1,7 @@
 # Agent Tool Test Matrix
 
 > **Status (2026-12-25):** test plan of March 2026 for the tools of the chat on
-> `CLX+B` (`rs/core/src/agent.rs`), which is another program than `clx agent`.
+> `CLX+B` (`rs/core/src/agent.rs`), which has nothing to do with the agents on `CLX+M`.
 > "Done" means that the tool is in the code and offered to the model. The
 > scenarios were not run again for this note. Not in the table: `js_eval`, `math_eval`, `read_file_range`,
 > `task_status`, `task_output`, `task_kill`, `task_list`, `speak` and `wait`.

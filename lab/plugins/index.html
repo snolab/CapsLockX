@@ -173,11 +173,10 @@ wf "Save" 3s                # wait for an element</code></pre>
   plugin, and CLX already has the executor for it.</p>
 </div>
 
-<p><b>Honest gap:</b> that executor currently lives only in the macOS agent
-binary (<code>clx-agent.rs</code>, <code>--exec</code>), not in
-<code>rs/core</code>, so Windows has no way to run it. Lifting it into core is
-the first piece of work, and it is worth doing regardless — it is the same
-executor the <code>.clx</code> action half needs.</p>
+<p>That executor is <code>rs/core/src/effects.rs</code>. When this page was
+written it lived only in the macOS agent binary, so Windows had no way to run
+it. It was worth lifting into core regardless — it is the same executor the
+<code>.clx</code> action half needs.</p>
 
 <h2 id="open">4 · Four questions to settle before writing code</h2>
 
@@ -237,8 +236,8 @@ program that writes effects to stdout.</p>
 <footer>
   Design note of 2026-09. The first piece of work it implies —
   lifting the effect executor out of the macOS agent binary into
-  <code>rs/core</code> — is only half done: the effects language is there, but
-  the macOS agent still has its own command reader.
+  <code>rs/core</code> — is done: it is <code>rs/core/src/effects.rs</code>. The agent
+  binary itself went on 2026-12-30.
 </footer>
 
 </div>

@@ -17,11 +17,11 @@
 > - **Password fields:** macOS switches the event tap off there. clx then releases
 >   all held keys and switches the tap on again.
 > - **Permissions:** Accessibility for the keys and windows, Screen Recording for
->   the agent and for reading the screen.
+>   pictures and for reading the texts in them.
 > - **Signing:** releases have an ad hoc signature. They are not notarized, and
 >   there is no Homebrew package.
-> - **Size:** about 17,000 lines, because window management, overlays, preferences
->   and the agent are part of it.
+> - **Size:** about 16,000 lines, because window management, overlays, preferences
+>   and reading the screen are part of it.
 >
 > **TL;DR of the plan**: macOS is achievable with ~90–95% feature parity using
 > `CGEventTap` (no root, Accessibility permission required from the user).

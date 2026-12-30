@@ -99,6 +99,7 @@ find text "$ *"</pre>
 <table>
 <tr><td><code>button "Save"</code></td><td>A role and a name. Roles are as <code>find</code> prints them, in any case. Short forms: <code>btn</code>, <code>chkbox</code>, <code>txt</code>.</td></tr>
 <tr><td><code>"Save"</code></td><td>Any role.</td></tr>
+<tr><td><code>windowbutton "Close"</code></td><td>The buttons that close, enlarge or hide the window itself. They are found only with this role, so <code>click all button "Close"</code> does not close the window.</td></tr>
 <tr><td><code>text "Saved *"</code></td><td><code>*</code> stands for any text. Otherwise the whole name has to match, with upper and lower case.</td></tr>
 <tr><td><code>button "Remove" #2</code></td><td>The second one, from top to bottom, then left to right.</td></tr>
 <tr><td><code>button "Remove" beside text "Assam"</code></td><td>The one in the same row.</td></tr>
@@ -241,9 +242,13 @@ clik button "Tips"</pre>
 <pre>clx-do 'wait text "Saved *" 10s' || echo "failed with $?"</pre>
 
 <h2 id="agents">Agents and programs</h2>
-<p>An AI agent that can run commands can operate your computer with this. It needs a version after 2.2.0-beta.8. Tick the boxes that it needs, and tell it:</p>
+<p>An AI agent that can run commands can operate your computer with this. It needs a version after 2.2.0-beta.8. Press <kbd>CapsLock</kbd>+<kbd>M</kbd> or <kbd>Space</kbd>+<kbd>M</kbd>, tick the boxes that it needs, and give it the text that you see there. Or just tell it:</p>
 <pre>Run `clx-do --skill` and follow it.</pre>
 <p>That prints a short guide: look first, act, check what happened, and ask you before anything that cannot be undone. <code>clx-do '? caps'</code> tells the agent what you have allowed.</p>
+<p>You can also call it. The agent runs <code>clx-do --listen</code> for that, and watches it. The same keys then print a line there:</p>
+<pre>$ clx-do --listen --once "Claude"
+2026-12-30 14:32:05  CLX+M pressed, in front: "Safari"</pre>
+<p>Without <code>--once</code> it does not end, and prints a line for each call. A script of yours can use that too.</p>
 <p>With <code>--json</code> each line gives one JSON object, and says by a <code>code</code> why it failed:</p>
 <pre>$ clx-do --json 'click button "Save" 5s'
 {"line":1,"ok":true,"ms":412,"elements":[{"role":"Button","name":"Save","x":803,"y":214,"frame":[763,202,80,24]}]}
@@ -298,7 +303,6 @@ end</pre>
 <ul>
   <li>Write a line in double quotes, and the names in it in single ones: <code>clx-do "click button 'Save'"</code>. PowerShell drops double quotes within an argument. Put lines with a <code>$</code> into a file and use <code>-f</code>, because PowerShell replaces <code>$name</code> in double quotes.</li>
   <li>A program that runs as administrator can be read and clicked only if CapsLockX and <code>clx-do</code> run as administrator too.</li>
-  <li>The buttons that close, enlarge or hide the window have their own role: <code>click windowbutton "Close"</code>. So <code>click all button "Close"</code> does not close the window.</li>
   <li>After <code>--hud "text" --</code> comes a program, not a script file: <code>-- powershell -File test.ps1</code>.</li>
 </ul>
 

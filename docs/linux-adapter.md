@@ -8,7 +8,7 @@
 >
 > - **Works less than planned:** the cursor, mouse, media and F1–F12 keys are
 >   built. The window keys `Z`, `C` and `Shift+X`, the virtual desktops, the
->   clipboard, voice, chat and the agent are not. "Feature parity ~95–100%" is
+>   clipboard, voice, chat and reading the screen are not. "Feature parity ~95–100%" is
 >   the hope of the plan, not a measurement.
 > - **No hotplug:** a keyboard that is plugged in while clx runs is not picked up,
 >   and one that disconnects is lost until clx starts again.

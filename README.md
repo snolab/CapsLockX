@@ -33,7 +33,7 @@
 | `Space+1`–`9` | Windows | Switch virtual desktop (Windows; macOS, not in a release yet) |
 | `Space+V` | **AI** | Voice dictation (macOS, installs [otoji](https://github.com/snomiao/otoji) if you say yes) |
 | `Space+B` | **AI** | Brainstorm chat overlay (macOS, needs [Ollama](https://ollama.com)) |
-| `Space+M` | **AI** | Agent mode: shows a message only for now, use `clx agent` (macOS) |
+| `Space+M` | **AI** | Call your own AI agent, or see how to connect one (macOS, Windows; not in a release yet) |
 | `Space+CapsLock` (chord) | — | Lock into CLX mode until tapped again; while both are held, `1`–`0`, `-`, `=` are F1–F12 |
 | `Esc` | — | Dismiss overlays |
 
@@ -95,7 +95,7 @@ See [docs/installation.md](./docs/installation.md) for the portable zip, permiss
 
 ## AI features
 
-These work only on a Mac, with the app from the `.pkg` or `.zip` file. [Privacy](./docs/privacy.md) says what each feature sends.
+`Space+V` and `Space+B` work only on a Mac, with the app from the `.pkg` or `.zip` file. [Privacy](./docs/privacy.md) says what each feature sends.
 
 ### `Space+V` — Voice dictation
 
@@ -109,32 +109,26 @@ The speech is recognized on your Mac by [otoji](https://github.com/snomiao/otoji
 
 Ask a question, and the answer appears in an overlay panel. It needs [Ollama](https://ollama.com) running on your Mac; cloud keys from Preferences are not used yet. The answer is also read aloud by a cloud voice, so its text leaves your Mac. The history is kept between sessions only if you tick "Keep histories".
 
-### `clx agent` — LLM agent
+### `Space+M` — your own agent
 
-`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.2 you must also have saved Preferences once; later versions take the key from Preferences too.
+CapsLockX has no AI agent of its own. It works together with yours: Claude Code, Codex, or any other that can run commands. On macOS and Windows, not in a release yet.
 
-Describe a task; the agent reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates the UI via the CLX command language:
+1. Press `Space+M`, copy the text that you see, and paste it into your agent.
+2. Tick what it may do: type and click, read the front window, take pictures of it. Nothing is allowed at first, and the icon has an orange dot while something is.
+3. While the agent waits for it, `Space+M` calls it to what you have in front of you. When it no longer does, the window comes again.
 
-```
-k a              tap key 'a'
-k c-c            Ctrl+C   (s=shift, c=ctrl, a=alt, w=cmd; macOS w=Cmd)
-k "text"         type a string
-m 400 300 c      move mouse to (400, 300) + click
-wf "Save" 3s     wait up to 3 s for "Save" in the AX tree
-scan ID x y w h dark>N { k key }   60 Hz pixel reflex
-```
-
-The app installs no `clx` command, so use `/Applications/CapsLockX.app/Contents/MacOS/clx` instead of `clx`. `Ctrl+C` stops the agent.
+The agent uses `clx-do`, and your own scripts can too:
 
 ```bash
-clx agent --tree                    # AX tree of frontmost app
-clx agent --prompt "open notes and write today's date"
-clx dino                            # auto-play Chrome Dino
-clx observe                         # screenshot + Gemini Vision description
-clx ocr                             # Apple Vision OCR (needs Python with pyobjc-framework-Vision)
+clx-do find                                                # what is in the front window
+clx-do 'click button "Save" 5s' 'wait text "Saved*" 10s'   # by the names on the screen
+clx-do 'capture to "window.png"'                           # a picture of it
+clx-do --listen "my script"                                # prints a line for each Space+M
 ```
 
-In a source checkout, the system prompt is editable at [`skills/clx-agent/SKILL.md`](./skills/clx-agent/SKILL.md) — no rebuild needed.
+If your terminal does not find `clx-do`, [this](./docs/installation.md#the-commands-clx-and-clx-do) helps.
+
+[The manual](https://capslockx.com/clx-lang/) has examples that run in the page.
 
 ---
 
@@ -147,6 +141,7 @@ rs/
     src/modules/           edit, mouse, media, voice, brainstorm, agent, window_manager, virtual_desktop
     src/platform.rs        Platform trait — adapters implement this
     src/llm_client.rs      multi-provider streaming (Gemini, OpenAI, Anthropic, Ollama, MLX)
+  ipc/                     clx-do: scripts and agents use the running CapsLockX with it
   adapters/
     macos/                 CGEventTap hook + CGEventPost output + AppKit FFI
     linux/                 evdev hook + uinput output
@@ -156,7 +151,6 @@ lib/
   otoji/                   voice/STT/TTS engine (submodule)
   capslockx.com/           landing site (submodule)
 docs/                      docsify site, mirrored to snolab.github.io/CapsLockX
-skills/clx-agent/          agent system prompt + tool docs (editable at runtime in a checkout)
 ```
 
 ---
@@ -197,10 +191,10 @@ It needs the [permission rule](./docs/installation.md#linux) for the keyboard an
 ### Windows
 
 ```powershell
-cd rs && cargo build -p capslockx-windows --release
+cd rs && cargo build -p capslockx-windows -p clx-ipc --release
 ```
 
-Binary: `rs/target/release/clx.exe`.
+Binaries: `rs/target/release/clx.exe`, and `clx-do.exe` beside it.
 
 ---
 

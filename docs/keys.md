@@ -103,9 +103,10 @@ After an F-key, CLX mode stays locked when both triggers come up. Tap one of the
 | `V` | voice input | – | hold it to type what you say, tap it for live subtitles. It needs [otoji](https://github.com/snomiao/otoji) and offers to install it | – |
 | `B` | chat with a local model | – | needs [Ollama](https://ollama.com) | – |
 | Shift + `B` | delete the chat history | – | yes | – |
-| `M` | agent mode | – | shows a message only, use `clx agent` | – |
+| `M` | call your own [AI agent](README.md#your-own-agent-spacem) | shows how to connect one if there is none; not in a release yet | the same | – |
+| Shift + `M` | show how to connect an agent | not in a release yet | not in a release yet | – |
 
-On a Mac, take the app from the `.pkg` or `.zip` file for these keys. The `.tar.gz` has no voice and no chat, and in the `.dmg` the chat cannot ask for your question. More in [Overview](README.md).
+On a Mac, take the app from the `.pkg` or `.zip` file for `V` and `B`. The `.tar.gz` has no voice and no chat, and in the `.dmg` the chat cannot ask for your question. More in [Overview](README.md).
 
 ## CapsLockX itself
 

@@ -24,7 +24,7 @@ Version 2.1.2 (2026-12-30) is the newest stable release for Windows, macOS and L
 | | Setup window for the permissions | macOS, 2.2 beta |
 | **Voice** | `V` with the separate program [otoji](https://github.com/snomiao/otoji), subtitles on the screen, voice notes | macOS app |
 | **Chat** | `B`: questions to a local model through [Ollama](https://ollama.com), with history, web search, a calculator (Woxi) and JavaScript; the answer is read aloud | macOS app |
-| **Agent** | `clx agent`: reads the window, asks Google Gemini, presses keys and moves the mouse | macOS app |
+| **Agent** | `M` calls your own AI agent, such as Claude Code or Codex, or shows how to connect one. It works with `clx-do`, see below | Windows and macOS, not in a release yet |
 | **Extensions** | `clx plugin <program>`: a program prints commands, CapsLockX performs them | Windows, 2.2 beta; macOS in the code, not tried yet |
 | | `.js` scripts, and typed triggers such as `#dpw#` | Windows, 2.2 beta |
 | | Calculate the selected text with `=` and `-` | Windows and macOS, 2.2 beta |
@@ -34,7 +34,6 @@ What is not finished in these parts:
 
 - **Linux:** up to 2.2.0-beta.8, digits, `Esc` and punctuation keys cannot be typed while CapsLockX runs. That is repaired in the code, but not in a release yet. There is no Preferences window, no tray icon and no window keys.
 - **Own key bindings:** the built-in keys win, and they use nearly every key, so your own binding for a key does not fire. Typed triggers work, if Shift stays down from the first `#` to the last.
-- **Agent key `M`:** it only shows a message. The command `clx agent` works.
 - **Chat:** keys for cloud models can be saved, but the chat does not use them.
 - **Browser version:** the WebAssembly build has been broken since 2026-03.
 

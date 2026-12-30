@@ -72,9 +72,9 @@ All of them are in **System Settings → Privacy & Security**.
 |---|---|
 | Accessibility | always. CapsLockX cannot see or press keys without it. |
 | Microphone | only for voice input. macOS asks when you speak for the first time. It names CapsLockX, although [otoji](https://github.com/snomiao/otoji) opens the microphone, because CapsLockX starts otoji. |
-| Screen Recording | only for pictures and `? ocr` of `clx-do`, for `clx agent`, `clx observe` and `clx ocr`, and for voice input if a language model improves its text: it is told what is on the screen |
+| Screen Recording | only for pictures and `? ocr` of `clx-do`, for `clx ocr`, and for voice input if a language model improves its text: it is told what is on the screen |
 
-If you run one of these commands in a terminal, macOS asks for the permission of your terminal app.
+If you run `clx ocr` in a terminal, macOS asks for the permission of your terminal app. For `clx-do` it is always CapsLockX that needs it.
 
 Newer versions of macOS use other names for Accessibility:
 
@@ -90,10 +90,10 @@ After an update of CapsLockX the permission may be lost, because macOS ties it t
 
 ### The commands `clx` and `clx-do`
 
-The one-line install adds the command `clx`, and after 2.2.0-beta.8 also [`clx-do`](https://capslockx.com/clx-lang/) for scripts and AI agents. The `.pkg` and the `.zip` do not. With them, use the full path for commands such as `clx agent`:
+The one-line install adds the command `clx`, and after 2.2.0-beta.8 also [`clx-do`](https://capslockx.com/clx-lang/) for scripts and AI agents. The `.pkg` and the `.zip` do not. With them, use the full path:
 
 ```bash
-/Applications/CapsLockX.app/Contents/MacOS/clx agent --tree
+/Applications/CapsLockX.app/Contents/MacOS/clx --help
 ```
 
 `clx ocr` also needs Python 3 with the package `pyobjc-framework-Vision`.
@@ -149,8 +149,8 @@ cd CapsLockX
 ./scripts/setup-mac.sh
 
 # Windows
-cd rs && cargo build -p capslockx-windows --release
-# Binary: rs/target/release/clx.exe
+cd rs && cargo build -p capslockx-windows -p clx-ipc --release
+# Binaries: rs/target/release/clx.exe, and clx-do.exe beside it
 
 # Linux
 cd rs && cargo build -p capslockx-linux --release

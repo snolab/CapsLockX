@@ -10,6 +10,8 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 
 - **You decide what programs may do:** `clx-do` types, clicks and reads the screen for scripts and AI agents only after you have ticked it in Preferences, under "Agents and scripts". In 2.2.0-beta.4 to beta.8 every program could type and click, so tick it once if you use that. While one of the first three boxes is ticked, the icon has an orange dot, and the menu can turn all of it off. While the screen of a Mac or of Windows is locked, nothing is typed or read.
 - **`clx-do 'capture to "a.png"'`:** a picture of the front window, of one element, or of a part, for scripts and AI agents. It has its own box in Preferences, and pictures of the whole screen another one. An orange frame shows each time what was taken. `? ocr` now sees only the front window too, unless that last box is ticked. On macOS and Windows.
+- **`M` calls your own AI agent:** CapsLock+M or Space+M tells Claude Code, Codex, or any other agent that can run commands to look at what you have in front of you. If none waits for that, a window shows what to give to your agent, and what it may do. The agent hears you with `clx-do --listen`, which prints a line each time, for a script of yours too. On macOS and Windows.
+- **Removed on macOS:** `clx agent` and `clx observe`, which sent the screen to Google Gemini, and `clx dino`. Your own agent does that now, with `clx-do`.
 - **`clx-do --json`:** one JSON object for each line, with a code that says why something failed, and `clx-do --json -` to write a line and read its result, in turn. `clx-do --skill` prints a short guide to give to an AI agent, and `clx-do '? caps'` tells what works and what is allowed. `clx --help` mentions all of it.
 - **`clx-do`:** a failed line ends a script that is given as arguments or as a file, also if it has only keys and pointer lines. Lines on stdin go on as before.
 - **macOS and Linux:** `clx-do` comes with CapsLockX there too.
@@ -30,9 +32,8 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 - **Fixed on macOS:** a capital letter typed with the right Shift key no longer stops Space from working as a trigger. The same happened after another program had sent a shortcut.
 - **macOS:** otoji's icon no longer comes when CapsLockX starts. It comes when you use voice input or open its settings, and goes 30 seconds after a voice note has ended. It stays if you started otoji yourself, and one that an older CapsLockX has started stays until you quit it.
 - **Fixed on macOS:** `Z` no longer starts again too early when a window has a bubble such as "Restore pages?", and `C` leaves bubbles, find bars and dialogs where they are.
-- **macOS:** `clx agent` and `clx observe` take the Gemini key from Preferences too. Without a Gemini key they stop and say so.
 - **Fixed for Intel Macs, not tried on one yet:** the chat window and the key map should no longer end the program.
-- **Fixed:** the web search of the chat also works with Chinese and Japanese words, and a long agent log with such text no longer stops the display.
+- **Fixed:** the web search of the chat also works with Chinese and Japanese words.
 
 ### [2.1.2](https://github.com/snolab/CapsLockX/releases/tag/v2.1.2) (2026-12-30)
 
