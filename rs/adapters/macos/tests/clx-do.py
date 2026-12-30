@@ -9,8 +9,10 @@ whatever starts it needs the Accessibility permission. Quit your own clx first: 
 cannot run.
 """
 
+import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +32,15 @@ if CommandLine.arguments[1] == "colour" {
         var parts = [Int](repeating: 0, count: 4)
         picture.getPixel(&parts, atX: numbers[i], y: numbers[i + 1])
         print(parts[0], parts[1], parts[2])
+    }
+    exit(0)
+}
+// The windows on top of everything, as clx shows them for a moment.
+if CommandLine.arguments[1] == "signs" {
+    let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
+    for window in all where window["kCGWindowLayer"] as! Int == 1000 {
+        let place = window["kCGWindowBounds"] as! [String: Double]
+        print(place["X"]!, place["Y"]!, place["Width"]!, place["Height"]!)
     }
     exit(0)
 }
@@ -175,6 +186,58 @@ def colours(picture, frame, *points):
     return [tuple(map(int, line.split())) for line in said.splitlines()]
 
 
+def signs():
+    """The places of what clx shows on top of everything now."""
+    said = subprocess.run([f"{home}/window", "signs"], capture_output=True, text=True, check=True)
+    return [tuple(map(float, line.split())) for line in said.stdout.splitlines()]
+
+
+def press_m(shift=False):
+    """As by hand: CapsLock, which comes to clx as F18, and M while it is down."""
+    quartz = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    make = quartz.CGEventCreateKeyboardEvent
+    make.restype = ctypes.c_void_p
+    make.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    quartz.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    quartz.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    caps, m, shift_key = 79, 46, 56
+    keys = [(caps, True), (m, True), (m, False), (caps, False)]
+    if shift:
+        keys = [(shift_key, True), *keys, (shift_key, False)]
+    for key, down in keys:
+        event = make(None, key, down)
+        quartz.CGEventSetFlags(event, 0x20000 if shift and (key, down) != (shift_key, False) else 0)
+        quartz.CGEventPost(0, event)
+        time.sleep(0.06)
+
+
+def notes():
+    """The heights of those with words. A frame can still be there, from the last picture."""
+    return [height for *_, height in signs() if height < 80]
+
+
+def comes(what, seconds=10):
+    """The first answer that is not empty."""
+    until = time.time() + seconds
+    while not (got := what()) and time.time() < until:
+        time.sleep(0.05)
+    return got
+
+
+def agents():
+    return do("? caps")[0][-1]["data"]["agents"]
+
+
+def visible():
+    """What one can read in the window in front, and where. Those of clx have no names."""
+    items = do("? ocr")[0][-1].get("data", {}).get("items", [])
+    return {it["text"]: (it["cx"], it["cy"]) for it in items}
+
+
+def shows(what, text):
+    check(what, comes(lambda: any(text in it for it in visible()), 15) or visible(), True)
+
+
 class Stream:
     """`clx-do --json -`: write a line, read an object."""
 
@@ -197,7 +260,7 @@ with open(f"{home}/window.swift", "w") as source:
     source.write(WINDOW)
 subprocess.run(["xcrun", "swiftc", "-o", f"{home}/window", f"{home}/window.swift"], check=True)
 
-window = patch = None
+window = patch = agent = None
 log = open(f"{home}/clx.log", "w+")
 clx = subprocess.Popen([f"{PROGRAMS}/capslockx", "-f"], stdout=log, stderr=log, env=env)
 try:
@@ -338,12 +401,75 @@ wait text "Details" 5s""",
     stream.program.stdin.close()
     check("the stream ends", stream.program.wait(10), 1)
 
+    # -- The user calls an agent
+    calls = f"{home}/calls.log"
+
+    def listen(*how):
+        with open(calls, "a") as into:
+            command = [f"{PROGRAMS}/clx-do", "--listen", *how, "Test agent"]
+            return subprocess.Popen(command, stdout=into, env=env)
+
+    def called():
+        """What has come since the last look, without the time."""
+        with open(calls) as file:
+            lines = file.read().splitlines()
+        open(calls, "w").close()
+        return [re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  ", "", line) for line in lines]
+
+    allow(read=True, act=True, capture=True)
+    press_m()
+    shows("without one, clx shows how to connect one", "No agent is connected yet")
+    check("a window of clx itself is not for programs", end("find"), "no_window")
+    taken = do(f'capture to "{picture}"')[0][-1]
+    check("but one can see it", taken.get("window"), "Connect an agent")
+    x, y = visible().get("Copy", (0, 0))
+    goes_well("what to give to it can be copied", f"m {x} {y}\nclick")
+    shows("and the button says so", "Copied")
+    copied = subprocess.run(["pbpaste"], capture_output=True, text=True).stdout
+    wanted = f'\n{PROGRAMS}/clx-do --listen --once "your name"\n'
+    check("all of it", wanted in copied or copied, True)
+    agent = listen()
+    shows("it shows who has come", "Connected: Test agent")
+    agent.kill()
+    shows("and who has left", "Test agent does not listen now")
+    press_m()
+    goes_well("the same keys close it, and the last app goes on", 'wait button "Save" 10s')
+
+    agent = listen()
+    check("clx knows who listens", comes(agents), ["Test agent"])
+    press_m()
+    pressed = 'CLX+M pressed, in front: "window"'
+    check("the agent hears it", comes(called), [pressed])
+    check("and the user sees that", len(comes(notes, 2)), 1)
+    allow()
+    press_m()
+    check("without a look at the screen", comes(called), ["CLX+M pressed"])
+    agent.kill()
+    check("it has left", comes(lambda: not agents()), True)
+    agent = listen("--once")
+    check("another one", comes(agents), ["Test agent"])
+    allow(read=True, act=True)
+    press_m()
+    check("hears it too", comes(called), [pressed])
+    check("and ends", agent.wait(10), 0)
+    check("its note goes", comes(lambda: not notes()), True)
+    press_m()
+    check("it is at work now, and the user sees that", len(comes(notes, 2)), 1)
+    check("and nothing else", do('assert window "clx-do test"')[1], 0)
+    allow(read=True, act=True, capture=True)
+    press_m(shift=True)
+    shows("with Shift it always shows", "Connect")
+    press_m(shift=True)
+    goes_well("and goes again", 'wait button "Save" 10s')
+    goes_well("a window has buttons of its own", 'click windowbutton "Close"')
+    check("it is gone", do('wait not window "clx-do test" 5s')[1], 0)
+
     # -- Without clx
     clx.terminate()
     clx.wait(15)
     check("and clx-do says so", do("? ping")[1], 2)
 finally:
-    for program in (window, patch, clx):
+    for program in (window, patch, agent, clx):
         if program and program.poll() is None:
             program.kill()
     log.seek(0)

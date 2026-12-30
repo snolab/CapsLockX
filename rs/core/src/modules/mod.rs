@@ -235,7 +235,7 @@ impl Modules {
             return true;
         }
 
-        // Heavy modules (LLM/voice/agent) — isolated with catch_unwind.
+        // Heavy modules (LLM/voice) — isolated with catch_unwind.
         // A panic here logs an error but does NOT crash the core.
         if safe_call("agent", || self.agent.on_key_down(key, mods)) {
             return true;
@@ -263,9 +263,6 @@ impl Modules {
             return true;
         }
 
-        if safe_call("agent", || self.agent.on_key_up(key)) {
-            return true;
-        }
         if safe_call("brainstorm", || self.brainstorm.on_key_up(key)) {
             return true;
         }

@@ -2,7 +2,7 @@
 
 use crate::access::{Access, Allowed};
 use crate::key_code::KeyCode;
-use crate::platform::{ArrangeMode, Area, Front, MouseButton, Platform, PttTrayState, Scene};
+use crate::platform::{Area, ArrangeMode, Front, MouseButton, Platform, PttTrayState, Scene};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -43,6 +43,8 @@ pub enum Call {
     ToggleDarkMode,
     Restart,
     ShowTaken(Area),
+    ShowNote(String),
+    IntroduceAgents { may_close: bool },
 }
 
 pub struct MockPlatform {
@@ -174,6 +176,12 @@ impl Platform for MockPlatform {
     }
     fn show_taken(&self, area: Area) {
         self.log(Call::ShowTaken(area));
+    }
+    fn show_note(&self, text: &str) {
+        self.log(Call::ShowNote(text.into()));
+    }
+    fn introduce_agents(&self, may_close: bool) {
+        self.log(Call::IntroduceAgents { may_close });
     }
     fn read_tree(&self) -> Result<String, String> {
         Ok("tree".into())

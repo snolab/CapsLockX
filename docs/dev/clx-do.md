@@ -13,6 +13,7 @@ clx-do '? pos'                          # prints: 400 300
 clx-do -i                               # a prompt, goes on after a mistake
 clx-do --json -                         # for programs: a line in, a JSON object out
 clx-do --skill                          # a short guide to give to an AI agent
+clx-do --listen --once "name"           # ends when the user presses CLX+M
 ```
 
 `clx do …` and `clx run <file>` do the same from the main binary, which is
@@ -94,6 +95,28 @@ A failure has a `code`, which stays the same when the wording of `why` changes:
 
 They are in `rs/ipc/src/code.rs`. Add new ones there, and do not change the meaning of one.
 
+## When the user calls an agent
+
+`CLX+M` calls the agent that listens. If none does, it shows how to connect one: a text to
+copy, the switches, and who has come. Shift+M always shows that.
+
+- `clx-do --listen "name"` asks `? call <since> name` and waits. The answer comes when the user
+  presses the keys, or after 20 seconds without data, so that each side notices when the other
+  is gone. Then it writes one line and asks again. With `--once` it ends, after a `? ping`.
+- A call counts as heard when the next line comes from the client, and that is after it has
+  written its own. So clx notices a `clx-do` that has ended or hangs, and calls the agent that
+  came before it, or shows how to connect one. It does not notice when nobody reads the line.
+- After a call with `--once` the agent is at work for up to two minutes: until it listens again,
+  the keys only say that it was called already.
+- The agent that came last is called first. `<since>` is when the client was started, in seconds
+  since 1970, so the order stays when clx is started anew. `? caps` has all names under `agents`,
+  and under `last_agent` the one that listened last, if none does now.
+- It needs no switch. Without "read the screen" the agent does not learn what is in front.
+- The plain line names the app and not the title of the window: that can be text by
+  anybody, and the line comes to an agent as if from the user.
+
+It is in `rs/core/src/calls.rs`, `rs/core/src/modules/agent.rs` and `rs/ipc/src/listen.rs`.
+
 ## The manual
 
 <https://capslockx.com/clx-lang/> teaches the language. Its source is `docs/clx-lang/`, and
@@ -111,7 +134,8 @@ socket adds queries:
 | Query | Answer |
 |---|---|
 | `? ping` | daemon version |
-| `? caps` | what works here and what is allowed, as JSON: `act`, `points`, `read`, `ocr`, `capture`, `whole_screen` are `ok` or say why not |
+| `? caps` | what works here and what is allowed, as JSON: `act`, `points`, `read`, `ocr`, `capture`, `whole_screen` are `ok` or say why not; `agents` are the names of those that listen, `last_agent` the one that did |
+| `? call`, `? call <since> name` | for `clx-do --listen`: waits until the user presses `CLX+M`, up to 20 seconds. `at` and `until` (ms since 1970), `app` and `window` in front, as JSON |
 | `? pos` | pointer, `x y` |
 | `? mode` | the mode that counts for this connection |
 | `? tree` | controls and texts of the front window, as JSON |
@@ -134,7 +158,7 @@ clx-do 'type inputbox "Search" with "water bottle"'
 
 - `find`, `click` with an element, `type`, `wait`, `assert`, `if`, `repeat`, `print`
   and `fail` never reach clx. `clx-do` performs them with `? tree`, `m`, `click` and
-  `k`, so netcat, plugins and `clx agent` do not know them.
+  `k`, so netcat and plugins do not know them.
 - From the first of them on, a failed line ends the script, also on stdin. What
   follows was written for a window that is not there.
 - A file and arguments are checked to the end before the first line is performed.

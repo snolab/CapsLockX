@@ -25,7 +25,6 @@ The filter leaves out old large files. The download is then about 15 MB and not 
 | `docs/` | the pages for users; `docs/dev/` and `docs/agent/` are notes for developers |
 | `lab/` | design notes and small tools as web pages. `bun lab/serve.ts` shows them on `http://localhost:4550/lab/`. |
 | `scripts/` | setup, packaging and test scripts |
-| `skills/` | the system prompt of `clx agent` |
 | `lib/` | other repositories (submodules). The build does not need them. |
 | `Core/`, `Modules/`, `Tools/`, `Data/` | CapsLockX 1.x in AutoHotkey, for Windows. It still works, but new functions go into `rs/`. |
 
@@ -36,7 +35,7 @@ You need [Rust](https://rustup.rs). [rs/README.md](rs/README.md) has every comma
 | System | Build | Test, in `rs/` |
 |---|---|---|
 | macOS | `./scripts/setup-mac.sh` the first time, then `./build.sh` | `cargo test -p clx-ipc -p capslockx-core -p capslockx-macos` |
-| Windows | `cargo build -p capslockx-windows --release`, in `rs/` | `cargo test -p clx-ipc -p capslockx-core -p capslockx-windows` |
+| Windows | `cargo build -p capslockx-windows -p clx-ipc --release`, in `rs/` | `cargo test -p clx-ipc -p capslockx-core -p capslockx-windows` |
 | Linux | `cargo build -p capslockx-linux --release`, in `rs/` | `cargo test -p clx-ipc -p capslockx-core -p capslockx-linux` |
 
 The two macOS scripts also start CapsLockX, and it takes over your keyboard. A new CapsLockX ends the one that is already running. Know how to stop it before you try a change: [Help](docs/help.md) says how for each system.

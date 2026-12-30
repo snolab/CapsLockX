@@ -99,10 +99,10 @@ voice = ["dep:sha2"]
 # Speech engines for the test programs above (whisper.cpp, sherpa-onnx). Not for clx itself:
 # it loads no speech model.
 stt = ["dep:whisper-rs", "dep:sherpa-rs"]
-# Cloud LLM features (brainstorm chat, agent, llm_client, cloud_stt). When
-# disabled, all outbound HTTP entry points in those modules collapse to
-# error-returning stubs (same shape as the wasm32 stubs), so Space+B/M
-# become user-visible no-ops in the "portable" variant. One exception:
+# Cloud LLM features (brainstorm chat, its tools in agent.rs, llm_client, cloud_stt).
+# When disabled, all outbound HTTP entry points in those modules collapse to
+# error-returning stubs (same shape as the wasm32 stubs), so Space+B
+# becomes a user-visible no-op in the "portable" variant. One exception:
 # `LlmConfig::from_key_and_model` still asks localhost for a server, and the
 # provider for its model list when there is a key but no model name.
 # Enabled by the "full" CLX build.

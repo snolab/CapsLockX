@@ -368,7 +368,7 @@
       <button class="key-copy" data-for="elevenlabs_api_key">Copy</button>
     </div>
     <div style="color:var(--overlay1);font-size:12px;padding:6px 0 0;">
-      So far only the Gemini key is used, by <code>clx agent</code> and <code>clx observe</code>.
+      Nothing uses these keys at the moment. The chat on <b>Space+B</b> asks Ollama on this Mac.
     </div>
   </section>
 
@@ -407,9 +407,8 @@
   <section>
     <h2>Wake Word</h2>
     <div style="color:var(--overlay1);font-size:11px;padding:0 0 8px;">
-      Always-on keyword detection. When the wake phrase is heard, CLX enables
-      Agent mode and starts a PTT segment automatically — like "Hey Siri"
-      for the computer agent. Requires a sherpa-onnx KWS model on disk.
+      Always-on keyword detection. When the wake phrase is heard, CLX starts
+      voice input as if you held Space+V. Requires a sherpa-onnx KWS model on disk.
     </div>
     <div style="margin-bottom:10px;">
       <label><input type="checkbox" id="wake_word_enabled"> Enable wake-word listener</label>

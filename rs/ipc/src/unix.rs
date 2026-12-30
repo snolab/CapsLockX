@@ -1,9 +1,11 @@
 //! Unix socket transport.
 
 use crate::{Conn, Endpoint};
+use std::ffi::{c_int, c_void};
 use std::fs;
 use std::io;
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
@@ -24,6 +26,21 @@ impl Conn for UnixStream {
     }
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(limit)
+    }
+    fn peer_finished(&self) -> bool {
+        // Std has this for TCP only.
+        extern "C" {
+            fn recv(socket: c_int, into: *mut c_void, size: usize, how: c_int) -> isize;
+        }
+        const PEEK: c_int = 0x2;
+        const NOW: c_int = if cfg!(target_os = "linux") {
+            0x40
+        } else {
+            0x80
+        };
+        let mut byte = 0u8;
+        let into = std::ptr::addr_of_mut!(byte).cast();
+        (unsafe { recv(self.as_raw_fd(), into, 1, PEEK | NOW) }) == 0
     }
 }
 

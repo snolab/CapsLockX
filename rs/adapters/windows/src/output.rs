@@ -60,6 +60,17 @@ const WM_CLOSE: u32 = 0x0010;
 /// Mouse buttons this process holds down, one bit per [`MouseButton`].
 static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
+/// Puts a text on the clipboard, and tells whether it is there. Another program can have the
+/// clipboard for a moment.
+pub fn copy(text: &str) -> bool {
+    (0..5).any(|before| {
+        std::thread::sleep(Duration::from_millis(before * 30));
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(text))
+            .is_ok()
+    })
+}
+
 /// Let go of every button this process holds. A press outlives its process.
 pub fn release_held_buttons() {
     let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
@@ -425,8 +436,8 @@ impl Platform for WinPlatform {
 
     fn open_preferences(&self) {
         // Space+, toggles: pressing it again closes the window instead of
-        // stacking another one. The tray menu still uses open_prefs_window().
-        crate::toggle_prefs_window();
+        // stacking another one. The tray menu still uses `open`.
+        crate::PREFS.toggle();
     }
 
     // ── Brainstorm (CLX+B) support ──────────────────────────────────────────
@@ -438,9 +449,7 @@ impl Platform for WinPlatform {
     }
 
     fn set_clipboard_text(&self, text: &str) {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            let _ = c.set_text(text.to_owned());
-        }
+        copy(text);
     }
 
     /// Doesn't open the clipboard, so it can't collide with the app that's
@@ -682,7 +691,18 @@ impl Platform for WinPlatform {
     }
 
     fn show_taken(&self, area: Area) {
-        crate::taken_sign::show(area);
+        crate::sign::frame(area);
+    }
+
+    fn show_note(&self, text: &str) {
+        crate::sign::note(text);
+    }
+
+    fn introduce_agents(&self, may_close: bool) {
+        match may_close {
+            true => crate::AGENTS.show_or_close(),
+            false => crate::AGENTS.open(),
+        }
     }
 
     fn read_tree(&self) -> Result<String, String> {

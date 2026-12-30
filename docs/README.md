@@ -92,13 +92,13 @@ On Linux only `X` works.
 
 ### AI features
 
-Only on a Mac, with the app from the `.pkg` or `.zip` file.
+`V` and `B` work only on a Mac, with the app from the `.pkg` or `.zip` file.
 
 | Key | Action |
 |---|---|
 | `V` | **Voice dictation** — hold to talk, tap for live subtitles. See below. |
 | `B` | **Brainstorm chat** — floating overlay with the reply of a local model. Needs [Ollama](https://ollama.com). |
-| `M` | **Agent** — shows a message only for now. Use `clx agent` in a terminal. |
+| `M` | **Your own agent** — calls it, or shows how to connect one. On macOS and Windows, not in a release yet. See below. |
 
 ### Escape valve
 
@@ -108,7 +108,7 @@ Only on a Mac, with the app from the `.pkg` or `.zip` file.
 
 ---
 
-## Voice dictation — `Space+V`
+## Voice dictation: `Space+V`
 
 Hold `Space+V` and talk: the words are typed at the cursor. Tap it for live subtitles of what you say, until the next tap. Tap it twice to type without holding the key, until the next tap.
 
@@ -116,34 +116,30 @@ Hold `Space+V` and talk: the words are typed at the cursor. Tap it for live subt
 - **Only when you speak**: CapsLockX loads no speech model itself. otoji starts with the first `Space+V` and ends 30 seconds after the last use, and the microphone closes with it. In these 30 seconds it writes nothing down, except for up to 4 seconds after live subtitles.
 - **Cloud**: only if you give otoji a key. [Privacy](privacy.md) says what is sent then.
 
-## Brainstorm chat — `Space+B`
+## Brainstorm chat: `Space+B`
 
 A floating overlay panel for quick questions without context-switching to a browser. It needs [Ollama](https://ollama.com) running on your Mac; cloud keys from Preferences are not used yet. The answer is also read aloud by a cloud voice, so its text leaves your Mac. History is kept between sessions only if you tick "Keep histories".
 
-## LLM agent — `clx agent`
+## Your own agent: `Space+M`
 
-Only on macOS. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.2 you must also have saved Preferences once; later versions take the key from Preferences too. `Ctrl+C` stops it.
+CapsLockX has no AI agent of its own. It works together with yours: Claude Code, Codex, or any other that can run commands. On macOS and Windows, not in a release yet: up to 2.2.0-beta.8 the key shows a message only.
 
-Give the agent a task in natural language; it reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates your computer via the CLX command language:
+1. Press `Space+M`, copy the text that you see, and paste it into your agent.
+2. Tick what it may do: type and click, read the front window, take pictures of it. Nothing is allowed at first, and the icon has an orange dot while something is.
+3. While the agent waits for it, `Space+M` calls it to what you have in front of you. When it no longer does, the window comes again. With Shift it always does.
 
-```
-k a              tap key 'a'
-k c-c            Ctrl+C       (s=shift, c=ctrl, a=alt, w=cmd)
-k "text"         type a string
-m 400 300 c      move mouse to (400,300) and click
-wf "Save" 3s     wait up to 3s for "Save" to appear in the AX tree
-scan ID x y w h dark>N { k key }   60 Hz pixel reflex (e.g. Chrome Dino)
-```
-
-The app installs no `clx` command, so use `/Applications/CapsLockX.app/Contents/MacOS/clx` instead of `clx`:
+The agent uses the command `clx-do`, and your own scripts can too:
 
 ```bash
-clx agent --tree                  # dump the frontmost app's accessibility tree
-clx agent --prompt "open notes and write today's date"
-clx dino                          # auto-play Chrome Dino with the pixel-scan reflex
+clx-do find                                                # what is in the front window
+clx-do 'click button "Save" 5s' 'wait text "Saved*" 10s'   # by the names on the screen
+clx-do 'capture to "window.png"'                           # a picture of it
+clx-do --listen "my script"                                # prints a line for each Space+M
 ```
 
-→ Full reference: [`docs/agent`](agent/) and the system prompt at [`skills/clx-agent/SKILL.md`](https://github.com/snolab/CapsLockX/blob/main/skills/clx-agent/SKILL.md).
+If your terminal does not find `clx-do`, [this](installation.md#the-commands-clx-and-clx-do) helps.
+
+→ [The manual](https://capslockx.com/clx-lang/) has examples that run in the page. [Privacy](privacy.md) says who gets to see what.
 
 ---
 
@@ -151,13 +147,13 @@ clx dino                          # auto-play Chrome Dino with the pixel-scan re
 
 `CapsLock` is the largest key on every keyboard, in the most ergonomic position, and almost nobody uses it for its intended purpose. CapsLockX repurposes it (and `Space`) as a chord trigger, the way `Cmd`/`Ctrl` are used for system shortcuts — but for productivity actions you actually run dozens of times per minute.
 
-The 1.x branch was an AutoHotkey script (Windows only). 2.0 is a ground-up Rust rewrite with a platform-agnostic core (`rs/core`) and per-OS adapters (`rs/adapters/{macos,linux,windows,browser}`). The Rust core also enables features the AHK version couldn't reach: voice STT, an LLM agent, and accurate physics-based mouse acceleration.
+The 1.x branch was an AutoHotkey script (Windows only). 2.0 is a ground-up Rust rewrite with a platform-agnostic core (`rs/core`) and per-OS adapters (`rs/adapters/{macos,linux,windows,browser}`). The Rust core also enables features the AHK version couldn't reach: voice STT, a way for scripts and AI agents to use the screen by the names on it, and accurate physics-based mouse acceleration.
 
 ---
 
 ## Status & roadmap
 
-CapsLockX 2.0 is in active development. macOS and Windows are available. Only macOS has voice, chat and the agent, only Windows has virtual desktops until the next release. Linux is experimental.
+CapsLockX 2.0 is in active development. macOS and Windows are available. Only macOS has voice and chat, only Windows has virtual desktops until the next release. Linux is experimental.
 
 → [Detailed roadmap & status table](Roadmap.md)
 → [Core trigger behaviors spec (2026-05-15)](2026-05-15-core-behaviors.html)

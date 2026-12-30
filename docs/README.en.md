@@ -1,4 +1,4 @@
-# CapsLockX 2.0 — Keyboard productivity + voice + LLM agent
+# CapsLockX 2.0 — Keyboard productivity + voice + your AI agent
 
 > Hold `CapsLock` or `Space` + a key. Navigate without leaving home row, dictate by voice, let an LLM drive your computer.
 
@@ -13,7 +13,7 @@ What it does:
 - **Window management** & **virtual desktops** (`Z` cycle, `X` close, `C` tile; `1`–`9` desktops, on Windows; on macOS not in a release yet)
 - **Voice dictation** (`Space+V`) — macOS only, with [otoji](https://github.com/snomiao/otoji), which it offers to install
 - **Brainstorm chat** (`Space+B`) — macOS only, a local model in an overlay, needs [Ollama](https://ollama.com)
-- **LLM agent** (`clx agent`) — macOS only: describe a task in natural language and it operates the UI for you
+- **Your own AI agent** (`Space+M`) — works with Claude Code, Codex and others, which use the computer as far as you allow it; macOS and Windows, not in a release yet
 
 Languages:
 **[English](./README.en.md)** · **[简体中文](./README.zh.md)** · **[日本語](./README.ja.md)**
@@ -24,39 +24,11 @@ Repository 🏠: <https://github.com/snolab/CapsLockX>
 
 ## Voice features
 
-See [Voice dictation](README.md#voice-dictation--spacev).
+See [Voice dictation](README.md#voice-dictation-spacev).
 
-## LLM agent
+## Your own agent
 
-The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.2 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
-
-```
-k a                  tap key 'a'
-k c-c                Ctrl+C   (s=shift, c=ctrl, a=alt, w=cmd; macOS w=Cmd)
-k "text"             type a string (with \n \t \" \\ escapes)
-m 400 300            move mouse to (400, 300)
-m 400 300 c          move + left-click
-w 200ms              wait 200 ms
-wf "Save" 3s         wait up to 3 s for "Save" to appear in the accessibility tree
-scan ID x y w h dark>N { k key }   60 Hz pixel reflex (e.g. Chrome Dino jump)
-scan_stop ID         stop a named reflex
-S screen region x y w h   set the capture region
-? screen             one-shot screenshot
-```
-
-The app installs no `clx` command, so use `/Applications/CapsLockX.app/Contents/MacOS/clx` instead of `clx`:
-
-```bash
-clx agent --tree            # dump the frontmost app's AX tree
-clx agent --exec            # execute CLX commands from stdin
-clx agent --prompt "open notes and write today's date"
-clx agent "open notes"      # shorthand
-clx dino                    # auto-play Chrome Dino with a 60 Hz pixel reflex
-clx observe                 # screenshot + Gemini Vision description
-clx ocr                     # Apple Vision OCR (full screen or region), needs Python with pyobjc-framework-Vision
-```
-
-In a source checkout, the agent system prompt is editable at [`skills/clx-agent/SKILL.md`](https://github.com/snolab/CapsLockX/blob/main/skills/clx-agent/SKILL.md) — no rebuild needed.
+See [Your own agent](README.md#your-own-agent-spacem).
 
 ---
 

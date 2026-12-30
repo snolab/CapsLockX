@@ -28,6 +28,16 @@ function Check([string]$what, $got, $want) {
     $script:failed += $what
 }
 
+# Asks until there is an answer, or for 10 seconds.
+function Wait-For([scriptblock]$what) {
+    $until = (Get-Date).AddSeconds(10)
+    do {
+        $got = & $what
+        if ($got) { return $got }
+        Start-Sleep -Milliseconds 50
+    } until ((Get-Date) -gt $until)
+}
+
 function Start-Quietly([string]$program, [string]$arguments, [bool]$talks) {
     $start = New-Object Diagnostics.ProcessStartInfo $program, $arguments
     $start.UseShellExecute = $false
@@ -83,6 +93,8 @@ function Set-Switches([bool]$act, [bool]$read, [bool]$capture, [bool]$outside) {
     $now | Add-Member -Force clx_do_read $read
     $now | Add-Member -Force clx_do_capture $capture
     $now | Add-Member -Force clx_do_whole_screen $outside
+    # For Press-M. Without it the keys would go to the window.
+    $now | Add-Member -Force use_capslock $true
     New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
     [IO.File]::WriteAllText($settings, ($now | ConvertTo-Json -Depth 20))
 }
@@ -167,15 +179,41 @@ $timer.Interval = 100
 '@
 
 Add-Type -AssemblyName System.Drawing
-# Else this counts in other pixels than clx if the display is scaled.
-$dpi = Add-Type -PassThru -Name Dpi -Namespace ClxTest -MemberDefinition @'
+$api = Add-Type -PassThru -Name Test -Namespace ClxTest -MemberDefinition @'
 [DllImport("user32.dll")]
 public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")]
+public static extern void keybd_event(byte key, byte scan, uint how, UIntPtr extra);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr FindWindowW(string kind, string title);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder into, int most);
 '@
-[void]$dpi::SetProcessDPIAware()
+# Else this counts in other pixels than clx if the display is scaled.
+[void]$api::SetProcessDPIAware()
+
+# As by hand: CapsLock, and M while it is down.
+function Press-M([switch]$Shift) {
+    $keys = (0x14, 0x3a, 0), (0x4d, 0x32, 0), (0x4d, 0x32, 2), (0x14, 0x3a, 2)
+    if ($Shift) { $keys = @(, (0x10, 0x2a, 0)) + $keys + @(, (0x10, 0x2a, 2)) }
+    foreach ($key in $keys) {
+        $api::keybd_event($key[0], $key[1], $key[2], [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 60
+    }
+}
+
+# The words that clx shows for a moment.
+function Get-Note {
+    # Not $null, of which PowerShell makes an empty title.
+    $note = $api::FindWindowW('CapsLockXNote', [NullString]::Value)
+    $text = New-Object Text.StringBuilder 200
+    if ($api::GetWindowTextW($note, $text, 200)) { "$text" }
+}
+
 $window = $null
 $clx = $null
 $stream = $null
+$agent = $null
 try {
     Set-Switches $false $false
     $clx = Start-Quietly (Join-Path $folder 'clx.exe') '' $false
@@ -333,6 +371,60 @@ assert inputbox "Name" value "by hand"
     $stream.StandardInput.Close()
     Check 'the stream ends' $stream.WaitForExit(10000) 'True'
 
+    # -- The user calls an agent
+    function Start-Listening([string]$how) {
+        Start-Quietly (Join-Path $folder 'clx-do.exe') "--listen $how `"Test agent`"" $true
+    }
+    # The next line, without the time.
+    function Get-Call {
+        $line = $agent.StandardOutput.ReadLineAsync()
+        if (-not $line.Wait(20000)) { return 'nothing within 20 seconds' }
+        $line.Result -replace '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  '
+    }
+    $names = { (Invoke-Lines '? caps').data.agents }
+    $shown = 'wait window "Connect an agent" 20s'
+    Press-M
+    Check-Lines 'without one, clx shows how to connect one' $shown
+    # It has no names for `click`.
+    $texts = Invoke-Lines "w 1s`n? ocr" | Select-Object -Last 1
+    $copy = $texts.data.items | Where-Object { $_.text -eq 'Copy' } | Select-Object -First 1
+    if ($copy) {
+        Check-Lines 'and what to copy' "m $($copy.cx) $($copy.cy)`nclick"
+        $copied = Wait-For { (Get-Clipboard) -match '--listen' }
+        $wanted = (Join-Path $folder 'clx-do.exe') -replace '\\', '/'
+        if ($wanted -match ' ') { $wanted = "`"$wanted`"" }
+        Check 'with what to give to it' "$copied" "$wanted --listen --once `"your name`""
+    } else {
+        Write-Host "     no Copy here: $($texts.why) $($texts.data.items.text -join ' | ')"
+    }
+    Press-M
+    Check-Lines 'the same keys close it' "$($shown -replace 'wait', 'wait not')`nwait button `"Save`" 5s"
+
+    $agent = Start-Listening
+    Check 'clx knows who listens' (Wait-For $names) 'Test agent'
+    Press-M
+    Check 'and the user sees who was called' (Wait-For { Get-Note }) 'Called Test agent'
+    $app = @(Invoke-Lines 'find')[-1].app
+    Check 'the agent hears it' (Get-Call) "CLX+M pressed, in front: `"$app`""
+    Set-Switches $false $false
+    Press-M
+    Check 'without a look at the screen' (Get-Call) 'CLX+M pressed'
+    $agent.Kill()
+    Check 'it has left' (Wait-For { -not (& $names) }) 'True'
+    $agent = Start-Listening '--once'
+    Check 'another one' (Wait-For $names) 'Test agent'
+    Press-M
+    Check 'hears it too' (Get-Call) 'CLX+M pressed'
+    Check 'and ends' "$($agent.WaitForExit(10000)) $($agent.ExitCode)" 'True 0'
+    Set-Switches $true $true
+    Press-M
+    $wanted = 'Test agent was called already'
+    Check 'it is at work now, and the user sees that' (Wait-For { (Get-Note) -eq $wanted }) 'True'
+    Check-Lines 'and nothing else' 'assert window "clx-do test"'
+    Press-M -Shift
+    Check-Lines 'with Shift it always shows' $shown
+    Check-Lines 'and closes as windows do' "click windowbutton `"Close`"`nwait button `"Save`" 5s"
+
     # -- Where keys would go into the password field
     if ($Lock) {
         Set-Switches $true $true
@@ -352,7 +444,7 @@ assert inputbox "Name" value "by hand"
     Invoke-Lines '? ping' | Out-Null
     Check 'and clx-do says so' $script:status 2
 } finally {
-    foreach ($program in $stream, $window, $clx) {
+    foreach ($program in $stream, $agent, $window, $clx) {
         if ($program -and -not $program.HasExited) { $program.Kill() }
     }
     if ($null -ne $before) {

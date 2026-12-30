@@ -234,11 +234,11 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
 <tr><td>tap</td><td><code>(s+c).</code>, <code>h</code></td><td>Down and straight back up. A bare key inside a body is a tap.</td></tr>
 <tr><td>nesting</td><td><code>capslock[ alt[ 4 ] ]</code></td><td>Inner pressed after outer, released before it.</td></tr>
 <tr><td>unclosed hold</td><td><code>clx[ q</code></td><td>Legal — fires on key-down with no release required (locked mode has this shape). Warned, since it's usually a missing <code>]</code>.</td></tr>
-<tr><td>action: key</td><td><code>k f1</code>, <code>k c-c</code>, <code>k a-f4</code></td><td>The agent language. Modifiers <code>c s w a</code> = ctrl shift win/cmd alt.</td></tr>
+<tr><td>action: key</td><td><code>k f1</code>, <code>k c-c</code>, <code>k a-f4</code></td><td>As in <code>clx-do</code>. Modifiers <code>c s w a</code> = ctrl shift win/cmd alt.</td></tr>
 <tr><td>action: text</td><td><code>k "hello\n"</code></td><td>Type a string; <code>\n \t \" \\</code> escapes.</td></tr>
-<tr><td>action: mouse / wait</td><td><code>m 400 300 c</code>, <code>w 200ms</code>, <code>wf "Save" 3s</code></td><td>Verbatim from <code>clx agent --exec</code>.</td></tr>
+<tr><td>action: mouse / wait</td><td><code>m 400 300 c</code>, <code>w 200ms</code>, <code>wf "Save" 3s</code></td><td><code>k</code>, <code>m</code> and <code>w</code> as in <code>clx-do</code>. <code>wf</code> was in the old <code>clx agent</code>; now it is <code>wait text "Save" 3s</code>.</td></tr>
 <tr><td>action: block</td><td><code>{ k "hi"; w 200ms; k enter }</code></td><td>Sequence of commands, <code>;</code>-separated.</td></tr>
-<tr><td>action: built-in</td><td><code>lock toggle</code>, <code>desktop move 3</code>, <code>brainstorm</code></td><td>Anything that isn't an agent verb is a built-in name plus args; resolved by the engine, not the parser.</td></tr>
+<tr><td>action: built-in</td><td><code>lock toggle</code>, <code>desktop move 3</code>, <code>brainstorm</code></td><td>Anything that isn't one of these verbs is a built-in name plus args; resolved by the engine, not the parser.</td></tr>
 </tbody></table></div>
 
 <h3>Pointer actions</h3>
@@ -265,13 +265,13 @@ footer{margin-top:3.5rem;padding-top:1.3rem;border-top:1px solid var(--line);col
 <tr><td>window-relative</td><td><code>win 10 20</code>, <code>win 50% 92%</code></td><td>Client area of the active window</td><td><span class="sev mid">needs window rect</span></td></tr>
 <tr><td>cursor-relative</td><td><code>cur +20 -5</code>, <code>cur</code></td><td>Offset from where the pointer is; bare <code>cur</code> = there</td><td><span class="sev win">exists</span> (<code>mouse_move(dx,dy)</code>)</td></tr>
 <tr><td>screen-relative</td><td><code>screen 2 50% 50%</code></td><td>A specific display <em>(draft; not parsed yet)</em></td><td><span class="sev none">not started</span></td></tr>
-<tr><td>UI element</td><td><code>@"OK"</code>, <code>@button:"Save"</code></td><td>Centre of an accessibility-tree element by name, optionally role-qualified</td><td><span class="sev mid">macOS: AX via osascript exists (agent) · Windows: needs UIA</span></td></tr>
+<tr><td>UI element</td><td><code>@"OK"</code>, <code>@button:"Save"</code></td><td>Centre of an accessibility-tree element by name, optionally role-qualified</td><td><span class="sev mid">exists for <code>clx-do</code> on macOS and Windows, not for this language yet</span></td></tr>
 <tr><td>mark</td><td><code>@here</code></td><td>A position saved with <code>mark here</code></td><td><span class="sev win">trivial</span> (engine state)</td></tr>
 </tbody></table></div>
 
 <div class="callout warn">
   <h4>Where the language is ahead of the engine</h4>
-  <p>The <code>Platform</code> trait today has <code>mouse_move(dx, dy)</code>, <code>mouse_move_to(x, y)</code> and <code>cursor_pos()</code> (the last two on macOS and Windows), plus <code>mouse_button</code> and <code>scroll_v/h</code>. There is no window rect, no screen size, and no element lookup. Even the agent's <code>m c</code> (click where the pointer is) is unimplemented in <code>clx-agent.rs</code> ("will fix with proper tracking"). <code>drag</code>, <code>md</code> and <code>mu</code> run, without modifiers or <code>x1</code>/<code>x2</code>. Of the target forms above, only absolute points and <code>cur</code> offsets run on the engine as it stands; marks are not built, but could be. The rest are honest requirements, not promises — and <code>@"element"</code> on Windows means a UI Automation client that doesn't exist yet.</p>
+  <p>The <code>Platform</code> trait today has <code>mouse_move(dx, dy)</code>, <code>mouse_move_to(x, y)</code> and <code>cursor_pos()</code> (the last two on macOS and Windows), plus <code>mouse_button</code> and <code>scroll_v/h</code>. There is no window rect, no screen size, and no element lookup. <code>drag</code>, <code>md</code> and <code>mu</code> run, without modifiers or <code>x1</code>/<code>x2</code>. Of the target forms above, only absolute points and <code>cur</code> offsets run on the engine as it stands; marks are not built, but could be. The rest are honest requirements, not promises — and <code>@"element"</code> on Windows means a UI Automation client that doesn't exist yet.</p>
 </div>
 
 <div class="callout">
@@ -314,7 +314,7 @@ DURATION  := DIGITS ( "ms" | "s" ) ;</code></pre>
 
 <div class="callout">
   <h4>The one design move that makes this cheap</h4>
-  <p>The action half is <strong>not new</strong>. <code>clx agent --exec</code> already parses and executes <code>k</code>/<code>m</code>/<code>w</code>/<code>wf</code>/<code>scan</code> (<code>parse_line</code> in <code>clx-agent.rs</code>). A <code>.clx</code> binding's right-hand side is a line of that language, so the engine can hand it to code that already exists. Only the pattern half is genuinely new — and it is the notation the recognizer already speaks.</p>
+  <p>The action half is <strong>not new</strong>. <code>clx-do</code> already parses and executes <code>k</code>/<code>m</code>/<code>w</code>/<code>click</code>/<code>drag</code> (<code>rs/core/src/effects.rs</code>). A <code>.clx</code> binding's right-hand side is a line of that language, so the engine can hand it to code that already exists. Only the pattern half is genuinely new — and it is the notation the recognizer already speaks.</p>
 </div>
 
 <h2 id="scope">3 · <code>when</code> — app-scoped bindings</h2>

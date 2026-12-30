@@ -92,19 +92,19 @@ This is a fault of the Linux version up to 2.2.0-beta.8. These keys come back wh
 - "… is off for programs": open Preferences and tick what it may do, under **Agents and scripts**. Everything there is off until you tick it. Version 2.1.2 has no `clx-do`, and in 2.2.0-beta.4 to 2.2.0-beta.8 there is only the box for reading, and typing is always allowed.
 - "clx runs as administrator" (Windows): start the script in a terminal that runs as administrator too.
 - "the screen is locked": nothing is typed or read then.
+- "this program may not connect to clx": some agents run their commands in a sandbox. Let yours run `clx-do` outside of it.
 
 `clx-do "? caps"` lists what works on your system and what you have allowed. Up to 2.2.0-beta.8 it does not know this line.
 
 ## Voice, chat or agent does nothing
 
-These parts exist only on the Mac. Take the app from the `.pkg` or `.zip` file, the other files have only some of them. Each part needs something else.
+Voice and chat exist only on the Mac. Take the app from the `.pkg` or `.zip` file, the other files have only some of them. Each part needs something else.
 
 | Key or command | Needs |
 |---|---|
 | `V` | the program [otoji](https://github.com/snomiao/otoji). If it is missing, `V` offers to install it: press `V` again while the offer is shown, or use Preferences → Voice. |
 | `B` | [Ollama](https://ollama.com), installed and running. Keys of cloud services in Preferences are not used for it. |
-| `M` | shows a message only. Use `clx agent` in a terminal. |
-| `clx agent` | a key for Google Gemini in the environment variable `GEMINI_API_KEY`. Up to 2.1.2 also saved Preferences (open them and change something once); later versions take the key from Preferences too |
+| `M` | an AI agent of your own that can run commands, such as Claude Code or Codex. If none is connected, `M` shows how to do that, on the Mac and on Windows. Up to 2.2.0-beta.8 it shows a message only. |
 
 **`V` types nothing?**
 
@@ -117,7 +117,7 @@ These parts exist only on the Mac. Take the app from the `.pkg` or `.zip` file, 
 
 **No subtitles of a video or a call?** `V` hears only the microphone. Up to 2.1.0 it also heard what the Mac plays; otoji cannot do that yet.
 
-To stop a running agent, press `Ctrl+C` in its terminal. `Esc` does not stop it.
+**To stop an agent**, use the keys of the agent, such as `Esc` or `Ctrl+C` in its terminal. **Turn Off clx-do** in the menu of the CapsLockX icon also helps: then no program can click, type or read the screen until you tick it again in Preferences.
 
 ## Where the logs are
 

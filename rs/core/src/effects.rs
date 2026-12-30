@@ -1,10 +1,10 @@
 //! The CLX effect language — parse and perform.
 //!
 //! One line, one effect. This is the action half of a `.clx` binding
-//! (`lab/clx-lang`), the thing `clx agent --exec` runs, and the contract a
-//! plugin speaks on stdout (`lab/plugins`). All three want the same executor,
-//! which is why it lives here rather than in an adapter. `clx-do` sends the same
-//! lines to a running clx over a local socket; see [`crate::control`].
+//! (`lab/clx-lang`), and the contract a plugin speaks on stdout (`lab/plugins`).
+//! Both want the same executor, which is why it lives here rather than in an
+//! adapter. `clx-do` sends the same lines to a running clx over a local socket;
+//! see [`crate::control`].
 //!
 //! ```text
 //! k enter              tap a key
@@ -196,8 +196,7 @@ fn key_by_name(name: &str) -> Option<KeyCode> {
     })
 }
 
-/// `c` `s` `a` `w` — ctrl, shift, alt, win/cmd. Left-hand keys, matching what
-/// the agent language has always injected.
+/// `c` `s` `a` `w` — ctrl, shift, alt, win/cmd. Left-hand keys, as always.
 fn modifier_by_letter(c: char) -> Option<KeyCode> {
     Some(match c {
         'c' => KeyCode::LCtrl,

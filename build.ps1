@@ -8,7 +8,8 @@ try {
     # The Slint windows are libraries inside clx.exe now. They are still
     # built as standalone binaries so the tools stay runnable on their own,
     # but nothing is staged next to clx.exe any more.
-    cargo build -p capslockx-windows -p clx-prefs-slint -p clx-prompt-slint --release
+    # clx-ipc is clx-do.exe, for scripts and agents.
+    cargo build -p capslockx-windows -p clx-ipc -p clx-prefs-slint -p clx-prompt-slint --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 } finally {
     Pop-Location
@@ -16,6 +17,16 @@ try {
 
 $CARGO_BIN = Join-Path $ROOT "rs\target\release\clx.exe"
 $CLX_BIN   = Join-Path $ROOT "clx.exe"
+
+# An agent that listens for CLX+M can be using clx-do.exe. A program that runs cannot be
+# replaced, but it can be renamed. The next start of clx deletes what is left of it.
+$CARGO_DO = Join-Path $ROOT "rs\target\release\clx-do.exe"
+$DO_BIN   = Join-Path $ROOT "clx-do.exe"
+$isNew = -not (Test-Path $DO_BIN) -or (Get-FileHash $CARGO_DO).Hash -ne (Get-FileHash $DO_BIN).Hash
+if ($isNew) {
+    if (Test-Path $DO_BIN) { Move-Item $DO_BIN ("$DO_BIN.old-" + (Get-Date -Format "yyyyMMddHHmmss")) }
+    Copy-Item $CARGO_DO $DO_BIN
+}
 
 # Skip the copy + relaunch when the binary is unchanged. Avoids needlessly
 # killing a running instance when only a doc or comment changed.

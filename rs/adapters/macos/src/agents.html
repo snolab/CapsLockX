@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Connect an agent</title>
+<style>
+  :root { --base:#1e1e2e; --box:#313244; --dim:#a6adc8; --text:#cdd6f4; --blue:#89b4fa; --green:#a6e3a1; --on:#1e1e2e; }
+  @media (prefers-color-scheme: light) {
+    :root { --base:#eff1f5; --box:#dce0e8; --dim:#5c5f77; --text:#4c4f69; --blue:#1e66f5; --green:#2f7d1f; --on:#fff; }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--base); color: var(--text); font: 14px/1.45 -apple-system, sans-serif; padding: 20px 24px; user-select: none; }
+  h1 { font-size: 19px; margin-bottom: 4px; }
+  p { color: var(--dim); font-size: 13px; }
+  /* All of it is in view, on a small screen too. */
+  main { display: grid; grid-template: "give may" auto "call may" 1fr / 562px 1fr; gap: 14px; margin-top: 14px; }
+  section { background: var(--box); border-radius: 10px; padding: 14px 16px; }
+  #give { grid-area: give; }
+  #may { grid-area: may; }
+  #call { grid-area: call; }
+  @media (max-width: 800px) {
+    main { grid-template: "give" "call" "may" / 1fr; }
+  }
+  h2 { font-size: 14px; margin-bottom: 2px; }
+  pre { background: var(--base); border-radius: 7px; padding: 10px 12px; margin-top: 10px; font: 11.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+  /* `--listen` stays in one piece; only a path that is longer than a line is broken. */
+  pre span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+  button { font: inherit; border: 0; border-radius: 7px; padding: 6px 14px; margin-top: 10px; background: var(--blue); color: var(--on); }
+  label { display: flex; align-items: baseline; gap: 6px; margin-top: 10px; }
+  input { margin: 0; position: relative; top: 1px; }
+  .about { margin-left: 18px; }
+  #remark { margin-top: 10px; }
+  .good { color: var(--green); font-weight: 600; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+  <h1>Let your agent use this Mac</h1>
+  <p>Claude Code, Codex, or any other agent that can run commands.</p>
+
+  <main>
+  <section id="give">
+    <h2>1. Give it this</h2>
+    <p>Paste it into the agent. It learns the rest from the first command.</p>
+    <pre id="prompt"></pre>
+    <button id="copy">Copy</button>
+  </section>
+
+  <section id="may">
+    <h2>What it may do</h2>
+    <p>What you turn on is for every program that runs as you. While something is on, the icon in the menu bar has a dot, and its menu can turn all of it off.</p>
+    <label><input type="checkbox" id="clx_do_act"> Let clx-do type and click</label>
+    <label><input type="checkbox" id="clx_do_read"> Let clx-do read the screen</label>
+    <label><input type="checkbox" id="clx_do_capture"> Let clx-do take pictures of the front window</label>
+    <label><input type="checkbox" id="clx_do_whole_screen"> Let clx-do see the whole screen</label>
+    <p class="about">Pictures and the texts in them, also beyond the front window. By itself this allows nothing.</p>
+    <p id="remark" hidden></p>
+  </section>
+
+  <section id="call">
+    <h2>2. Call it with CapsLock+M</h2>
+    <p id="nobody"></p>
+    <p id="connected" hidden><span class="good">✓ Connected: <span id="names"></span></span></p>
+    <p id="how" hidden></p>
+  </section>
+  </main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const send = message => webkit.messageHandlers.clx.postMessage(JSON.stringify(message));
+  const boxes = Array.from(document.querySelectorAll('input[type=checkbox]'));
+  // Called from Rust whenever something changes: what is allowed, and who listens, the one
+  // that is called first in front.
+  window.agentsState = state => {
+    $('prompt').replaceChildren(...state.prompt.trim().split(/(\s+)/).map((part, i) => {
+      if (i % 2) return part;
+      const word = document.createElement('span');
+      word.textContent = part;
+      return word;
+    }));
+    boxes.forEach(box => { box.checked = state.allowed[box.id] === true; });
+    const names = state.agents;
+    $('nobody').hidden = names.length > 0;
+    $('nobody').textContent = state.last
+      ? `${state.last} does not listen now. Tell it to wait for your call, or give the text to another agent.`
+      : 'No agent is connected yet. It shows up here as soon as it listens.';
+    $('connected').hidden = $('how').hidden = names.length === 0;
+    $('names').textContent = names.join(', ');
+    $('how').textContent = 'Press CapsLock+M, or Space+M, when it should look at what you have in front of you.'
+      + (names.length > 1 ? ` That calls ${names[0]}, the last one that came.` : '');
+  };
+  // Why a switch does not work yet.
+  window.agentsRemark = text => {
+    $('remark').hidden = !text;
+    $('remark').textContent = text || '';
+  };
+  window.agentsCopied = () => {
+    $('copy').textContent = 'Copied ✓';
+    clearTimeout(window.copyTimer);
+    window.copyTimer = setTimeout(() => { $('copy').textContent = 'Copy'; }, 1500);
+  };
+  $('copy').onclick = () => send({ cmd: 'agents_copy' });
+  boxes.forEach(box => box.onchange = () => send({ cmd: 'agents_set', key: box.id, on: box.checked }));
+  send({ cmd: 'agents_ready' });
+</script>
+</body>
+</html>

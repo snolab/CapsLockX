@@ -1,5 +1,7 @@
 # Local Multimodal Agent Models — Full Comparison
 
+> **Gone (2026-12-30).** clx has no agent of its own any more, see [README](README.md).
+>
 > **Status (2026-12-25):** survey of 2026-04-23. None of these models is
 > connected to `clx agent`, which talks to Gemini only. Sizes, scores and
 > speeds come from the linked sources of that time and were not measured here.

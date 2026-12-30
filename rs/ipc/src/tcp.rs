@@ -8,25 +8,58 @@ use crate::{Conn, Endpoint};
 use std::collections::hash_map::RandomState;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) type Stream = TcpStream;
+/// One socket, however many have a part in it. `TcpStream::try_clone` makes another one, and on
+/// Windows every program gets that which this one starts. So the connection would stay open when
+/// this one has ended (rust-lang/rust#70719).
+#[derive(Clone)]
+pub(crate) struct Stream(Arc<TcpStream>);
 
-impl Conn for TcpStream {
+impl Read for Stream {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(into)
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(from)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+impl Conn for Stream {
     fn duplicate(&self) -> io::Result<Self> {
-        self.try_clone()
+        Ok(self.clone())
     }
     fn finish_writing(&self) -> io::Result<()> {
-        self.shutdown(Shutdown::Write)
+        self.0.shutdown(Shutdown::Write)
     }
     fn peer_gone(&self) -> bool {
         false
     }
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(limit)
+        self.0.set_read_timeout(limit)
+    }
+    fn peer_finished(&self) -> bool {
+        // A read does not block now either, which is why only the thread that reads may ask.
+        let look = || {
+            self.0.set_nonblocking(true)?;
+            let seen = self.0.peek(&mut [0]);
+            self.0.set_nonblocking(false)?;
+            seen
+        };
+        match look() {
+            Ok(count) => count == 0,
+            Err(e) => e.kind() != io::ErrorKind::WouldBlock,
+        }
     }
 }
 
@@ -47,7 +80,7 @@ pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_nodelay(true)?;
     stream.write_all(format!("auth {token}\n").as_bytes())?;
-    Ok(stream)
+    Ok(Stream(Arc::new(stream)))
 }
 
 pub(crate) struct Listener {
@@ -75,7 +108,7 @@ impl Listener {
     pub(crate) fn accept(&self) -> io::Result<Stream> {
         let (stream, _) = self.listener.accept()?;
         stream.set_nodelay(true)?;
-        Ok(stream)
+        Ok(Stream(Arc::new(stream)))
     }
 
     pub(crate) fn token(&self) -> Option<&str> {

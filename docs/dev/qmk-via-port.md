@@ -30,7 +30,7 @@ is the most promising direction.
 | CapsLockX Module | Why it can't move to firmware |
 |---|---|
 | `CLX-Brainstorm` (Space+B LLM chat) | Needs HTTPS, JSON, multi-MB streaming. No network stack on a keyboard. |
-| `CLX-Agent` (Space+M LLM controls computer) | Needs to read screen pixels, AX tree, send arbitrary input. Firmware can't see the host. |
+| `clx-do` (scripts and agents control the computer) | Needs to read screen pixels, AX tree, send arbitrary input. Firmware can't see the host. |
 | `Voice` (Space+V STT) | Needs microphone capture, ONNX/whisper inference, DSP. ~1GB models. Impossible. |
 | `WindowManager` (Z/X/C) | Needs OS window enumeration. Firmware can only send keystrokes. |
 | `VirtualDesktop` (1-9) | Same — these are *macros* of OS shortcuts; technically possible as keymap macros but the *cycle/tile* logic is host-side. |

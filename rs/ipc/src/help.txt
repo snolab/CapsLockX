@@ -8,6 +8,7 @@ usage:
   The lines are the same in all of them. A line that starts with # is a comment.
   clx-do --json ...                      results for a program, see below
   clx-do --skill                         a short guide to give to an AI agent
+  clx-do --listen ["your name"]          hears it when the user presses CLX+M, see below
   clx-do --let name=value ...            a variable for the script, see below
   clx-do --mode human ...                like a hand, for this script only, see below
   clx-do --hud "text" -- <command>...    show a "hands off" panel meanwhile, see below
@@ -19,12 +20,12 @@ needs:
     "Let clx-do take pictures of the front window"      for `capture`
     "Let clx-do see the whole screen"      for `capture` and `? ocr` beyond that window
   They count at once, without a restart. `clx-do '? caps'` tells what works here and what
-  is allowed now. Linux has only `k`, `m +10 -5`, `click`, `md`, `mu`, `scroll` and `w` yet,
-  and no preferences: there `clx --help` tells how to switch it on. `clx-do '? ping'` tells
-  the version of the clx that runs. States (on, ascending, focused, …), `fill`, `type`, `read`,
-  `click all` with several matches, and `mode=human` as a line need a clx that is as new as this
-  clx-do: `clx-do '? tree'` then has "states":true. With an older one that line fails,
-  and does nothing.
+  is allowed now. Linux has only `k`, `m +10 -5`, `click`, `md`, `mu`, `scroll`, `w` and
+  `--listen` yet, and no preferences: there `clx --help` tells how to switch it on.
+  `clx-do '? ping'` tells the version of the clx that runs. States (on, ascending,
+  focused, …), `fill`, `type`, `read`, `click all` with several matches, and `mode=human`
+  as a line need a clx that is as new as this clx-do: `clx-do '? tree'` then has
+  "states":true. With an older one that line fails, and does nothing.
 
 start here:
   Lines that name an element look at the FRONT window, not at your terminal's
@@ -52,6 +53,10 @@ elements:
                          prints them, in any case. Leave it out to match any role.
                          What `find` prints after the name does not belong to it.
                          Short: btn = button, chkbox = checkbox, txt = text
+                         The buttons that close, enlarge or hide the window itself are
+                         found only with their role: windowbutton "Close".
+                         The windows of CapsLockX itself have no elements for clx-do,
+                         only `? ocr` and `capture` see what is in them
   "Connected *"          * stands for any text: this is a prefix, "*CPU*" contains.
                          Otherwise the whole name must match, upper and lower case
                          too. Write \* for a star, \" or \' for a quote
@@ -126,7 +131,8 @@ conditions, each also with `not` in front:
                          fill. `mixed` is a checkbox that is neither on nor off
                          If it is not there, that is
                          an error, except for `wait`, which goes on waiting
-  app "name"             window "title"    what is in front; * works here too
+  app "name"             window "title"    what is in front; * works here too. With
+                         no window in front, `not window "title"` is true
   $name is "text"        what a variable holds; * works here too. Not for `wait`
 
   wait CONDITION [10s]   goes on as soon as it is true. The time is only the limit:
@@ -200,6 +206,21 @@ for programs and agents:
          refused  no_effect  interrupted  locked  not_allowed  no_permission
          not_supported  bad_line  skipped  not_running  lost  failed
   `clx-do --skill` tells what to do about each of them.
+
+when the user calls an agent:
+  clx-do --listen --once "your name"     waits until the user presses CLX+M (CapsLock+M or
+                                         Space+M), prints a line, and ends:
+      2026-12-30 14:32:05  CLX+M pressed, in front: "Safari"
+  clx-do --listen "your name"            stays, and prints a line each time
+  clx-do --listen "your name" >> calls.log         for whatever watches a file. The call
+                                         counts as heard, whether or not anybody reads it
+  clx-do --json --listen "your name"
+      {"ok":true,"event":"clx+m","at":"2026-12-30T14:32:05","app":"Safari","window":"Tea"}
+      `app` and `window` are there only if clx-do may read the screen. Listening itself needs
+      no switch. If clx is started anew, it goes on with that one. Of several agents the one
+      that came last is called, and if it does not take the call within 3 seconds, the one
+      before it. If none listens, CLX+M shows the user how to connect one, and with Shift it
+      does so always (macOS and Windows). `clx-do '? caps'` tells in `agents` who listens.
 
 while a person is at the computer:
   clx-do --hud "sorting the list" -- ./test.sh
@@ -277,8 +298,6 @@ on Windows:
   administrator can be read and clicked only if clx runs as administrator too, and
   then clx-do has to as well. Write it with the hyphen: clx.exe has no console.
   A button that stays pressed, and a tab, can be on and off as a checkbox can.
-  The buttons that close, enlarge or hide the window itself have the role
-  WindowButton, and are found only with it: click windowbutton "Close".
   After `--hud "text" --` comes a program. For a script name what runs it:
       -- powershell -File test.ps1          -- cmd /c test.cmd
   PowerShell replaces $name in "double" quotes. Put lines with a $ into a file (-f).

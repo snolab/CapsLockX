@@ -1,6 +1,5 @@
 //! Wake-word listener — spawns `otoji kws` as an always-on child process
-//! and reacts to `{"type":"wake"}` JSON lines by enabling agent mode and
-//! starting a PTT segment.
+//! and reacts to `{"type":"wake"}` JSON lines by starting a PTT segment.
 //!
 //! Mic ownership stays in otoji: CLX never opens cpal itself for this
 //! path. The KWS otoji and the sensevoice otoji run side-by-side —
@@ -210,11 +209,10 @@ impl Drop for WakeWordListener {
     }
 }
 
-/// Fire the wake reaction: enable agent mode, press PTT, then watch VAD
+/// Fire the wake reaction: press PTT, then watch VAD
 /// for end-of-utterance and release. `max_hold_ms` caps total hold time
 /// in case VAD never goes silent (background noise, speaker noise).
 fn trigger_wake(ptt: Arc<PttSession>, max_hold_ms: u64) {
-    super::agent::enable_agent_mode();
     // Pre-arm VAD so `release_when_silent` measures silence relative to
     // *now*, not whatever stale value (often 0) lives in the atomic from
     // before the wake. Without this, the very first wake after >1.2s of
