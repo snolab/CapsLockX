@@ -1,6 +1,7 @@
 pub mod acc_model;
 #[cfg(test)]
 mod acc_model_test;
+pub mod access;
 pub mod agent;
 pub mod audio_capture;
 pub mod bindings;

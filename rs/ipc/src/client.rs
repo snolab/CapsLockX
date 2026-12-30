@@ -1,29 +1,86 @@
 //! `clx-do`: send lines, print answers, exit.
 
+use crate::answers;
+use crate::code::Code;
 use crate::repl::{Heard, Repl};
-use crate::run::{Link, Run, Stop};
+use crate::run::{Link, Refusal, Run, Stop};
 use crate::script::{assignment, settings, Mistake, Parser, Step, Variables};
 use crate::{transport, Conn, Endpoint};
 use std::io::{self, BufRead, IsTerminal, Write};
 
-const OK: i32 = 0;
-const FAILED: i32 = 1;
-const NOT_RUNNING: i32 = 2;
+pub(crate) const OK: i32 = 0;
+pub(crate) const FAILED: i32 = 1;
+pub(crate) const NOT_RUNNING: i32 = 2;
 /// The time of a `wait` or `click … 5s`, or the tries of a `repeat`, ran out.
 const RAN_OUT: i32 = 3;
 /// sysexits' EX_USAGE, so a typo is never mistaken for "clx is not running".
 const USAGE: i32 = 64;
+pub(crate) const BAD_LINE: i32 = USAGE;
 
-fn usage(prog: &str) -> String {
-    // The name of a setting stays as it is.
-    let setting = "Let clx-do read the screen";
-    HELP.split(setting)
-        .map(|part| part.replace("clx-do", prog))
-        .collect::<Vec<_>>()
-        .join(setting)
+/// The exit status of a script that ended so.
+pub(crate) fn status_of(stop: &Stop) -> i32 {
+    match stop {
+        Stop::Failed | Stop::Lost(_) => FAILED,
+        Stop::BadLine => BAD_LINE,
+        Stop::RanOut => RAN_OUT,
+    }
+}
+
+/// `text`, which speaks of `clx-do`, for a program of another name.
+fn as_called(text: &str, prog: &str) -> String {
+    // The names of the settings stay as they are.
+    let setting = "Let clx-do ";
+    let parts: Vec<_> = text.split(setting).collect();
+    let parts: Vec<_> = parts.iter().map(|t| t.replace("clx-do", prog)).collect();
+    parts.join(setting)
 }
 
 const HELP: &str = include_str!("help.txt");
+/// For an agent: how to work with this, short, in the form that agents keep such guides.
+const SKILL: &str = include_str!("skill.md");
+
+/// cmd knows only double quotes, and Windows PowerShell drops them within an argument.
+#[cfg(windows)]
+macro_rules! first_line {
+    () => {
+        "  clx-do \"click button 'Save'\""
+    };
+}
+#[cfg(not(windows))]
+macro_rules! first_line {
+    () => {
+        "  clx-do 'click button \"Save\"'"
+    };
+}
+
+/// What `clx --help` says about it, on every system.
+pub const ABOUT: &str = if cfg!(target_os = "linux") {
+    "\
+OPERATE THIS COMPUTER BY A SCRIPT OR AN AGENT:
+  clx-do 'k c-c' 'm +40 0'         keys, text and pointer movement in the running CapsLockX.
+                                   On Linux it cannot see the screen or go to a point yet
+  clx-do '? caps'                  what works here, and what is allowed now
+  clx-do --json -                  one line in, one JSON result out, for programs
+  clx-do --help                    the whole language
+  It is off at first. To let programs do that, put {\"clx_do_act\": true} into the file
+  ~/.config/CapsLockX/config.json"
+} else {
+    concat!(
+        "\
+OPERATE THIS COMPUTER BY A SCRIPT OR AN AGENT, by the names of what is on the screen:
+",
+        first_line!(),
+        "    find, click, fill, read and wait in the running CapsLockX
+  clx-do -f steps.clx              lines from a file        clx-do -     as they come on stdin
+  clx-do -i                        a prompt, to try one line after the other
+  clx-do \"? caps\"                  what works here, and what is allowed now
+  clx-do --json -                  one line in, one JSON result out, for programs
+  clx-do --skill                   a short guide to give to your agent
+  clx-do --help                    the whole language
+  You decide what programs may do that way: Preferences, \"Let clx-do …\". All of it is off
+  at first."
+    )
+};
 
 /// `clx run <file>`: the same as `clx do -f <file>`.
 pub fn cli_run(prog: &str, args: &[String]) -> i32 {
@@ -38,53 +95,93 @@ pub fn cli_run(prog: &str, args: &[String]) -> i32 {
 }
 
 /// The whole command line tool. Returns the exit status.
-pub fn cli(prog: &str, args: &[String]) -> i32 {
-    if let [flag, rest @ ..] = args {
-        if flag == "--hud" {
-            return under_hud(prog, rest);
+pub fn cli(prog: &str, given: &[String]) -> i32 {
+    // Known before the rest is understood: a program waits for an object also then.
+    let json = given.iter().any(|arg| arg == "--json");
+    let misused = |why: String| {
+        match json {
+            true => {
+                let refusal = Refusal::new(Code::BadLine, why);
+                let _ = writeln!(io::stdout(), "{}", answers::refused(None, &refusal));
+            }
+            false => eprintln!("{prog}: {why}"),
         }
-    }
-    let (start, args) = match flags(args) {
-        Ok(found) => found,
-        Err(why) => {
-            eprintln!("{prog}: {why}");
-            return USAGE;
-        }
+        USAGE
     };
-    if let [flag] = args {
-        if flag == "-i" {
-            return at_a_prompt(prog, start);
+    let failed = |why: String| {
+        match json {
+            true => {
+                let refusal = Refusal::new(Code::Failed, why);
+                let _ = writeln!(io::stdout(), "{}", answers::refused(None, &refusal));
+            }
+            false => eprintln!("{prog}: {why}"),
         }
-    }
+        FAILED
+    };
+    let (start, args) = match flags(given) {
+        Ok(found) => found,
+        Err(why) => return misused(why),
+    };
     let source = match args {
-        [flag] if flag == "-h" || flag == "--help" => {
-            let _ = writeln!(io::stdout(), "{}", usage(prog));
+        [flag, rest @ ..] if flag == "--hud" => {
+            let before = &given[..given.len() - args.len()];
+            return match under_hud(prog, before, rest) {
+                Ok(status) => status,
+                Err(Hud::Misused(why)) => misused(why),
+                Err(Hud::Failed(why)) => failed(why),
+            };
+        }
+        [flag] if flag == "-i" && !json => return at_a_prompt(prog, start),
+        [flag, ..] if flag == "-h" || flag == "--help" => {
+            let _ = writeln!(io::stdout(), "{}", as_called(HELP, prog));
+            return OK;
+        }
+        [flag] if flag == "--skill" => {
+            // What stands in front is for the agent that keeps it, and has its own rules.
+            let (head, guide) = SKILL.split_once("\n---\n").unwrap_or_default();
+            let _ = write!(io::stdout(), "{head}\n---\n{}", as_called(guide, prog));
+            return OK;
+        }
+        [flag] if flag == "-V" || flag == "--version" => {
+            let _ = writeln!(io::stdout(), "clx-do {}", env!("CARGO_PKG_VERSION"));
             return OK;
         }
         [] if io::stdin().is_terminal() => {
-            eprintln!("{}", usage(prog));
+            if json {
+                return misused(format!(
+                    "there is nothing to do; as in: {prog} --json 'find', or --json - for \
+                     lines from stdin"
+                ));
+            }
+            eprintln!("{}", as_called(HELP, prog));
             return USAGE;
         }
         [] => Ok(Source::Stream(Box::new(io::stdin().lock()))),
         [dash] if dash == "-" => Ok(Source::Stream(Box::new(io::stdin().lock()))),
         [flag, path] if flag == "-f" => match std::fs::read(path) {
-            Ok(text) => Source::whole(&text, &start.variables),
-            Err(e) => {
-                eprintln!("{prog}: {path}: {e}");
-                return FAILED;
-            }
+            Ok(text) => Source::whole(&as_utf8(text), &start.variables),
+            Err(e) => return failed(format!("{path}: {e}")),
         },
         [flag, ..] if flag.starts_with('-') => {
-            eprintln!("{}", usage(prog));
-            return USAGE;
+            let why = match (flag.as_str(), json) {
+                ("-i", true) => "`-i` is for people; for a program it is `--json -`".into(),
+                ("-i" | "-f" | "-" | "--skill" | "-V" | "--version", _) => {
+                    format!("`{flag}` does not fit with what follows")
+                }
+                _ => format!("there is no `{flag}`"),
+            };
+            return misused(format!("{why}. `{prog} --help` shows what there is"));
         }
         [first, ..] if first == "cfg" => Source::whole(args.join(" ").as_bytes(), &start.variables),
         // `click` alone would click wherever the pointer is.
         [first, second, ..] if first == "click" && !is_line(second) => {
-            eprintln!(
-                "{prog}: put the whole line in quotes, as in: {prog} 'click Button \"Save\"'"
-            );
-            return USAGE;
+            let line = match cfg!(windows) {
+                true => "\"click button 'Save'\"",
+                false => "'click button \"Save\"'",
+            };
+            return misused(format!(
+                "put the whole line in quotes, as in: {prog} {line}"
+            ));
         }
         // Everything else is one line per argument.
         lines => {
@@ -95,69 +192,86 @@ pub fn cli(prog: &str, args: &[String]) -> i32 {
                 .flat_map(names as fn(&String) -> Vec<_>)
                 .collect();
             if let Some(name) = start.variables.keys().find(|name| !used.contains(name)) {
-                eprintln!(
-                    "{prog}: ${name} is given, but no line has it. In PowerShell and sh, a line \
-                     with ${name} has to be in single quotes"
-                );
-                return USAGE;
+                return misused(format!(
+                    "${name} is given, but no line has it. In PowerShell and sh, a line with \
+                     ${name} has to be in single quotes"
+                ));
             }
             Source::whole(lines.join("\n").as_bytes(), &start.variables)
         }
     };
+    let (out, err) = (&mut io::stdout(), &mut io::stderr());
     let source = match source {
         Ok(source) => source,
         Err(mistake) => {
-            let _ = complain(&mut io::stderr(), prog, &mistake);
+            let _ = match json {
+                true => writeln!(out, "{}", answers::mistaken(&mistake)),
+                false => complain(err, prog, &mistake),
+            };
             return USAGE;
         }
     };
-
-    let stream = match connect(prog) {
-        Ok(stream) => stream,
-        Err(status) => return status,
-    };
-    let (out, err) = (&mut io::stdout(), &mut io::stderr());
-    converse(stream, start, source, out, err, prog)
+    match (reach(), json) {
+        (Ok(stream), true) => {
+            let again = || transport::connect(&Endpoint::from_env()?);
+            answer(stream, start, source, out, again)
+        }
+        (Ok(stream), false) => converse(stream, start, source, out, err, prog),
+        (Err(refusal), true) => {
+            let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+            unreached(&refusal)
+        }
+        (Err(refusal), false) => {
+            eprintln!("{prog}: {}", refusal.why);
+            unreached(&refusal)
+        }
+    }
 }
 
-/// To the clx that runs, or says why not and gives the exit status.
-fn connect(prog: &str) -> Result<transport::Stream, i32> {
-    let endpoint = Endpoint::from_env().map_err(|e| {
-        eprintln!("{prog}: {e}");
-        NOT_RUNNING
-    })?;
+/// The clx that runs, or why not.
+fn reach() -> Result<transport::Stream, Refusal> {
+    let endpoint =
+        Endpoint::from_env().map_err(|e| Refusal::new(Code::NotRunning, e.to_string()))?;
     transport::connect(&endpoint).map_err(|e| {
         if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
-            eprintln!(
-                "{prog}: clx runs as administrator — run this from an administrator terminal"
-            );
-            return FAILED;
+            let why = "clx runs as administrator — run this from an administrator terminal";
+            return Refusal::new(Code::NoPermission, why);
         }
-        eprintln!("{prog}: clx is not running, or predates `clx-do` — start it with `clx`");
-        eprintln!("{prog}: {}: {e}", endpoint.path.display());
-        NOT_RUNNING
+        let why = "clx is not running, or predates `clx-do` — start it with `clx`";
+        let path = endpoint.path.display();
+        Refusal::new(Code::NotRunning, format!("{why} ({path}: {e})"))
     })
+}
+
+fn unreached(refusal: &Refusal) -> i32 {
+    match refusal.code {
+        Code::NotRunning => NOT_RUNNING,
+        _ => FAILED,
+    }
 }
 
 /// `-i`: reads a line, performs it, and goes on after a mistake.
 fn at_a_prompt(prog: &str, start: Start) -> i32 {
-    let link = match connect(prog).map(Link::new) {
+    let link = match reach().map(Link::new) {
         Ok(Ok(link)) => link,
         Ok(Err(e)) => {
             eprintln!("{prog}: {e}");
             return FAILED;
         }
-        Err(status) => return status,
+        Err(refusal) => {
+            eprintln!("{prog}: {}", refusal.why);
+            return unreached(&refusal);
+        }
     };
     let (mut out, mut err) = (io::stdout(), io::stderr());
     let mut run = Run::new(link, &mut out, &mut err, prog);
     run.variables = start.variables;
-    if let Some(Ok(Err(why))) = start.mode.as_deref().map(|mode| run.set_mode(mode)) {
-        eprintln!("{prog}: {why}");
+    if let Some(Ok(Err(refusal))) = start.mode.map(|mode| run.set_mode(&mode)) {
+        eprintln!("{prog}: {}", refusal.why);
         return FAILED;
     }
     let again = || transport::connect(&Endpoint::from_env()?);
-    let mut repl = Repl::new(run, start.mode, again);
+    let mut repl = Repl::new(run, again);
     let person = io::stdin().is_terminal();
     if person {
         eprintln!(
@@ -197,12 +311,16 @@ pub(crate) struct Start {
     pub variables: Variables,
 }
 
-/// `--mode human --kbd=laptop --mousemode trackpad` in front, also `--speed`, and
-/// `--let name=value`.
+/// `--mode human --kbd=laptop --mousemode trackpad` in front, also `--speed`,
+/// `--let name=value` and `--json`.
 fn flags(mut args: &[String]) -> Result<(Start, &[String]), String> {
     let mut found = Vec::new();
     let mut variables = Variables::new();
     while let Some(flag) = args.first().and_then(|a| a.strip_prefix("--")) {
+        if flag == "json" {
+            args = &args[1..];
+            continue;
+        }
         if flag == "let" {
             let given = args.get(1).and_then(|text| assignment(text));
             variables.extend([given.ok_or("write `--let name=value`")?]);
@@ -222,14 +340,29 @@ fn flags(mut args: &[String]) -> Result<(Start, &[String]), String> {
             args = args.get(1..).unwrap_or_default();
         }
     }
-    let mode = settings(&found.join(" ")).transpose()?;
-    Ok((Start { mode, variables }, args))
+    let start = Start {
+        mode: settings(&found.join(" ")).transpose()?,
+        variables,
+    };
+    Ok((start, args))
 }
 
-/// `--hud "text" -- command…`, or `--hud "text"` and arguments of this program.
-fn under_hud(prog: &str, args: &[String]) -> i32 {
+/// Why nothing was started under a panel.
+enum Hud {
+    Misused(String),
+    Failed(String),
+}
+
+/// `--hud "text" -- command…`, or `--hud "text"` and arguments of this program, of which
+/// some can come `before` it.
+fn under_hud(prog: &str, before: &[String], args: &[String]) -> Result<i32, Hud> {
     let command = match args {
         [text, dashes, program, rest @ ..] if dashes == "--" && !text.starts_with('-') => {
+            if let Some(flag) = before.first() {
+                return Err(Hud::Misused(format!(
+                    "`{flag}` is for {prog} and not for the program after `--`"
+                )));
+            }
             let mut command = std::process::Command::new(program);
             command.args(rest);
             Ok((text, command))
@@ -238,13 +371,14 @@ fn under_hud(prog: &str, args: &[String]) -> i32 {
             std::env::current_exe().map(|this| {
                 let mut command = std::process::Command::new(this);
                 // `clx do` is this program as well.
-                command.args(prog.split(' ').skip(1)).arg(first).args(rest);
+                command.args(prog.split(' ').skip(1)).args(before);
+                command.arg(first).args(rest);
                 (text, command)
             })
         }
         _ => {
-            eprintln!("usage: {prog} --hud \"what happens\" -- <command>...");
-            return USAGE;
+            let usage = format!("usage: {prog} --hud \"what happens\" -- <command>...");
+            return Err(Hud::Misused(usage));
         }
     };
     #[cfg(any(target_os = "macos", windows))]
@@ -255,10 +389,7 @@ fn under_hud(prog: &str, args: &[String]) -> i32 {
     let status: Result<i32, String> = command.map_err(|e| e.to_string()).and_then(|_| {
         Err("`--hud` works on macOS and Windows only so far, so nothing was started".into())
     });
-    status.unwrap_or_else(|why| {
-        eprintln!("{prog}: {why}");
-        FAILED
-    })
+    status.map_err(Hud::Failed)
 }
 
 /// An argument that can stand for itself, and is not the rest of a `click`.
@@ -287,6 +418,16 @@ impl Source {
     }
 }
 
+/// `>` in Windows PowerShell writes UTF-16, with a mark in front.
+pub(crate) fn as_utf8(file: Vec<u8>) -> Vec<u8> {
+    let Some(text) = file.strip_prefix(b"\xff\xfe") else {
+        return file;
+    };
+    let units = text.as_chunks().0.iter();
+    let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+    String::from_utf16_lossy(&units).into_bytes()
+}
+
 fn complain(err: &mut dyn Write, prog: &str, mistake: &Mistake) -> io::Result<()> {
     let Mistake { line, text, why } = mistake;
     writeln!(err, "{prog}: line {line}: {why}: {text}")?;
@@ -313,23 +454,24 @@ pub(crate) fn converse<S: Conn>(
     run.variables = start.variables;
     let mut status = OK;
     let ready = match start.mode.map(|mode| run.set_mode(&mode)).transpose() {
-        Ok(Some(Err(why))) => {
-            let _ = writeln!(run.err, "{prog}: {why}");
+        Ok(Some(Err(refusal))) => {
+            let _ = writeln!(run.err, "{prog}: {}", refusal.why);
             Err(Stop::Failed)
         }
         Ok(_) => Ok(()),
         Err(e) => Err(Stop::Lost(e)),
     };
     let ended = ready.and_then(|()| match source {
-        Source::Whole(steps) => run.steps(&steps),
+        Source::Whole(steps) => {
+            run.strict = true;
+            run.steps(&steps)
+        }
         Source::Stream(mut input) => stream_steps(&mut run, &mut *input, &mut status),
     });
     let ended = ended.and_then(|()| Ok(run.out.flush()?));
     match ended {
         Ok(()) if status == OK && !run.all_ok => status = FAILED,
         Ok(()) => {}
-        Err(Stop::Failed) => status = FAILED,
-        Err(Stop::RanOut) => status = RAN_OUT,
         Err(Stop::Lost(e)) => {
             let answered = run.link.answered;
             let _ = writeln!(
@@ -338,7 +480,46 @@ pub(crate) fn converse<S: Conn>(
             );
             return FAILED;
         }
+        Err(stop) => status = status_of(&stop),
     }
+    run.link.finish();
+    status
+}
+
+/// The same with `--json`. `again` makes a new connection after a failure.
+pub(crate) fn answer<S: Conn>(
+    stream: S,
+    start: Start,
+    source: Source,
+    out: &mut dyn Write,
+    again: impl FnMut() -> io::Result<S>,
+) -> i32 {
+    let lost = |out: &mut dyn Write, e: io::Error| {
+        let refusal = Refusal::new(Code::Lost, format!("the connection to clx ended: {e}"));
+        let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+        FAILED
+    };
+    let link = match Link::new(stream) {
+        Ok(link) => link,
+        Err(e) => return lost(out, e),
+    };
+    let (mut nowhere, mut nobody) = (io::sink(), io::sink());
+    let mut run = Run::new(link, &mut nowhere, &mut nobody, "");
+    run.variables = start.variables;
+    match start.mode.map(|mode| run.set_mode(&mode)).transpose() {
+        Ok(Some(Err(refusal))) => {
+            let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+            return FAILED;
+        }
+        Ok(_) => {}
+        Err(e) => return lost(out, e),
+    }
+    let status = match source {
+        Source::Whole(steps) => answers::whole(&mut run, &steps, out),
+        Source::Stream(mut input) => answers::stream(&mut run, &mut *input, out, again),
+    };
+    // An error is about stdin or stdout: there is nobody left to tell it.
+    let status = status.unwrap_or(FAILED);
     run.link.finish();
     status
 }

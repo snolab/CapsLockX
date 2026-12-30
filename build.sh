@@ -112,8 +112,9 @@ PLIST
 # attach to the CapsLockX entry. The grant survives a rebuild only when signed
 # with the certificate from scripts/setup-dev-signing.sh.
 # New files again, for a clx that runs from this app.
-rm -f "$DEV_APP/Contents/MacOS/clx" "$DEV_APP/Contents/MacOS/clx-ocr"
+rm -f "$DEV_APP/Contents/MacOS/clx" "$DEV_APP/Contents/MacOS/clx-do" "$DEV_APP/Contents/MacOS/clx-ocr"
 cp "$CLX_BIN" "$DEV_APP/Contents/MacOS/clx"
+cp "$ROOT/clx-do" "$DEV_APP/Contents/MacOS/clx-do"
 # clx looks for the OCR helper beside itself.
 [ -x "$OCR_BIN" ] && cp "$OCR_BIN" "$DEV_APP/Contents/MacOS/clx-ocr"
 "$ROOT/scripts/dev-sign.sh" "$DEV_APP" "$DEV_ID"

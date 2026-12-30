@@ -5,8 +5,8 @@
 //! decides to suppress.
 //!
 //! No self-inject detection is required: uinput creates a separate device
-//! node from the grabbed physical keyboard, so hook threads never read back
-//! their own output.
+//! node from the grabbed physical keyboard, and `find_keyboards` leaves that one
+//! out, so hook threads never read back their own output.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use once_cell::sync::Lazy;
 use capslockx_core::{ClxEngine, CoreResponse};
 
 use crate::key_map::evdev_key_to_keycode;
-use crate::output::{passthrough, LinuxPlatform};
+use crate::output::{passthrough, LinuxPlatform, NAME};
 
 // ── Engine (created once on first use) ───────────────────────────────────────
 
@@ -50,9 +50,11 @@ pub fn install_hooks() {
 
 // ── Keyboard enumeration ──────────────────────────────────────────────────────
 
-/// Return the paths of all input devices that advertise `KEY_CAPSLOCK`.
+/// Return the paths of all input devices that advertise `KEY_CAPSLOCK`, without our own:
+/// grabbed, it would send every key back to us and none to the system.
 fn find_keyboards() -> Vec<PathBuf> {
     evdev::enumerate()
+        .filter(|(_, dev)| dev.name() != Some(NAME))
         .filter(|(_, dev)| {
             dev.supported_keys()
                 .map_or(false, |keys| keys.contains(Key(58))) // KEY_CAPSLOCK = 58

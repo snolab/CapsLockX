@@ -106,7 +106,7 @@ fn tcp_without_the_token_performs_nothing() {
         stream.write_all(b"auth wrong\n").unwrap();
         let mut reply = String::new();
         stream.read_to_string(&mut reply).unwrap();
-        assert_eq!(reply, "err not authorised\n");
+        assert!(reply.starts_with("err no_permission: "), "{reply}");
     });
 }
 
@@ -138,7 +138,7 @@ mod prompt {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let link = Link::new(connect(&endpoint).unwrap()).unwrap();
         let run = Run::new(link, &mut out, &mut err, "t");
-        let mut repl = Repl::new(run, None, || connect(&endpoint));
+        let mut repl = Repl::new(run, || connect(&endpoint));
         let heard = lines.iter().map(|l| repl.line(l.as_bytes()).unwrap());
         let heard = heard.collect();
         drop(repl);
@@ -216,7 +216,7 @@ mod unix {
         stream.read_to_string(&mut reply).unwrap();
         assert_eq!(
             reply,
-            "ok pong\nok\nerr line is not UTF-8\nerr no such thing\n"
+            "ok pong\nok\nerr bad_line: line is not UTF-8\nerr no such thing\n"
         );
     }
 
@@ -307,6 +307,8 @@ mod unix {
     }
 }
 
+mod programs;
+
 /// Scripts against a window that is made up here.
 mod scripts {
     use crate::client::{converse, Source, Start};
@@ -317,36 +319,40 @@ mod scripts {
     use std::sync::{Arc, Mutex};
 
     /// Role, name, x, y, and more fields as JSON.
-    type Item = (&'static str, String, i64, i64, &'static str);
+    pub type Item = (&'static str, String, i64, i64, &'static str);
 
-    fn item(role: &'static str, name: &str, x: i64, y: i64) -> Item {
+    pub fn item(role: &'static str, name: &str, x: i64, y: i64) -> Item {
         (role, name.into(), x, y, "")
     }
 
     #[derive(Default)]
-    struct Window {
-        items: Vec<Item>,
-        more: &'static str,
+    pub struct Window {
+        pub items: Vec<Item>,
+        pub more: &'static str,
         /// What a click on x, y does.
-        on_click: Option<fn(&mut Vec<Item>, i64, i64)>,
-        error: Option<&'static str>,
-        looks: usize,
+        pub on_click: Option<fn(&mut Vec<Item>, i64, i64)>,
+        pub error: Option<&'static str>,
+        pub looks: usize,
         /// Called for every look, with its number.
-        on_look: Option<fn(&mut Vec<Item>, usize)>,
-        pointer: (i64, i64),
+        pub on_look: Option<fn(&mut Vec<Item>, usize)>,
+        pub pointer: (i64, i64),
         /// So far from where it was sent.
-        astray: i64,
+        pub astray: i64,
         /// An older clx, which tells neither ids nor modes.
-        old: bool,
+        pub old: bool,
         /// The field with the focus takes what is typed.
-        takes: bool,
+        pub takes: bool,
+        /// It does not know the usual keys that select everything.
+        pub old_field: bool,
+        /// Everything in the field is selected.
+        pub selected: bool,
         /// What `? mode` answers.
-        mode: String,
-        done: Vec<String>,
+        pub mode: String,
+        pub done: Vec<String>,
     }
 
     impl Window {
-        fn of(items: Vec<Item>) -> Self {
+        pub fn of(items: Vec<Item>) -> Self {
             Self {
                 items,
                 more: r#","states":true"#,
@@ -357,16 +363,24 @@ mod scripts {
         fn type_in(&mut self, line: &str) {
             let field = self.items.iter_mut().find(|i| i.4.contains("focused"));
             let field = field.expect("typed without a focus");
-            let old = field.4.split('"').nth(3).unwrap().to_owned();
-            let new = match line.strip_prefix("k \"") {
-                Some(text) => old + text.strip_suffix('"').unwrap(),
-                None if line == SELECT_ALL => String::new(),
-                None => old,
-            };
+            let mut new = field.4.split('"').nth(3).unwrap().to_owned();
+            let selected = std::mem::take(&mut self.selected);
+            let text = line.strip_prefix("k \"");
+            if selected && (text.is_some() || line == "k backspace") {
+                new.clear();
+            }
+            match text {
+                Some(text) => new += text.strip_suffix('"').unwrap(),
+                None if line == "k backspace" && !selected => drop(new.pop()),
+                None => {
+                    let way = SELECT_ALL[usize::from(self.old_field)];
+                    self.selected = way.last() == Some(&line);
+                }
+            }
             field.4 = format!(r#","value":"{new}","focused":true"#).leak();
         }
 
-        fn handle(&mut self, line: &str) -> Result<Option<String>, String> {
+        pub fn handle(&mut self, line: &str) -> Result<Option<String>, String> {
             if line == "? tree" {
                 self.looks += 1;
                 if let Some(on_look) = self.on_look {
@@ -473,7 +487,7 @@ mod scripts {
         }
     }
 
-    fn table() -> Window {
+    pub fn table() -> Window {
         let mut window = Window::of(vec![
             item("Button", "Memory", 100, 0),
             ("Button", "% CPU".into(), 40, 0, r#","sort":"descending""#),
@@ -527,7 +541,7 @@ mod scripts {
         }
     }
 
-    fn close_buttons() -> Window {
+    pub fn close_buttons() -> Window {
         Window::of(vec![
             item("Button", "Close", 10, 100),
             item("Button", "Close", 90, 21),
@@ -946,9 +960,12 @@ mod scripts {
 
     #[test]
     fn plain_lines_go_on_after_a_failure_until_the_window_matters() {
-        let o = run(table(), "k bad\nk a");
+        let o = play(table(), "k bad\nk a", true);
         assert_eq!((o.status, o.done.len()), (1, 1));
-        let o = run(table(), "assert app \"Demo\"\nk bad\nk a");
+        let o = play(table(), "assert app \"Demo\"\nk bad\nk a", true);
+        assert_eq!((o.status, o.done.len()), (1, 0));
+        // All that is known from the beginning belongs together.
+        let o = run(table(), "k bad\nk a");
         assert_eq!((o.status, o.done.len()), (1, 0));
     }
 
@@ -956,6 +973,7 @@ mod scripts {
     fn states_of_switches() {
         let window = || {
             let switch = ("CheckBox", "Wrap".to_string(), 0, 0, r#","value":"1""#);
+            let several = ("CheckBox", "All".to_string(), 0, 60, r#","value":"2""#);
             let field = (
                 "TextField",
                 "Name".to_string(),
@@ -964,9 +982,13 @@ mod scripts {
                 r#","value":"water 5""#,
             );
             let off = ("Button", "Save".to_string(), 0, 40, r#","enabled":false"#);
-            Window::of(vec![switch, field, off])
+            Window::of(vec![switch, field, off, several])
         };
         for (line, status) in [
+            ("assert checkbox \"All\" mixed", 0),
+            ("assert not checkbox \"All\" on", 0),
+            ("assert checkbox \"All\" off", 1),
+            ("read \"All\" into $all\nassert $all is \"mixed\"", 0),
             ("assert checkbox \"Wrap\" on", 0),
             ("assert \"Wrap\" off", 1),
             ("assert not \"Wrap\" off", 0),
@@ -985,7 +1007,7 @@ mod scripts {
     }
 
     /// A form: a click gives the focus, `k` types. The name is the label.
-    fn form() -> Window {
+    pub fn form() -> Window {
         let field = |name: &str, y| ("TextArea", name.to_string(), 0, y, r#","value":"old""#);
         let mut window = Window::of(vec![
             field("City", 0),
@@ -1007,10 +1029,8 @@ mod scripts {
     fn types_only_into_the_field_with_the_focus() {
         // The made up fields never take the text, so it says what they hold.
         let o = run(form(), r#"type inputbox "Search \*" with "a \"b\"\\\n5*""#);
-        assert_eq!(
-            o.done,
-            ["m 10 25", "click", SELECT_ALL, r#"k "a \"b\"\\\n5*""#]
-        );
+        let select = SELECT_ALL[0][0];
+        assert_eq!(o.done, ["m 10 25", "click", select, r#"k "a \"b\"\\\n5*""#]);
         assert_eq!(o.status, 1);
         assert!(
             o.err
@@ -1031,6 +1051,21 @@ mod scripts {
             (1, vec!["m 10 45".into(), "click".into()])
         );
         assert!(o.err.contains("did not get the focus"), "{}", o.err);
+    }
+
+    #[test]
+    fn a_field_that_cannot_select_all_is_emptied_in_another_way() {
+        for (text, typed) in [("new", "k \"new\""), ("", "k backspace")] {
+            let mut window = form();
+            (window.takes, window.old_field) = (true, true);
+            let script = format!(
+                "fill first 'City' with '{text}'\nassert inputbox 'City' #1 value '{text}'"
+            );
+            let o = run(window, &script);
+            assert_eq!(o.status, 0, "{}", o.err);
+            let typed = o.done.iter().filter(|line| *line == typed).count();
+            assert_eq!(typed, 2, "{:?}", o.done);
+        }
     }
 
     #[test]
@@ -1077,7 +1112,7 @@ mod scripts {
         assert!(mistake("let $x = \"a\"\nwait $x is \"b\"").contains("does not change"));
         // It may have been skipped.
         let o = run(table(), "if \"none\"\nlet $x = \"a\"\nend\nprint $x\nk a");
-        assert_eq!((o.status, o.done.len()), (1, 0));
+        assert_eq!((o.status, o.done.len()), (64, 0));
         assert!(o.err.contains("line 4: $x has no value"), "{}", o.err);
         // `$5` is no variable, and within quotes nothing is.
         let o = run(table(), "print \"$x costs $5\"");
@@ -1093,7 +1128,7 @@ mod scripts {
     fn an_empty_variable_names_nothing() {
         let window = || Window::of(vec![item("Button", "", 0, 0)]);
         let o = run(window(), "let $x = \"\"\nclick button $x if exists");
-        assert_eq!((o.status, o.done.len()), (1, 0));
+        assert_eq!((o.status, o.done.len()), (64, 0));
         assert!(o.err.contains("$x is empty"), "{}", o.err);
     }
 
@@ -1150,6 +1185,16 @@ mod scripts {
         // That is for clx, as before.
         let o = run(table(), "k \"it's\"");
         assert_eq!(o.done, ["k \"it's\""]);
+        let o = run(table(), "let $x = 'a'\nretype 'te' $x\nretype \"tea\"");
+        assert_eq!(o.done, ["retype \"tea\"", "retype \"tea\""]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_line() {
+        for stream in [false, true] {
+            let o = play(table(), "\u{feff}? pos\r\nk a", stream);
+            assert_eq!((o.status, o.out.as_str()), (0, "0 0\n"), "{}", o.err);
+        }
     }
 
     #[test]

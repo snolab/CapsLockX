@@ -415,9 +415,9 @@ pub fn parse(line: &str) -> Effect {
 
         // Verbs the language defines but this executor cannot serve yet. Named
         // explicitly so they read as "not yet" rather than "typo".
-        "wf" => unsupported("wait-for needs an accessibility backend"),
-        "mark" => unsupported("named positions are not implemented"),
-        "scan" | "scan_stop" | "S" | "?" => unsupported("agent-only verb"),
+        "wf" => unsupported("with clx-do it is `wait text \"Done\" 5s`"),
+        "mark" => unsupported("there are no named places; give a point"),
+        "scan" | "scan_stop" | "S" | "?" => unsupported("this is not for plugins"),
 
         _ => Effect::Unknown(line.to_string()),
     }
@@ -467,34 +467,35 @@ impl Runner {
 
     /// Backspace the differing suffix, type the new one.
     fn revise(&mut self, next: &str, platform: &dyn Platform) {
-        if next == self.typed {
-            return;
+        let tail = &next[self.back_to(next, platform)..];
+        if !tail.is_empty() {
+            platform.type_text(tail);
         }
-        let common = self
-            .typed
-            .chars()
-            .zip(next.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let erase = self.typed.chars().count() - common;
+        self.typed = next.to_string();
+    }
+
+    /// Backspace what `next` does not begin with. Returns how many bytes of `next` are
+    /// there already; the rest is for the caller to type.
+    pub fn back_to(&mut self, next: &str, platform: &dyn Platform) -> usize {
+        let same = self.typed.chars().zip(next.chars());
+        let same = same.take_while(|(a, b)| a == b);
+        let common: usize = same.map(|(a, _)| a.len_utf8()).sum();
+        let erase = self.typed[common..].chars().count();
 
         if erase > MAX_REVISION_ERASE {
             eprintln!(
-                "[CLX] revision would erase {erase} characters — refusing, and                  starting a fresh run instead"
+                "[CLX] revision would erase {erase} characters — refusing, and starting a \
+                 fresh run instead"
             );
-            platform.type_text(next);
-            self.typed = next.to_string();
-            return;
+            self.typed.clear();
+            return 0;
         }
 
         if erase > 0 {
             platform.key_tap_n(KeyCode::Backspace, erase as i32);
         }
-        let tail: String = next.chars().skip(common).collect();
-        if !tail.is_empty() {
-            platform.type_text(&tail);
-        }
-        self.typed = next.to_string();
+        self.typed.truncate(common);
+        common
     }
 }
 
@@ -518,7 +519,7 @@ pub fn perform(effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
         Effect::MouseMove { dx, dy } => platform.mouse_move_by(*dx, *dy),
         Effect::MouseTo { x, y } => {
             if !platform.mouse_move_to(*x, *y) {
-                return Err("absolute pointer movement is not available on this platform".into());
+                return Err(crate::hold::NO_POINTS.into());
             }
         }
         Effect::Click { button, times } => {

@@ -4,13 +4,21 @@
 //! (CapsLockX active), plus a "Quit" menu item.
 
 use crate::hook::Hook;
+use capslockx_core::access::Allowed;
+use objc2::rc::Retained;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::Mutex;
 
 // ── Icon data (compiled into the binary) ─────────────────────────────────────
 
 static ICON_WHITE: &[u8] = include_bytes!("../../../../Data/XIconWhite.png");
 static ICON_BLUE: &[u8] = include_bytes!("../../../../Data/XIconBlue.png");
+/// With a dot, while programs may do something through `clx-do`. The white one is drawn,
+/// see [`crate::marked_icon`].
+static ICON_BLUE_MARKED: &[u8] = include_bytes!("../../../../Data/XIconBlueMarked.png");
+/// In points.
+const ICON_SIZE: f64 = 18.0;
 
 // ── Global NSStatusItem reference ────────────────────────────────────────────
 
@@ -18,6 +26,17 @@ static STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static HOOK_STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MIC_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static LOGIN_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CLX_DO_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+// ── What they show ───────────────────────────────────────────────────────────
+
+/// CapsLockX mode is on.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// What programs may do.
+static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed {
+    act: false,
+    read: false,
+});
 
 // ── Objective-C runtime FFI ──────────────────────────────────────────────────
 
@@ -102,8 +121,8 @@ unsafe fn nsimage_from_bytes(bytes: &[u8], template: bool) -> *mut c_void {
         height: f64,
     }
     let size = NSSize {
-        width: 18.0,
-        height: 18.0,
+        width: ICON_SIZE,
+        height: ICON_SIZE,
     };
     let sel_set_size = sel(b"setSize:\0");
     let f: extern "C" fn(*mut c_void, *mut c_void, NSSize) =
@@ -121,19 +140,39 @@ unsafe fn nsimage_from_bytes(bytes: &[u8], template: bool) -> *mut c_void {
 
 /// The menu bar picture for one state, made once and kept for the whole run.
 /// Null if it cannot be made. Main thread.
-unsafe fn icon(active: bool) -> *mut c_void {
-    static WHITE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    static BLUE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    let (kept, bytes) = if active {
-        (&BLUE, ICON_BLUE)
-    } else {
-        (&WHITE, ICON_WHITE)
-    };
+unsafe fn icon(active: bool, marked: bool) -> *mut c_void {
+    static KEPT: [AtomicPtr<c_void>; 4] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 4];
+    let kept = &KEPT[usize::from(active) + 2 * usize::from(marked)];
     if kept.load(Ordering::Acquire).is_null() {
-        // Blue is not a template, or its colour would not show.
-        kept.store(nsimage_from_bytes(bytes, !active), Ordering::Release);
+        // Only the plain white one is a template: the others have colours to show.
+        let picture = match (active, marked) {
+            (false, false) => nsimage_from_bytes(ICON_WHITE, true),
+            (false, true) => crate::marked_icon::with_dot(ICON_WHITE, ICON_SIZE)
+                .map_or(std::ptr::null_mut(), |drawn| {
+                    Retained::into_raw(drawn).cast()
+                }),
+            (true, false) => nsimage_from_bytes(ICON_BLUE, false),
+            (true, true) => nsimage_from_bytes(ICON_BLUE_MARKED, false),
+        };
+        kept.store(picture, Ordering::Release);
     }
     kept.load(Ordering::Acquire)
+}
+
+/// Put the picture for the present state on the icon. Main thread.
+fn show_icon() {
+    let marked = clx_do().any();
+    unsafe {
+        let item = STATUS_ITEM.load(Ordering::Acquire);
+        let img = icon(ACTIVE.load(Ordering::Acquire), marked);
+        if item.is_null() || img.is_null() {
+            return;
+        }
+        let button = msg0(item, sel(b"button\0"));
+        if !button.is_null() {
+            msg1_ptr(button, sel(b"setImage:\0"), img);
+        }
+    }
 }
 
 /// Create an NSString from a Rust string slice.
@@ -210,6 +249,12 @@ unsafe fn create_menu_delegate() -> *mut c_void {
             _cmd: *mut c_void,
             _menu: *mut c_void,
         ) {
+            // The settings file can have been changed by hand.
+            if keep_clx_do(crate::config_store::clx_do()) {
+                crate::prefs::show_clx_do(clx_do());
+            }
+            refresh_clx_do_item();
+            show_icon();
             show_hook_state();
             refresh_mic_item();
             refresh_login_item();
@@ -286,15 +331,8 @@ pub fn setup_tray() {
         msg0(item, sel(b"retain\0"));
         STATUS_ITEM.store(item, Ordering::Release);
 
-        // Set the initial icon (white = inactive).
-        let img = icon(false);
-        if !img.is_null() {
-            // [item.button setImage:img];
-            let button = msg0(item, sel(b"button\0"));
-            if !button.is_null() {
-                msg1_ptr(button, sel(b"setImage:\0"), img);
-            }
-        }
+        keep_clx_do(crate::config_store::clx_do());
+        show_icon();
 
         // ── Build menu ──────────────────────────────────────────────────────
 
@@ -327,6 +365,15 @@ pub fn setup_tray() {
             msg1_ptr(help_item, sel(b"setTarget:\0"), help_target);
         }
         msg1_ptr(menu, sel(b"addItem:\0"), help_item);
+
+        // ── What programs may do, and how to stop it ────────────────────
+        let clx_do_item = new_item("", std::ptr::null_mut());
+        if !help_target.is_null() {
+            msg1_ptr(clx_do_item, sel(b"setTarget:\0"), help_target);
+        }
+        CLX_DO_ITEM.store(clx_do_item, Ordering::Release);
+        refresh_clx_do_item();
+        msg1_ptr(menu, sel(b"addItem:\0"), clx_do_item);
 
         // ── "Preferences…" menu item ────────────────────────────────────
         let prefs_alloc = msg0(menuitem_cls, sel(b"alloc\0"));
@@ -508,76 +555,62 @@ pub fn setup_tray() {
     }
 }
 
-/// Update the tray icon to reflect whether CapsLockX is active.
-///
-/// Safe to call from any thread — the actual NSImage swap is dispatched
-/// to the main queue since AppKit is not thread-safe.
+/// Update the tray icon to reflect whether CapsLockX is active. From any thread.
 pub fn update_tray_icon(active: bool) {
-    let item = STATUS_ITEM.load(Ordering::Acquire);
+    ACTIVE.store(active, Ordering::Release);
+    if !STATUS_ITEM.load(Ordering::Acquire).is_null() {
+        crate::permission::on_main(|_| show_icon());
+    }
+}
+
+// ── What programs may do ─────────────────────────────────────────────────────
+
+fn clx_do() -> Allowed {
+    *CLX_DO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether that is something new.
+fn keep_clx_do(allowed: Allowed) -> bool {
+    let mut kept = CLX_DO.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *kept, allowed) != allowed
+}
+
+/// Show what programs may do through `clx-do`: with a dot on the icon, and with words in the
+/// menu. From any thread, and cheap while it stays the same.
+pub fn show_clx_do(allowed: Allowed) {
+    if keep_clx_do(allowed) {
+        crate::permission::on_main(|_| {
+            show_icon();
+            refresh_clx_do_item();
+            show_hook_state();
+            crate::prefs::show_clx_do(clx_do());
+        });
+    }
+}
+
+/// The words for it in the menu, and whether one can choose them.
+fn about_clx_do(allowed: Allowed) -> (String, bool) {
+    match allowed.any() {
+        true => (format!("Turn Off clx-do ({})", allowed.in_words()), true),
+        false => ("clx-do is off".into(), false),
+    }
+}
+
+/// Main thread.
+fn refresh_clx_do_item() {
+    let item = CLX_DO_ITEM.load(Ordering::Acquire);
     if item.is_null() {
         return;
     }
-
+    let (title, works) = about_clx_do(clx_do());
     unsafe {
-        extern "C" {
-            fn dispatch_async_f(
-                queue: *mut c_void,
-                context: *mut c_void,
-                work: extern "C" fn(*mut c_void),
-            );
-            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
-        }
-        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-
-        extern "C" fn set_active_icon(_ctx: *mut c_void) {
-            unsafe {
-                let item = STATUS_ITEM.load(Ordering::Acquire);
-                if item.is_null() {
-                    return;
-                }
-                let img = icon(true);
-                if img.is_null() {
-                    return;
-                }
-                let button = msg0(item, sel(b"button\0"));
-                if !button.is_null() {
-                    msg1_ptr(button, sel(b"setImage:\0"), img);
-                }
-            }
-        }
-
-        extern "C" fn set_inactive_icon(_ctx: *mut c_void) {
-            unsafe {
-                let item = STATUS_ITEM.load(Ordering::Acquire);
-                if item.is_null() {
-                    return;
-                }
-                let img = icon(false);
-                if img.is_null() {
-                    return;
-                }
-                let button = msg0(item, sel(b"button\0"));
-                if !button.is_null() {
-                    msg1_ptr(button, sel(b"setImage:\0"), img);
-                }
-            }
-        }
-
-        // dispatch_get_main_queue() is a C macro that returns &_dispatch_main_q.
-        // _dispatch_main_q is the dispatch_queue_t itself (an object).
-        // dlsym returns the address OF the global, so we need to read through it.
-        let sym = dlsym(RTLD_DEFAULT, b"_dispatch_main_q\0".as_ptr() as *const _);
-        if sym.is_null() {
-            return;
-        }
-        // The symbol IS the dispatch_queue_t object (dispatch_queue_t is a pointer type).
-        let queue = sym;
-        let work = if active {
-            set_active_icon
-        } else {
-            set_inactive_icon
+        msg1_ptr(item, sel(b"setTitle:\0"), nsstring(&title));
+        // Without an action it is grey.
+        let action = match works {
+            true => sel(b"turnOffClxDo:\0"),
+            false => std::ptr::null_mut(),
         };
-        dispatch_async_f(queue, std::ptr::null_mut(), work);
+        msg1_ptr(item, sel(b"setAction:\0"), action);
     }
 }
 
@@ -657,6 +690,11 @@ fn about(hook: Hook) -> (&'static str, &'static str) {
 /// Write in the menu, and for the pointer on the icon, whether the keys work. Main thread.
 pub fn show_hook_state() {
     let (status, _) = about(crate::hook::state());
+    let allowed = clx_do();
+    let tip = match allowed.any() {
+        true => format!("{status}. clx-do may {}", allowed.in_words()),
+        false => status.to_string(),
+    };
     unsafe {
         let item = HOOK_STATUS_ITEM.load(Ordering::Acquire);
         if !item.is_null() {
@@ -665,7 +703,7 @@ pub fn show_hook_state() {
         let icon = STATUS_ITEM.load(Ordering::Acquire);
         if !icon.is_null() {
             let button = msg0(icon, sel(b"button\0"));
-            msg1_ptr(button, sel(b"setToolTip:\0"), nsstring(status));
+            msg1_ptr(button, sel(b"setToolTip:\0"), nsstring(&tip));
         }
     }
 }
@@ -682,12 +720,25 @@ pub fn troubleshoot() {
     if let Some(other) = crate::permission::launched_by().filter(|_| asks) {
         help += &format!(" \"{other}\" has started CapsLockX, so that is the app to allow.");
     }
+    let buttons = ["Open System Settings", "Close"];
+    let answer = show_alert(status, &help, &buttons[usize::from(!asks)..]);
+    if asks && answer == FIRST_BUTTON {
+        crate::permission::ask_accessibility();
+    }
+}
+
+/// Tell the user something that must not be missed. Main thread.
+pub fn tell(what: &str, more: &str) {
+    show_alert(what, more, &["Close"]);
+}
+
+/// Returns the button that was chosen. Main thread.
+fn show_alert(what: &str, more: &str, buttons: &[&str]) -> isize {
     unsafe {
         let alert = msg0(msg0(cls(b"NSAlert\0"), sel(b"alloc\0")), sel(b"init\0"));
-        msg1_ptr(alert, sel(b"setMessageText:\0"), nsstring(status));
-        msg1_ptr(alert, sel(b"setInformativeText:\0"), nsstring(&help));
-        let buttons = ["Open System Settings", "Close"];
-        for button in &buttons[usize::from(!asks)..] {
+        msg1_ptr(alert, sel(b"setMessageText:\0"), nsstring(what));
+        msg1_ptr(alert, sel(b"setInformativeText:\0"), nsstring(more));
+        for button in buttons {
             msg1_ptr(alert, sel(b"addButtonWithTitle:\0"), nsstring(button));
         }
         // An app without a window opens the alert behind the others.
@@ -699,15 +750,22 @@ pub fn troubleshoot() {
             std::mem::transmute(objc_msgSend as *const ());
         let answer = run(alert, sel(b"runModal\0"));
         msg0(alert, sel(b"release\0"));
-        if asks && answer == FIRST_BUTTON {
-            crate::permission::ask_accessibility();
-        }
+        answer
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_says_what_programs_may_do() {
+        let (act, read) = (true, false);
+        let (title, works) = about_clx_do(Allowed { act, read });
+        assert_eq!(title, "Turn Off clx-do (type and click)");
+        assert!(works);
+        assert!(!about_clx_do(Allowed::default()).1);
+    }
 
     /// Turning clx off in that list while the hook works can stop the whole keyboard.
     #[test]

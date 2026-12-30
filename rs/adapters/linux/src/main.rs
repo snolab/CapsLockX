@@ -21,16 +21,28 @@ fn main() {
         // Drive the clx that is already running, as `clx-do` does.
         Some("do") => std::process::exit(clx_ipc::cli("clx do", &args[2..])),
         Some("run") => std::process::exit(clx_ipc::cli_run("clx run", &args[2..])),
-        Some("--help") | Some("-h") | Some("help") => {
-            println!("CapsLockX — keyboard productivity tool");
-            println!();
-            println!("USAGE:");
-            println!("  clx                       Start CapsLockX");
-            println!(
-                "  clx do 'k c-c' 'w 100ms'  Perform effects in the running clx (see: clx-do)"
+        Some("--help" | "-h" | "help") => {
+            print!(
+                "\
+CapsLockX — keyboard productivity tool
+
+USAGE:
+  clx                         start CapsLockX
+  clx --version
+
+{}
+",
+                clx_ipc::ABOUT
             );
-            println!("  clx run <file>            Perform a file of effects in the running clx");
             return;
+        }
+        Some("--version" | "-V") => {
+            println!("CapsLockX {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some(word) if !word.starts_with('-') => {
+            eprintln!("clx: there is no `{word}`. `clx --help` lists what there is");
+            std::process::exit(64);
         }
         _ => {}
     }

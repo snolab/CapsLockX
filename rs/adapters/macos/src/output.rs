@@ -11,6 +11,7 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
+use capslockx_core::access::Access;
 use capslockx_core::platform::{ArrangeMode, MouseButton};
 use capslockx_core::{KeyCode, Platform};
 
@@ -1922,6 +1923,25 @@ impl Platform for MacPlatform {
 
     fn read_tree(&self) -> Result<String, String> {
         crate::screen_read::tree()
+    }
+
+    /// Text goes out as characters, not as keys.
+    fn can_type(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn allows(&self, what: Access) -> Result<(), String> {
+        // So that `serve_for_a_while` needs no change to the settings of the user.
+        if cfg!(test) && std::env::var_os("CLX_DO_READ_IN_TEST").is_some() {
+            return Ok(());
+        }
+        let allowed = crate::config_store::clx_do();
+        crate::tray::show_clx_do(allowed);
+        allowed.check(what, None)
+    }
+
+    fn able(&self, what: Access) -> Result<(), String> {
+        crate::permission::able(what)
     }
 
     fn scroll_v(&self, delta: i32) {

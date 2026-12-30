@@ -2,11 +2,13 @@
 //!
 //! Both answer one line of JSON as on macOS, with the same names of roles where
 //! there is one, so that a script works on both. Points are pixels, as `m x y`
-//! takes them. Off unless the user turned it on.
+//! takes them. Whether the user allows it is checked before, in
+//! `capslockx_core::control`.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use capslockx_core::access::Access;
 use serde_json::{json, Value};
 use windows::core::{w, Result as ComResult, BSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
@@ -34,15 +36,9 @@ const MAX_TEXT: usize = 200;
 /// More than this Windows does not recognise at once, on any version so far.
 const MAX_PICTURE: i32 = 10_000;
 
-fn allowed() -> Result<(), String> {
-    // So that `serve_for_a_while` needs no change to the settings of the user.
-    if crate::config_store::clx_do_read()
-        || cfg!(test) && std::env::var_os("CLX_DO_READ_IN_TEST").is_some()
-    {
-        return Ok(());
-    }
-    Err("reading the screen is off; turn on \"Let clx-do read the screen\" in CapsLockX preferences".into())
-}
+pub const OUT_OF_REACH: &str =
+    "no_window: the window in front belongs to a program that runs as administrator, and clx \
+     does not, so Windows keeps it out";
 
 struct Front {
     window: HWND,
@@ -52,16 +48,12 @@ struct Front {
 fn front() -> Result<Front, String> {
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
-        return Err("no application is in front".into());
+        return Err("no_window: no application is in front".into());
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     if crate::output::is_out_of_reach(pid) {
-        return Err(
-            "the window in front belongs to a program that runs as administrator, and clx does \
-             not, so Windows keeps it out"
-                .into(),
-        );
+        return Err(OUT_OF_REACH.into());
     }
     // A store app lives in a frame of another program.
     if class_of(window) == "ApplicationFrameWindow" {
@@ -142,7 +134,7 @@ fn description_of(path: &str) -> Option<String> {
 
 /// Controls and texts of the front window, as UI Automation reports them.
 pub fn tree() -> Result<String, String> {
-    allowed()?;
+    crate::output::able(Access::Read)?;
     let front = front()?;
     let reader = Reader::new().map_err(|e| format!("cannot use UI Automation: {e}"))?;
     let mut walk = Walk {
@@ -163,7 +155,7 @@ pub fn tree() -> Result<String, String> {
     }
     walk.window(front.window);
     if walk.seen == 0 {
-        return Err("the program in front does not answer; it may be busy".into());
+        return Err("unclear: the program in front does not answer; it may be busy".into());
     }
     Ok(json!({
         "app": front.app,
@@ -760,21 +752,22 @@ fn item(role: &str, text: &str, (x, y, w, h): Frame, depth: usize) -> Value {
 
 /// Text in the front window, or in `region` (x, y, width, height).
 pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-    allowed()?;
+    crate::output::able(Access::Ocr)?;
     let front = front()?;
     let (x, y, width, height) = match region {
         Some(region) => region,
         None => {
-            let (x, y, w, h) = frame_of(front.window).ok_or("the window has no frame")?;
+            let (x, y, w, h) =
+                frame_of(front.window).ok_or("no_window: the window has no frame")?;
             (x as i32, y as i32, w as i32, h as i32)
         }
     };
     if width < 1 || height < 1 {
-        return Err("there is nothing to read in an area of no size".into());
+        return Err("no_window: there is nothing to read in an area of no size".into());
     }
     if width.max(height) > MAX_PICTURE {
         return Err(format!(
-            "the area is larger than {MAX_PICTURE} pixels, which is too much"
+            "not_supported: the area is larger than {MAX_PICTURE} pixels, which is too much"
         ));
     }
     let items = unsafe {
@@ -782,8 +775,8 @@ pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
         read_texts(x, y, width, height)
     };
     let items = items.map_err(|e| match e.code().is_ok() {
-        true => "Windows has no text recognition for your languages; add one in Settings, \
-                 Language, Optional features"
+        true => "not_supported: Windows has no text recognition for your languages; add one in \
+                 Settings, Language, Optional features"
             .to_string(),
         false => format!("cannot read the screen: {e}"),
     })?;
@@ -975,7 +968,7 @@ mod tests {
 
     /// For trying `clx-do` by hand while another clx runs, without a keyboard hook:
     /// `CLX_IPC=C:\x\clx.port cargo test … serve_for_a_while -- --ignored`
-    /// With `CLX_DO_READ_IN_TEST=1` it reads the screen whatever the settings say.
+    /// With `CLX_DO_READ_IN_TEST=1` it does everything, whatever the settings say.
     #[test]
     #[ignore = "opens a control socket that clicks and types"]
     fn serve_for_a_while() {

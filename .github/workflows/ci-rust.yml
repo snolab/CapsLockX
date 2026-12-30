@@ -145,7 +145,12 @@ jobs:
       # Full release build to catch LTO / codegen-units issues early.
       - name: cargo build --release (windows adapter)
         working-directory: rs
-        run: cargo build -p capslockx-windows --release
+        run: cargo build -p capslockx-windows -p clx-ipc --release
+
+      # In a window of its own: what a program may do through clx-do, and that it works.
+      - name: clx-do on the desktop
+        timeout-minutes: 8
+        run: rs/adapters/windows/tests/clx-do.ps1 rs/target/release -Lock
 
   build-linux:
     name: Build & Test (ubuntu-latest / x86_64-unknown-linux-gnu)
@@ -186,7 +191,14 @@ jobs:
       # Full release build of the Linux adapter.
       - name: cargo build --release (linux adapter)
         working-directory: rs
-        run: cargo build -p capslockx-linux --release
+        run: cargo build -p capslockx-linux -p clx-ipc --release
+
+      # clx takes the keyboard for itself and gives its keys on through a device of its own.
+      # For years that one had no digits, and nothing here noticed.
+      - name: every key comes through clx
+        run: |
+          [ -e /dev/uinput ] || sudo modprobe uinput
+          sudo python3 rs/adapters/linux/tests/keys.py rs/target/release
 
   build-macos:
     name: Build & Test (macos-15 / aarch64-apple-darwin)

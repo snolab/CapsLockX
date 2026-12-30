@@ -12,7 +12,7 @@ runInThisContext(readFileSync(here("desk.js"), "utf8"));
 const { Desk, start } = globalThis.ClxDesk;
 const source = () => {
   const hash = createHash("sha256");
-  for (const name of ["clock.rs", "json.rs", "repl.rs", "run.rs", "script.rs", "web.rs"]) {
+  for (const name of ["clock.rs", "code.rs", "json.rs", "repl.rs", "run.rs", "script.rs", "web.rs"]) {
     hash.update(readFileSync(here(`../../rs/ipc/src/${name}`), "utf8").replaceAll("\r\n", "\n"));
   }
   return `${hash.digest("hex")}\n`;

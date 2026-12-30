@@ -19,6 +19,7 @@ use tauri::webview::WebviewWindowBuilder;
 use tauri::{Emitter, WebviewUrl};
 
 use crate::config_store::{self, FullConfig};
+use capslockx_core::access;
 
 /// True when launched as `prefs-window --setup=brainstorm` so the UI opens
 /// straight into the local-AI wizard.
@@ -33,6 +34,18 @@ fn get_config() -> FullConfig {
 fn set_config(cfg: FullConfig) {
     config_store::save(&cfg);
     crate::shm::SharedState::signal_config_changed();
+}
+
+/// What programs may do through `clx-do`. Not saved with the rest: see `config_store::save`.
+#[tauri::command]
+fn set_clx_do(key: &str, on: bool) -> Result<(), String> {
+    let known = [access::ACT, access::READ].contains(&key);
+    let saved = match known {
+        true => config_store::change_clx_do(&[(key, on)]).map_err(|e| e.to_string()),
+        false => Err(format!("there is no {key}")),
+    };
+    crate::shm::SharedState::signal_config_changed();
+    saved
 }
 
 #[tauri::command]
@@ -267,6 +280,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_config,
+            set_clx_do,
             is_setup_mode,
             get_version,
             get_autostart,

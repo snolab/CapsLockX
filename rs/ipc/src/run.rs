@@ -1,7 +1,8 @@
 //! Performs steps on a connection to clx.
 
 use crate::clock::{sleep, Instant};
-use crate::json::Json;
+use crate::code::Code;
+use crate::json::{list, Json, Object};
 use crate::script::{
     can_be_typed, is_input, quoted, quoted_whole, Condition, Fact, Pattern, State, Step, Target,
     Variables, What, Which, INPUTBOX, NO_TABS,
@@ -27,13 +28,50 @@ const OLD: &str = "the clx that runs does not tell states such as on, ascending 
 /// How many elements an error names.
 const NAMED: usize = 6;
 
+/// Why something was not done: a word for programs, and a text for people.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub code: Code,
+    pub why: String,
+}
+
+impl Refusal {
+    pub fn new(code: Code, why: impl Into<String>) -> Self {
+        let why = why.into();
+        Self { code, why }
+    }
+
+    /// From the reason that clx gave.
+    fn read(reason: &str) -> Self {
+        let (code, why) = Code::split(reason);
+        Self::new(code, why)
+    }
+
+    /// The same code, with more in the text.
+    fn told(self, why: impl FnOnce(&str) -> String) -> Self {
+        Self::new(self.code, why(&self.why))
+    }
+}
+
 /// Why a script ended early.
 pub enum Stop {
     /// Already reported.
     Failed,
+    /// The same, and the line is not written correctly.
+    BadLine,
     /// The same, and it was the time or the number of tries that ran out.
     RanOut,
     Lost(io::Error),
+}
+
+impl Stop {
+    /// `code` was reported.
+    fn after(code: Code) -> Self {
+        match code {
+            Code::BadLine => Stop::BadLine,
+            _ => Stop::Failed,
+        }
+    }
 }
 
 impl From<io::Error> for Stop {
@@ -58,7 +96,7 @@ impl<S: Conn> Link<S> {
         })
     }
 
-    fn ask(&mut self, line: &[u8]) -> io::Result<Result<Option<String>, String>> {
+    fn ask(&mut self, line: &[u8]) -> io::Result<Result<Option<String>, Refusal>> {
         // In one piece: the server would otherwise wait for the rest.
         self.to.write_all(&[line, b"\n"].concat())?;
         let mut answer = Vec::new();
@@ -71,7 +109,9 @@ impl<S: Conn> Link<S> {
         Ok(match answer.strip_prefix("ok ") {
             Some(data) => Ok(Some(data.to_owned())),
             None if answer == "ok" => Ok(None),
-            None => Err(answer.strip_prefix("err ").unwrap_or(&answer).to_owned()),
+            None => Err(Refusal::read(
+                answer.strip_prefix("err ").unwrap_or(&answer),
+            )),
         })
     }
 
@@ -83,14 +123,102 @@ impl<S: Conn> Link<S> {
     }
 }
 
+/// What one statement gave, for `--json`.
+#[derive(Default)]
+pub struct Answer {
+    /// Where the statement begins. The lines in a block have others.
+    pub line: usize,
+    pub failure: Option<Failure>,
+    /// Found, clicked, filled or read, also before a failure.
+    elements: Option<Vec<Element>>,
+    /// The app and the window, where nothing was named.
+    place: Option<(String, String)>,
+    /// Not the whole window was read.
+    partial: bool,
+    value: Option<String>,
+    /// What clx answered.
+    data: Option<String>,
+    /// What was printed.
+    out: Vec<String>,
+}
+
+pub struct Failure {
+    line: usize,
+    refusal: Refusal,
+    /// Why it was so when the time ran out.
+    cause: Option<Code>,
+}
+
+impl Answer {
+    pub fn of(line: usize) -> Self {
+        Self {
+            line,
+            ..Self::default()
+        }
+    }
+
+    pub fn fail(&mut self, line: usize, refusal: Refusal, cause: Option<Code>) {
+        self.failure.get_or_insert(Failure {
+            line,
+            refusal,
+            cause,
+        });
+    }
+
+    /// `last` is the line where the statement ends: the one a program waits for.
+    pub fn json(&self, last: usize, took: Duration) -> String {
+        let mut json = Object::new()
+            .raw("line", last)
+            .raw("ok", self.failure.is_none());
+        if let Some(failure) = &self.failure {
+            json = json.text("code", failure.refusal.code.word());
+            if let Some(cause) = failure.cause {
+                json = json.text("cause", cause.word());
+            }
+            if failure.line != last {
+                json = json.raw("at", failure.line);
+            }
+            json = json.text("why", &failure.refusal.why);
+        }
+        json = json.raw("ms", took.as_millis());
+        if let Some((app, window)) = &self.place {
+            json = json.text("app", app).text("window", window);
+        }
+        if let Some(elements) = &self.elements {
+            json = json.raw("elements", list(elements.iter().map(Element::json)));
+        }
+        json = json.flag("partial", self.partial);
+        if let Some(value) = &self.value {
+            json = json.text("value", value);
+        }
+        if let Some(data) = &self.data {
+            // `? tree` answers JSON already, `? pos` does not.
+            json = match data.starts_with(['{', '[']) && Json::parse(data).is_some() {
+                true => json.raw("data", crate::json::one_line(data)),
+                false => json.text("data", data),
+            };
+        }
+        if !self.out.is_empty() {
+            let out = self.out.iter().map(|text| crate::json::as_text(text));
+            json = json.raw("out", list(out));
+        }
+        json.end()
+    }
+}
+
 pub struct Run<'a, S: Conn> {
     pub link: Link<S>,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
     pub prog: &'a str,
-    /// From the first line that looks at the window on, a failure ends the
-    /// script: what follows was written for what should have been there.
-    strict: bool,
+    /// With `--json`, everything goes there instead of to `out` and `err`.
+    pub answer: Option<Answer>,
+    /// What this connection was told, to tell it to the next one.
+    modes: Vec<String>,
+    /// A failure ends the script: what follows was written for what should have been
+    /// there. For lines that come one by one this begins with the first that looks at
+    /// the window.
+    pub strict: bool,
     /// When the last line did something.
     acted: Option<Instant>,
     pub variables: Variables,
@@ -106,31 +234,42 @@ enum Act<'a> {
     Read,
 }
 
-/// Replaces everything, or goes behind it.
-pub const SELECT_ALL: &str = match cfg!(target_os = "macos") {
-    true => "k w-a",
-    false => "k c-a",
+/// Selects everything in a field. The second way is for a field that does not know the
+/// first, such as an old one on Windows.
+pub const SELECT_ALL: [&[&str]; 2] = match cfg!(target_os = "macos") {
+    true => [&["k w-a"], &["k w-up", "k w-s-down"]],
+    false => [&["k c-a"], &["k c-home", "k c-s-end"]],
 };
+/// Goes behind it.
 pub const TO_THE_END: &str = match cfg!(target_os = "macos") {
     true => "k w-down",
     false => "k c-end",
 };
 
 impl Act<'_> {
-    fn fits(&self, element: &Element) -> Result<(), &'static str> {
-        match self {
-            Act::Click(_) | Act::Type { .. } if element.covered => {
-                Err("is covered by something else, so nothing was done")
+    fn fits(&self, element: &Element) -> Result<(), Refusal> {
+        let (code, why) = match self {
+            Act::Click(_) | Act::Type { .. } if element.covered => (
+                Code::Covered,
+                "is covered by something else, so nothing was done",
+            ),
+            Act::Click(_) if element.disabled => (Code::Disabled, "is disabled, so not clicked"),
+            Act::Type { .. } if element.disabled => {
+                (Code::Disabled, "is disabled, so nothing was typed")
             }
-            Act::Click(_) if element.disabled => Err("is disabled, so not clicked"),
-            Act::Type { .. } if element.disabled => Err("is disabled, so nothing was typed"),
-            Act::Type { text, .. } if text.contains('\n') && element.role != "TextArea" => {
-                Err("may have only one line, where a new line sends the form, so nothing was typed")
+            Act::Type { text, .. } if text.contains('\n') && element.role != "TextArea" => (
+                Code::Refused,
+                "may have only one line, where a new line sends the form, so nothing was typed",
+            ),
+            Act::Type { .. } if element.secret => {
+                (Code::Refused, "is a password field, so nothing was typed")
             }
-            Act::Type { .. } if element.secret => Err("is a password field, so nothing was typed"),
-            Act::Read if element.secret => Err("is a password field, so it was not read"),
-            _ => Ok(()),
-        }
+            Act::Read if element.secret => {
+                (Code::Refused, "is a password field, so it was not read")
+            }
+            _ => return Ok(()),
+        };
+        Err(Refusal::new(code, format!("{element} {why}")))
     }
 }
 
@@ -172,15 +311,36 @@ fn holds_text(value: Option<&str>, text: &str) -> bool {
     start(value.unwrap_or_default()) == start(text)
 }
 
+/// `now` is `before` with `text` put in somewhere, or without one character if `text` is
+/// empty. So nothing was selected when it was typed.
+fn was_put_in(before: &str, text: &str, now: &str) -> bool {
+    let whole = |t: &str| t.chars().count() < REPORTED;
+    let same = before.chars().zip(now.chars()).take_while(|(a, b)| a == b);
+    // Where the text begins with what is there anyway, the place can be further left.
+    let most: usize = same.map(|(a, _)| a.len_utf8()).sum();
+    let places = (0..=most).filter(|at| before.is_char_boundary(*at));
+    whole(before)
+        && whole(now)
+        && places.into_iter().any(|at| {
+            let (left, right) = before.split_at(at);
+            let right = match text {
+                "" => right
+                    .char_indices()
+                    .nth(1)
+                    .map_or("", |(next, _)| &right[next..]),
+                _ => right,
+            };
+            now != before && now == [left, text, right].concat()
+        })
+}
+
 /// How a condition turned out.
 enum Verdict {
     Yes,
     /// And what there is instead.
-    No(String),
-    /// Cannot be told now, but maybe later.
-    Unclear(String),
-    /// Will not get better.
-    Broken(String),
+    No(Refusal),
+    /// Cannot be told. If its code [`may_pass`](Code::may_pass), maybe later.
+    Unclear(Refusal),
 }
 
 impl<'a, S: Conn> Run<'a, S> {
@@ -195,6 +355,8 @@ impl<'a, S: Conn> Run<'a, S> {
             out,
             err,
             prog,
+            answer: None,
+            modes: Vec::new(),
             strict: false,
             acted: None,
             variables: Variables::new(),
@@ -210,12 +372,12 @@ impl<'a, S: Conn> Run<'a, S> {
     pub fn step(&mut self, step: &Step) -> Result<(), Stop> {
         self.strict |= !matches!(
             step.what,
-            What::Send(_) | What::Keys(_) | What::Print(_) | What::Mode(_) | What::Let(..)
+            What::Send(_) | What::Keys(..) | What::Print(_) | What::Mode(_) | What::Let(..)
         );
         match &step.what {
-            What::Keys(text) => {
+            What::Keys(verb, text) => {
                 let text = self.fill_in(step, |known| text.with(known))?;
-                self.send_line(step, format!("k {}", for_clx(&text)).as_bytes())?;
+                self.send_line(step, format!("{verb} {}", for_clx(&text)).as_bytes())?;
             }
             What::Send(line) => self.send_line(step, line)?,
             What::Let(name, text) => {
@@ -231,29 +393,48 @@ impl<'a, S: Conn> Run<'a, S> {
                 let found =
                     self.find_for(step, Which::Uniq, &target, &Act::Read, *patience, false)?;
                 let element = &found.expect("or an error")[0];
-                match element.content() {
-                    Ok(text) => self.variables.insert(into.clone(), text),
-                    Err(why) => return self.fail(step, &format!("{} {why}", element.call())),
+                let text = match element.content() {
+                    Ok(text) => text,
+                    Err(why) => {
+                        let why = format!("{} {why}", element.call());
+                        return self.fail(step, Refusal::new(Code::Unclear, why));
+                    }
                 };
+                self.did(step, element);
+                if let Some(answer) = self.whole_answer(step) {
+                    answer.value = Some(text.clone());
+                }
+                self.variables.insert(into.clone(), text);
             }
             What::Print(text) => {
                 let text = self.fill_in(step, |known| text.with(known))?;
-                writeln!(self.out, "{text}")?;
+                self.say(&text)?;
             }
             What::Fail(text) => {
                 let text = self.fill_in(step, |known| text.with(known))?;
-                return self.fail(step, &text);
+                return self.fail(step, Refusal::new(Code::Failed, text));
             }
             What::Mode(mode) => {
-                if let Err(why) = self.set_mode(mode)? {
-                    return self.fail(step, &why);
+                if let Err(refusal) = self.set_mode(mode)? {
+                    return self.fail(step, refusal);
                 }
             }
             What::Find(target) => {
                 let target = self.fill_in(step, |known| target.with(known))?;
-                match self.look()?.and_then(|view| view.find(&target)) {
-                    Ok(list) => write!(self.out, "{list}")?,
-                    Err(trouble) => return self.fail(step, &trouble.why()),
+                let view = self.look()?;
+                let found = view.and_then(|view| Ok((view.found(&target)?, view)));
+                let (found, view) = match found {
+                    Ok(found) => found,
+                    Err(refusal) => return self.fail(step, refusal),
+                };
+                match self.whole_answer(step) {
+                    Some(answer) => {
+                        answer.elements = Some(found);
+                        answer.partial = view.truncated;
+                        let everything = target == Target::default();
+                        answer.place = everything.then_some((view.app, view.window));
+                    }
+                    None => self.say(view.list(&target, &found).trim_end_matches('\n'))?,
                 }
             }
             What::Click {
@@ -280,7 +461,7 @@ impl<'a, S: Conn> Run<'a, S> {
             } => {
                 let text = &self.fill_in(step, |known| text.with(known))?;
                 if !can_be_typed(text) {
-                    return self.fail(step, NO_TABS);
+                    return self.fail(step, Refusal::new(Code::Refused, NO_TABS));
                 }
                 let append = *append;
                 let act = Act::Type { text, append };
@@ -296,8 +477,9 @@ impl<'a, S: Conn> Run<'a, S> {
             }
             What::Assert(condition) => {
                 let condition = &self.fill_in(step, |known| condition.with(known))?;
-                if let Err(why) = self.holds(condition)? {
-                    return self.fail(step, &format!("{condition} is not true: {why}"));
+                if let Err(refusal) = self.holds(condition)? {
+                    let why = |why: &str| format!("{condition} is not true: {why}");
+                    return self.fail(step, refusal.told(why));
                 }
             }
             What::If {
@@ -318,10 +500,11 @@ impl<'a, S: Conn> Run<'a, S> {
                     self.steps(body)?;
                 }
                 if let Some(until) = until {
-                    if let Err(why) = self.known(step, until)? {
-                        let why = format!("{until} is still not true after {times} times: {why}");
-                        self.report(step.line, &why)?;
-                        return Err(Stop::RanOut);
+                    if let Err(no) = self.known(step, until)? {
+                        let why = |no: &str| {
+                            format!("{until} is still not true after {times} times: {no}")
+                        };
+                        return self.ran_out(step, no.told(why));
                     }
                 }
             }
@@ -333,15 +516,44 @@ impl<'a, S: Conn> Run<'a, S> {
         match self.link.ask(line)? {
             Ok(None) if line.starts_with(b"w ") => {}
             Ok(None) => self.acted = Some(Instant::now()),
-            Ok(Some(data)) => writeln!(self.out, "{data}")?,
-            Err(why) => {
-                self.report(step.line, &why)?;
-                if self.strict {
-                    return Err(Stop::Failed);
+            Ok(Some(data)) => match self.whole_answer(step) {
+                Some(answer) => answer.data = Some(data),
+                None => self.say(&data)?,
+            },
+            Err(refusal) => {
+                let stop = Stop::after(refusal.code);
+                self.report(step.line, refusal, None)?;
+                // Every answer of `--json` tells how its line went, so none is passed over.
+                if self.strict || self.answer.is_some() {
+                    return Err(stop);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Prints a text, or keeps it for the answer.
+    fn say(&mut self, text: &str) -> io::Result<()> {
+        match &mut self.answer {
+            Some(answer) => answer.out.push(text.to_owned()),
+            None => writeln!(self.out, "{text}")?,
+        }
+        Ok(())
+    }
+
+    /// The answer that `step` has for itself: with `--json`, and not within a block.
+    fn whole_answer(&mut self, step: &Step) -> Option<&mut Answer> {
+        self.answer.as_mut().filter(|a| a.line == step.line)
+    }
+
+    /// Something was done to `element`.
+    fn did(&mut self, step: &Step, element: &Element) {
+        if let Some(answer) = self.whole_answer(step) {
+            answer
+                .elements
+                .get_or_insert_with(Vec::new)
+                .push(element.clone());
+        }
     }
 
     /// Puts the values of variables in their places.
@@ -352,34 +564,51 @@ impl<'a, S: Conn> Run<'a, S> {
     ) -> Result<T, Stop> {
         match with(&self.variables) {
             Ok(done) => Ok(done),
-            Err(why) => self.fail(step, &why),
+            Err(why) => self.fail(step, Refusal::new(Code::BadLine, why)),
         }
     }
 
-    fn report(&mut self, line: usize, why: &str) -> io::Result<()> {
+    fn report(&mut self, line: usize, refusal: Refusal, cause: Option<Code>) -> io::Result<()> {
         self.all_ok = false;
+        if let Some(answer) = &mut self.answer {
+            answer.fail(line, refusal, cause);
+            return Ok(());
+        }
+        let why = refusal.why;
         match self.numbered {
             true => writeln!(self.err, "{}: line {line}: {why}", self.prog),
             false => writeln!(self.err, "! {why}"),
         }
     }
 
-    fn fail<T>(&mut self, step: &Step, why: &str) -> Result<T, Stop> {
-        self.report(step.line, why)?;
-        Err(Stop::Failed)
+    fn fail<T>(&mut self, step: &Step, refusal: Refusal) -> Result<T, Stop> {
+        let stop = Stop::after(refusal.code);
+        self.report(step.line, refusal, None)?;
+        Err(stop)
+    }
+
+    /// `last` is how it was at the end of the time.
+    fn ran_out<T>(&mut self, step: &Step, last: Refusal) -> Result<T, Stop> {
+        let refusal = Refusal::new(Code::Timeout, last.why);
+        self.report(step.line, refusal, Some(last.code))?;
+        Err(Stop::RanOut)
     }
 
     /// The front window as it is now.
-    fn look(&mut self) -> Result<Result<View, Trouble>, Stop> {
+    fn look(&mut self) -> Result<Result<View, Refusal>, Stop> {
         let answer = self.link.ask(b"? tree")?;
         Ok(match answer {
             Ok(tree) => View::read(&tree.unwrap_or_default())
-                .ok_or(Trouble::Broken("clx answered something odd".into())),
-            // A window that is just opening, or an app that is just coming.
-            Err(why) if why.contains("in front") || why.contains("has no window") => {
-                Err(Trouble::Unclear(why))
+                .ok_or(Refusal::new(Code::Failed, "clx answered something odd")),
+            // An older clx has no code for a window that is just opening, or an app that is
+            // just coming.
+            Err(Refusal {
+                code: Code::Failed,
+                why,
+            }) if why.contains("in front") || why.contains("has no window") => {
+                Err(Refusal::new(Code::NoWindow, why))
             }
-            Err(why) => Err(Trouble::Broken(why)),
+            Err(refusal) => Err(refusal),
         })
     }
 
@@ -389,31 +618,35 @@ impl<'a, S: Conn> Run<'a, S> {
             let value = self.variables.get(name).cloned().unwrap_or_default();
             return Ok(match pattern.matches(&value) != condition.not {
                 true => Verdict::Yes,
-                false => Verdict::No(format!("it is {}", quoted(&value))),
+                false => {
+                    let why = format!("it is {}", quoted(&value));
+                    Verdict::No(Refusal::new(Code::NotTrue, why))
+                }
             });
         }
         Ok(match self.look()? {
             Ok(view) => view.judge(condition),
-            Err(trouble) => trouble.into(),
+            Err(refusal) => Verdict::Unclear(refusal),
         })
     }
 
     /// Whether it holds, and why not. Fails the step if that cannot be told.
-    fn known(&mut self, step: &Step, condition: &Condition) -> Result<Result<(), String>, Stop> {
+    fn known(&mut self, step: &Step, condition: &Condition) -> Result<Result<(), Refusal>, Stop> {
         let condition = &self.fill_in(step, |known| condition.with(known))?;
         match self.judge(condition)? {
             Verdict::Yes => Ok(Ok(())),
             Verdict::No(why) => Ok(Err(why)),
-            Verdict::Unclear(why) | Verdict::Broken(why) => {
-                self.fail(step, &format!("cannot tell whether {condition}: {why}"))
+            Verdict::Unclear(refusal) => {
+                let why = |why: &str| format!("cannot tell whether {condition}: {why}");
+                self.fail(step, refusal.told(why))
             }
         }
     }
 
-    fn holds(&mut self, condition: &Condition) -> Result<Result<(), String>, Stop> {
+    fn holds(&mut self, condition: &Condition) -> Result<Result<(), Refusal>, Stop> {
         Ok(match self.judge(condition)? {
             Verdict::Yes => Ok(()),
-            Verdict::No(why) | Verdict::Unclear(why) | Verdict::Broken(why) => Err(why),
+            Verdict::No(refusal) | Verdict::Unclear(refusal) => Err(refusal),
         })
     }
 
@@ -421,18 +654,17 @@ impl<'a, S: Conn> Run<'a, S> {
         let start = Instant::now();
         loop {
             let looked = Instant::now();
-            let why = match self.judge(condition)? {
-                Verdict::Yes => return Ok(()),
-                Verdict::No(why) | Verdict::Unclear(why) => why,
-                Verdict::Broken(why) => return self.fail(step, &why),
+            let last = match self.holds(condition)? {
+                Ok(()) => return Ok(()),
+                Err(refusal) if refusal.code.may_pass() => refusal,
+                Err(refusal) => return self.fail(step, refusal),
             };
             let Some(left) = patience
                 .checked_sub(start.elapsed())
                 .filter(|l| !l.is_zero())
             else {
-                let why = format!("waited {patience:?} in vain for {condition}: {why}");
-                self.report(step.line, &why)?;
-                return Err(Stop::RanOut);
+                let why = |why: &str| format!("waited {patience:?} in vain for {condition}: {why}");
+                return self.ran_out(step, last.told(why));
             };
             sleep((PAUSE + looked.elapsed() / 4).min(left));
         }
@@ -456,16 +688,12 @@ impl<'a, S: Conn> Run<'a, S> {
             // Before the look: a slow one must not outlast the question.
             let restless = self.settling();
             let found = self.look()?.and_then(|view| match act {
-                Act::Type { .. } | Act::Read if !view.states => Err(Trouble::Broken(OLD.into())),
+                Act::Type { .. } | Act::Read if !view.states => Err(too_old()),
                 _ => view.pick(which, target),
             });
-            let mut absent = false;
-            let why = match found {
-                Ok(elements) => match elements
-                    .iter()
-                    .find_map(|e| act.fits(e).err().map(|w| (e, w)))
-                {
-                    Some((element, why)) => format!("{element} {why}"),
+            let last = match found {
+                Ok(elements) => match elements.iter().find_map(|e| act.fits(e).err()) {
+                    Some(refusal) => refusal,
                     // Right after the last action things can still be on the move,
                     // and an app can be late to say so.
                     None if restless && before.as_ref() != Some(&elements) => {
@@ -475,37 +703,50 @@ impl<'a, S: Conn> Run<'a, S> {
                     }
                     None => return Ok(Some(elements)),
                 },
-                Err(Trouble::Broken(why)) => return self.fail(step, &why),
-                Err(trouble) => {
-                    absent = matches!(trouble, Trouble::Missing(_));
-                    trouble.why()
-                }
+                Err(refusal) if refusal.code.may_pass() => refusal,
+                Err(refusal) => return self.fail(step, refusal),
             };
             before = None;
             let left = patience.saturating_sub(start.elapsed());
             if left.is_zero() {
-                if absent && if_exists {
+                if last.code == Code::NotFound && if_exists {
                     return Ok(None);
                 }
                 if patience.is_zero() {
-                    return self.fail(step, &why);
+                    return self.fail(step, last);
                 }
-                self.report(step.line, &format!("waited {patience:?} in vain: {why}"))?;
-                return Err(Stop::RanOut);
+                let why = |why: &str| format!("waited {patience:?} in vain: {why}");
+                return self.ran_out(step, last.told(why));
             }
             sleep((PAUSE + looked.elapsed() / 4).min(left));
         }
     }
 
     /// `mode=human`, until the end of this connection.
-    pub fn set_mode(&mut self, mode: &str) -> io::Result<Result<(), String>> {
+    pub fn set_mode(&mut self, mode: &str) -> io::Result<Result<(), Refusal>> {
         let answer = self.link.ask(mode.as_bytes())?;
-        Ok(answer.map(drop).map_err(|why| {
-            format!(
+        if answer.is_ok() {
+            self.modes.retain(|known| known != mode);
+            self.modes.push(mode.to_owned());
+        }
+        Ok(answer.map(drop).map_err(|refusal| {
+            let why = format!(
                 "the clx that runs cannot keep a mode to one script, so nothing was done; update \
-                 CapsLockX. (`cfg {mode}` would change it for everybody.) clx says: {why}"
-            )
+                 CapsLockX. (`cfg {mode}` would change it for everybody.) clx says: {}",
+                refusal.why
+            );
+            Refusal::new(Code::NotSupported, why)
         }))
+    }
+
+    /// Goes on with another connection: after a failure clx may refuse the rest of one.
+    pub fn renew(&mut self, link: Link<S>) -> io::Result<()> {
+        self.link = link;
+        for mode in &self.modes {
+            // It was fine before.
+            let _ = self.link.ask(mode.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// An older clx does not know the question, and types at once in every mode.
@@ -531,28 +772,28 @@ impl<'a, S: Conn> Run<'a, S> {
             let why = "the clx that runs does not tell which element is which after a click, so \
                        `all` could hit one twice or a wrong one; update CapsLockX, or name \
                        them with `#1`, `#2`, …";
-            return self.fail(step, why);
+            return self.fail(step, Refusal::new(Code::NotSupported, why));
         }
         self.act_on(step, target, act, &elements[0])?;
         for (done, element) in elements.iter().enumerate().skip(1) {
             let now = self.settled(target)?;
+            let gone = || {
+                let why = format!("{element} is gone or out of sight");
+                Refusal::new(Code::NotFound, why)
+            };
             let next = now
-                .as_ref()
-                .map_err(|why| why.clone())
                 .and_then(|now| {
-                    now.iter()
+                    now.into_iter()
                         .find(|now| now.id == element.id && now.same_name(element))
-                        .ok_or(format!("{element} is gone or out of sight"))
+                        .ok_or_else(gone)
                 })
-                .and_then(|next| match act.fits(next) {
-                    Ok(()) => Ok(next),
-                    Err(why) => Err(format!("{next} {why}")),
-                });
+                .and_then(|next| act.fits(&next).map(|()| next));
             match next {
-                Ok(next) => self.act_on(step, target, act, next)?,
-                Err(why) => {
-                    let why = format!("did {done} of {}, then stopped: {why}", elements.len());
-                    return self.fail(step, &why);
+                Ok(next) => self.act_on(step, target, act, &next)?,
+                Err(refusal) => {
+                    let all = elements.len();
+                    let why = |why: &str| format!("did {done} of {all}, then stopped: {why}");
+                    return self.fail(step, refusal.told(why));
                 }
             }
         }
@@ -567,10 +808,12 @@ impl<'a, S: Conn> Run<'a, S> {
         element: &Element,
     ) -> Result<(), Stop> {
         match act {
-            Act::Click(how) => self.click(step, target, how, element),
-            Act::Type { text, append } => self.type_into(step, target, text, *append, element),
-            Act::Read => Ok(()),
+            Act::Click(how) => self.click(step, target, how, element)?,
+            Act::Type { text, append } => self.type_into(step, target, text, *append, element)?,
+            Act::Read => {}
         }
+        self.did(step, element);
+        Ok(())
     }
 
     fn click(
@@ -589,11 +832,11 @@ impl<'a, S: Conn> Run<'a, S> {
                 Ok(view) => view
                     .same(target, element)
                     .is_some_and(|now| !now.disabled && !now.covered),
-                Err(trouble) => return self.fail(step, &trouble.why()),
+                Err(refusal) => return self.fail(step, refusal),
             };
             if !still {
                 let why = format!("{element} changed meanwhile, so not clicked");
-                return self.fail(step, &why);
+                return self.fail(step, Refusal::new(Code::NoEffect, why));
             }
         }
         // The button goes down wherever the pointer is.
@@ -605,7 +848,7 @@ impl<'a, S: Conn> Run<'a, S> {
                     "the pointer is at {at}, not on {element} at {x} {y}, so not clicked. Either \
                      somebody moved it, or that is outside the screen"
                 );
-                return self.fail(step, &why);
+                return self.fail(step, Refusal::new(Code::NoEffect, why));
             }
         }
         self.send(step, format!("click {how}").trim_end())
@@ -623,48 +866,78 @@ impl<'a, S: Conn> Run<'a, S> {
         self.click(step, target, "", element)?;
         let Ok(focused) = self.follow(target, element, |now| now.focused)? else {
             let why = format!("{element} did not get the focus, so nothing was typed");
-            return self.fail(step, &why);
+            return self.fail(step, Refusal::new(Code::NoEffect, why));
         };
-        let whole = match append {
-            true => focused.value.unwrap_or_default() + text,
-            false => text.to_owned(),
+        let before = focused.value.unwrap_or_default();
+        let (whole, ways) = match append {
+            true => (before.clone() + text, &[&[TO_THE_END][..]][..]),
+            false => (text.to_owned(), &SELECT_ALL[..]),
         };
-        self.send(step, if append { TO_THE_END } else { SELECT_ALL })?;
-        match text {
-            "" if append => {}
-            "" => self.send(step, "k backspace")?,
-            // A hand takes so long that the focus can go elsewhere meanwhile.
-            text if self.is_human()? => {
-                let mut done = 0;
-                for part in parts(text) {
-                    let there = self
-                        .look()?
-                        .ok()
-                        .and_then(|view| view.again(target, element));
-                    if !there.is_some_and(|now| now.focused) {
-                        let all = text.chars().count();
-                        let why = format!(
-                            "{} lost the focus after {done} of {all} characters, so the rest \
-                             was not typed",
-                            element.call()
-                        );
-                        return self.fail(step, &why);
-                    }
-                    self.send(step, &format!("k {}", for_clx(part)))?;
-                    done += part.chars().count();
+        let is_in = |now: &Element| now.focused && holds_text(now.value.as_deref(), &whole);
+        let mut now = None;
+        for (nth, keys) in ways.iter().enumerate() {
+            for key in *keys {
+                self.send(step, key)?;
+            }
+            match text {
+                "" if append => {}
+                "" => self.send(step, "k backspace")?,
+                text => self.type_text(step, target, text, element)?,
+            }
+            let another = nth + 1 < ways.len();
+            let nothing_selected = |now: &Element| {
+                let value = now.value.as_deref().unwrap_or_default();
+                another && now.focused && was_put_in(&before, text, value)
+            };
+            let good = |now: &Element| is_in(now) || nothing_selected(now);
+            match self.follow(target, element, good)? {
+                Ok(now) if is_in(&now) => return Ok(()),
+                Ok(_) => {}
+                Err(last) => {
+                    now = last;
+                    break;
                 }
             }
-            text => self.send(step, &format!("k {}", for_clx(text)))?,
         }
-        let is_in = |now: &Element| now.focused && holds_text(now.value.as_deref(), &whole);
-        if let Err(now) = self.follow(target, element, is_in)? {
-            let now = now.map_or("cannot be found any more".into(), |now| {
-                format!(
-                    "holds {}",
-                    quoted_whole(now.value.as_deref().unwrap_or_default())
-                )
-            });
-            return self.fail(step, &format!("typed, but {} {now}", element.call()));
+        let now = now.map_or("cannot be found any more".into(), |now| {
+            format!(
+                "holds {}",
+                quoted_whole(now.value.as_deref().unwrap_or_default())
+            )
+        });
+        let why = format!("typed, but {} {now}", element.call());
+        self.fail(step, Refusal::new(Code::NoEffect, why))
+    }
+
+    /// Types where the focus is, which is in `element`.
+    fn type_text(
+        &mut self,
+        step: &Step,
+        target: &Target,
+        text: &str,
+        element: &Element,
+    ) -> Result<(), Stop> {
+        if !self.is_human()? {
+            return self.send(step, &format!("k {}", for_clx(text)));
+        }
+        // A hand takes so long that the focus can go elsewhere meanwhile.
+        let mut done = 0;
+        for part in parts(text) {
+            let there = self
+                .look()?
+                .ok()
+                .and_then(|view| view.again(target, element));
+            if !there.is_some_and(|now| now.focused) {
+                let all = text.chars().count();
+                let why = format!(
+                    "{} lost the focus after {done} of {all} characters, so the rest was not \
+                     typed",
+                    element.call()
+                );
+                return self.fail(step, Refusal::new(Code::NoEffect, why));
+            }
+            self.send(step, &format!("k {}", for_clx(part)))?;
+            done += part.chars().count();
         }
         Ok(())
     }
@@ -696,15 +969,18 @@ impl<'a, S: Conn> Run<'a, S> {
     }
 
     /// What matches once two looks in a row see the same.
-    fn settled(&mut self, target: &Target) -> Result<Result<Vec<Element>, String>, Stop> {
+    fn settled(&mut self, target: &Target) -> Result<Result<Vec<Element>, Refusal>, Stop> {
         let start = Instant::now();
         let mut before = None;
         loop {
             sleep(PAUSE * 2);
             let now = match self.look()? {
-                Ok(view) if view.truncated => Err(format!("the window changed{}", view.partly())),
-                Ok(view) => view.all(target).map_err(Trouble::why),
-                Err(trouble) => Err(trouble.why()),
+                Ok(view) if view.truncated => {
+                    let why = format!("the window changed{}", view.partly());
+                    Err(Refusal::new(Code::Unclear, why))
+                }
+                Ok(view) => view.all(target),
+                Err(refusal) => Err(refusal),
             };
             if before.as_ref() == Some(&now) && now.is_ok() || start.elapsed() > SETTLE {
                 return Ok(now);
@@ -718,38 +994,16 @@ impl<'a, S: Conn> Run<'a, S> {
         self.acted = Some(Instant::now());
         match answer {
             Ok(_) => Ok(()),
-            Err(why) => self.fail(step, &why),
+            Err(refusal) => self.fail(step, refusal),
         }
     }
+}
+
+fn too_old() -> Refusal {
+    Refusal::new(Code::NotSupported, OLD)
 }
 
 // ── What is in the window ────────────────────────────────────────────────────
-
-#[derive(Debug)]
-pub enum Trouble {
-    /// The whole window was read, and it is not there.
-    Missing(String),
-    /// More than one, or no window right now, or not all of it was read.
-    Unclear(String),
-    Broken(String),
-}
-
-impl Trouble {
-    fn why(self) -> String {
-        match self {
-            Trouble::Missing(why) | Trouble::Unclear(why) | Trouble::Broken(why) => why,
-        }
-    }
-}
-
-impl From<Trouble> for Verdict {
-    fn from(trouble: Trouble) -> Self {
-        match trouble {
-            Trouble::Missing(why) | Trouble::Unclear(why) => Verdict::Unclear(why),
-            Trouble::Broken(why) => Verdict::Broken(why),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
@@ -779,8 +1033,7 @@ impl std::fmt::Display for Element {
         }
         if let Some(value) = &self.value {
             match self.switch() {
-                Some(true) => write!(f, " on")?,
-                Some(false) => write!(f, " off")?,
+                Some(state) => write!(f, " {state}")?,
                 None => write!(f, " value {}", quoted(value))?,
             }
         }
@@ -795,6 +1048,34 @@ impl std::fmt::Display for Element {
 }
 
 impl Element {
+    /// `x` and `y` are its middle, as `m` and `find` have it.
+    fn json(&self) -> String {
+        let (x, y) = self.centre();
+        let mut json = Object::new()
+            .text("role", &self.role)
+            .text("name", &self.name)
+            .raw("x", x)
+            .raw("y", y)
+            .raw("frame", list(self.frame.map(|n| n.to_string())));
+        if self.nth > 0 {
+            json = json.raw("nth", self.nth);
+        }
+        match (self.switch(), &self.value) {
+            (Some(State::Mixed), _) => json = json.raw("mixed", true),
+            (Some(state), _) => json = json.raw("on", state == State::On),
+            (None, Some(value)) => json = json.text("value", value),
+            (None, None) => {}
+        }
+        if let Some(sort) = &self.sort {
+            json = json.text("sort", sort);
+        }
+        json.flag("disabled", self.disabled)
+            .flag("focused", self.focused)
+            .flag("secret", self.secret)
+            .flag("covered", self.covered)
+            .end()
+    }
+
     fn read(item: &Json) -> Option<Self> {
         let text = |key| item.get(key).and_then(Json::text).map(str::to_owned);
         let whole = |key| item.get(key).and_then(Json::number).map(|n| n as i64);
@@ -829,8 +1110,8 @@ impl Element {
 
     /// What it holds, or else what it is called.
     fn content(&self) -> Result<String, String> {
-        if let Some(on) = self.switch() {
-            return Ok(if on { "on" } else { "off" }.into());
+        if let Some(state) = self.switch() {
+            return Ok(state.to_string());
         }
         let text = match &self.value {
             Some(value) => value,
@@ -871,7 +1152,8 @@ impl Element {
         self.role == other.role && self.name == other.name
     }
 
-    fn switch(&self) -> Option<bool> {
+    /// On, off, or mixed: a checkbox for several things that are not all the same.
+    fn switch(&self) -> Option<State> {
         // On Windows a button can stay pressed, and a tab can be the open one.
         let can = [
             "CheckBox",
@@ -883,22 +1165,24 @@ impl Element {
         ];
         let can = can.contains(&self.role.as_str());
         match self.value.as_deref() {
-            Some("1") if can => Some(true),
-            Some("0") if can => Some(false),
+            Some("1") if can => Some(State::On),
+            Some("0") if can => Some(State::Off),
+            Some("2") if self.role == "CheckBox" => Some(State::Mixed),
             _ => None,
         }
     }
 
     /// `Err` if it has nothing of that kind.
-    fn is(&self, state: &State) -> Result<bool, String> {
+    fn is(&self, state: &State) -> Result<bool, Refusal> {
         let sort = self.sort.as_deref();
-        let on = || {
-            self.switch()
-                .ok_or(format!("{self} is nothing that can be on or off"))
-        };
         Ok(match state {
-            State::On => on()?,
-            State::Off => !on()?,
+            State::On | State::Off | State::Mixed => match self.switch() {
+                Some(now) => now == *state,
+                None => {
+                    let why = format!("{self} is nothing that can be on or off");
+                    return Err(Refusal::new(Code::NotSupported, why));
+                }
+            },
             State::Ascending => sort == Some("ascending"),
             State::Descending => sort == Some("descending"),
             State::Enabled => !self.disabled,
@@ -906,7 +1190,10 @@ impl Element {
             State::Focused => self.focused,
             State::Value(pattern) => match &self.value {
                 Some(value) => pattern.matches(value),
-                None if self.secret => return Err(format!("{self} is a password field")),
+                None if self.secret => {
+                    let why = format!("{self} is a password field");
+                    return Err(Refusal::new(Code::Refused, why));
+                }
                 // Its name is only its label.
                 None if is_input(&self.role) => pattern.matches(""),
                 // Without a title, its value is what it is called by.
@@ -964,7 +1251,7 @@ impl View {
     }
 
     /// All that match, without a look at `#n`, from top to bottom.
-    fn all(&self, target: &Target) -> Result<Vec<Element>, Trouble> {
+    fn all(&self, target: &Target) -> Result<Vec<Element>, Refusal> {
         let mut found = self.matching(target);
         if let Some(anchor) = &target.beside {
             let anchor = self.only(anchor)?;
@@ -1011,7 +1298,8 @@ impl View {
         }
     }
 
-    fn missing(&self, target: &Target) -> Trouble {
+    /// Not there, or not in what was read of the window.
+    fn missing(&self, target: &Target) -> Refusal {
         let mut why = format!("no {target} in the front window ({})", self.place());
         let gist = target.name.as_ref().map(Pattern::gist).unwrap_or_default();
         let gist = gist.trim().to_lowercase();
@@ -1030,43 +1318,50 @@ impl View {
             let _ = write!(why, "; similar: {}", listed(&similar));
         }
         match self.truncated {
-            true => Trouble::Unclear(why + self.partly()),
-            false => Trouble::Missing(why),
+            true => Refusal::new(Code::Unclear, why + self.partly()),
+            false => Refusal::new(Code::NotFound, why),
         }
     }
 
     /// The one that is meant.
-    pub fn only(&self, target: &Target) -> Result<Element, Trouble> {
+    pub fn only(&self, target: &Target) -> Result<Element, Refusal> {
         let found = self.all(target)?;
         if let Some(nth) = target.nth {
             return match found.get(nth - 1) {
                 // Those before it may be among what was not read.
-                Some(_) if self.truncated && nth > 1 => Err(Trouble::Unclear(format!(
-                    "cannot tell which one is #{nth}{}",
-                    self.partly()
-                ))),
+                Some(_) if self.truncated && nth > 1 => Err(Refusal::new(
+                    Code::Unclear,
+                    format!("cannot tell which one is #{nth}{}", self.partly()),
+                )),
                 Some(element) => Ok(element.clone()),
                 None => Err(self.missing(target)),
             };
         }
         match &found[..] {
             [] => Err(self.missing(target)),
-            [_] if self.truncated => Err(Trouble::Unclear(format!(
-                "found {target}, but there may be more{}. Add `#1` for the first that was read",
-                self.partly()
-            ))),
+            [_] if self.truncated => Err(Refusal::new(
+                Code::Unclear,
+                format!(
+                    "found {target}, but there may be more{}. Add `#1` for the first that was \
+                     read",
+                    self.partly()
+                ),
+            )),
             [element] => Ok(element.clone()),
-            _ => Err(Trouble::Unclear(format!(
-                "{} elements match {target}: {}. Name one of them exactly, add `#1`, `#2`, …, \
-                 or click `first`, `last` or `all`",
-                found.len(),
-                listed(&found)
-            ))),
+            _ => Err(Refusal::new(
+                Code::Ambiguous,
+                format!(
+                    "{} elements match {target}: {}. Name one of them exactly, add `#1`, `#2`, \
+                     …, or click `first`, `last` or `all`",
+                    found.len(),
+                    listed(&found)
+                ),
+            )),
         }
     }
 
     /// What to click.
-    fn pick(&self, which: Which, target: &Target) -> Result<Vec<Element>, Trouble> {
+    fn pick(&self, which: Which, target: &Target) -> Result<Vec<Element>, Refusal> {
         if which == Which::Uniq {
             return self.only(target).map(|element| vec![element]);
         }
@@ -1076,7 +1371,7 @@ impl View {
         }
         if self.truncated {
             let why = format!("cannot tell all that match {target}{}", self.partly());
-            return Err(Trouble::Unclear(why));
+            return Err(Refusal::new(Code::Unclear, why));
         }
         match which {
             Which::First => found.truncate(1),
@@ -1086,21 +1381,27 @@ impl View {
         Ok(found)
     }
 
-    /// One line for each, or everything if `target` names nothing.
-    pub fn find(&self, target: &Target) -> Result<String, Trouble> {
-        let mut found = match target == &Target::default() {
-            true => self.elements.clone(),
-            false => self.all(target)?,
-        };
+    /// What `find` finds: everything if `target` names nothing.
+    fn found(&self, target: &Target) -> Result<Vec<Element>, Refusal> {
+        if target == &Target::default() {
+            return Ok(self.elements.clone());
+        }
+        let mut found = self.all(target)?;
+        if let Some(nth) = target.nth {
+            found = found.into_iter().skip(nth - 1).take(1).collect();
+        }
+        match found.is_empty() {
+            true => Err(self.missing(target)),
+            false => Ok(found),
+        }
+    }
+
+    /// One line for each that was `found`.
+    fn list(&self, target: &Target, found: &[Element]) -> String {
         let mut out = String::new();
         if target == &Target::default() {
             let _ = writeln!(out, "app {}", quoted(&self.app));
             let _ = writeln!(out, "window {}", quoted(&self.window));
-        } else if let Some(nth) = target.nth {
-            found = found.into_iter().skip(nth - 1).take(1).collect();
-        }
-        if found.is_empty() && out.is_empty() {
-            return Err(self.missing(target));
         }
         for element in found {
             let (x, y) = element.centre();
@@ -1109,43 +1410,47 @@ impl View {
         if self.truncated {
             let _ = writeln!(out, "# {}", self.partly().trim_start_matches("; "));
         }
-        Ok(out)
+        out
     }
 
     fn judge(&self, condition: &Condition) -> Verdict {
+        let is = |why: String| Refusal::new(Code::NotTrue, why);
         let (yes, why) = match &condition.fact {
-            Fact::App(name) => (name.matches(&self.app), format!("it is {}", self.place())),
+            Fact::App(name) => (
+                name.matches(&self.app),
+                is(format!("it is {}", self.place())),
+            ),
             Fact::Window(name) => (
                 name.matches(&self.window),
-                format!("it is {}", self.place()),
+                is(format!("it is {}", self.place())),
             ),
             Fact::Element(target, None) => {
                 let found = match self.all(target) {
                     Ok(found) => found,
                     // Without the row there is nothing in it.
-                    Err(Trouble::Missing(_)) => Vec::new(),
-                    Err(trouble) => return trouble.into(),
+                    Err(refusal) if refusal.code == Code::NotFound => Vec::new(),
+                    Err(refusal) => return Verdict::Unclear(refusal),
                 };
                 let there = match target.nth {
                     Some(nth) => found.len() >= nth,
                     None => !found.is_empty(),
                 };
                 match there {
-                    true => (true, format!("there is {}", listed(&found))),
+                    true => (true, is(format!("there is {}", listed(&found)))),
                     false => match self.missing(target) {
-                        Trouble::Missing(why) => (false, why),
-                        trouble => return trouble.into(),
+                        missing if missing.code == Code::NotFound => (false, missing),
+                        unclear => return Verdict::Unclear(unclear),
                     },
                 }
             }
             Fact::Variable(..) => unreachable!("judged without a window"),
-            Fact::Element(..) if !self.states => return Verdict::Broken(OLD.into()),
+            Fact::Element(..) if !self.states => return Verdict::Unclear(too_old()),
             Fact::Element(target, Some(state)) => match self.only(target) {
                 Ok(element) => match element.is(state) {
-                    Ok(yes) => (yes, format!("it is {element}")),
-                    Err(why) => return Verdict::Broken(why),
+                    Ok(yes) => (yes, is(format!("it is {element}"))),
+                    Err(refusal) => return Verdict::Unclear(refusal),
                 },
-                Err(trouble) => return trouble.into(),
+                Err(refusal) => return Verdict::Unclear(refusal),
             },
         };
         match yes != condition.not {

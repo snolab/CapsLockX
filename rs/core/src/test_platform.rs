@@ -1,8 +1,10 @@
 //! Mock Platform for unit tests. Records every call into a shared log.
 
+use crate::access::{Access, Allowed};
 use crate::key_code::KeyCode;
 use crate::platform::{ArrangeMode, MouseButton, Platform, PttTrayState};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -51,6 +53,12 @@ pub struct MockPlatform {
     pub cursor: Mutex<Option<(i32, i32)>>,
     /// Mouse buttons that are down.
     pub down: Mutex<Vec<MouseButton>>,
+    /// What programs may do.
+    pub allowed: Mutex<Allowed>,
+    /// Why the system lets clx do nothing, if so.
+    pub unable: Mutex<Option<String>>,
+    /// How long it takes to do something.
+    pub slow: Mutex<Duration>,
 }
 
 impl MockPlatform {
@@ -62,11 +70,21 @@ impl MockPlatform {
             prompt_response: Mutex::new(None),
             cursor: Mutex::new(None),
             down: Mutex::new(Vec::new()),
+            allowed: Mutex::new(Allowed {
+                act: true,
+                read: true,
+            }),
+            unable: Mutex::new(None),
+            slow: Mutex::default(),
         }
     }
 
     fn log(&self, c: Call) {
         self.calls.lock().unwrap().push(c);
+        let slow = *self.slow.lock().unwrap();
+        if !slow.is_zero() {
+            std::thread::sleep(slow);
+        }
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -134,6 +152,12 @@ impl Platform for MockPlatform {
     fn read_tree(&self) -> Result<String, String> {
         Ok("tree".into())
     }
+    fn allows(&self, what: Access) -> Result<(), String> {
+        self.allowed.lock().unwrap().check(what, None)
+    }
+    fn able(&self, _what: Access) -> Result<(), String> {
+        self.unable.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
     fn scroll_v(&self, d: i32) {
         self.log(Call::ScrollV(d));
     }
@@ -183,6 +207,9 @@ impl Platform for MockPlatform {
     }
     fn type_text(&self, t: &str) {
         self.log(Call::TypeText(t.into()));
+    }
+    fn can_type(&self, _text: &str) -> Result<(), String> {
+        Ok(())
     }
     fn open_preferences(&self) {
         self.log(Call::OpenPreferences);

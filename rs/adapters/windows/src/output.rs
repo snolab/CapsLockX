@@ -42,6 +42,7 @@ use windows::core::{w, PCWSTR};
 
 use crate::vd_api;
 use crate::vk::keycode_to_vk;
+use capslockx_core::access::Access;
 use capslockx_core::platform::{ArrangeMode, MouseButton};
 use capslockx_core::{KeyCode, Platform};
 
@@ -618,6 +619,10 @@ impl Platform for WinPlatform {
         }
     }
 
+    fn can_type(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     fn text_down(&self, one: &str) {
         // Of several code points only the last one stays down.
         let last = one.char_indices().last().map_or(0, |(at, _)| at);
@@ -657,6 +662,20 @@ impl Platform for WinPlatform {
 
     fn read_tree(&self) -> Result<String, String> {
         crate::screen_read::tree()
+    }
+
+    fn allows(&self, what: Access) -> Result<(), String> {
+        // So that `serve_for_a_while` needs no change to the settings of the user.
+        if cfg!(test) && std::env::var_os("CLX_DO_READ_IN_TEST").is_some() {
+            return Ok(());
+        }
+        let allowed = crate::config_store::clx_do();
+        crate::show_clx_do(allowed);
+        allowed.check(what, None)
+    }
+
+    fn able(&self, what: Access) -> Result<(), String> {
+        able(what)
     }
 
     fn mouse_move(&self, dx: i32, dy: i32) {
@@ -1260,33 +1279,44 @@ struct ProcessReach {
     assistive: bool,
 }
 
-/// Ask `pid`'s token both questions, once.
+/// `ask_reach`, once.
 ///
 /// Cached per PID: neither answer changes during a process's lifetime, and this
 /// is consulted for every window on every cycle tick — up to a few hundred times
 /// a second — so the token query must happen once, not per call.
-///
-/// A process we cannot even open a token on (dwm, anything protected) counts as
-/// elevated, which is the right answer for the case that matters: the DWM
-/// `Ghost` window's owner.
 fn process_reach(pid: u32) -> ProcessReach {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static CACHE: std::sync::OnceLock<Mutex<HashMap<u32, ProcessReach>>> =
         std::sync::OnceLock::new();
 
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&known) = cache.lock().unwrap().get(&pid) {
+        return known;
+    }
+    let reach = ask_reach(pid);
+    let mut map = cache.lock().unwrap();
+    // PIDs churn; keep the table from growing without bound over a long session.
+    if map.len() > 512 {
+        map.clear();
+    }
+    map.insert(pid, reach);
+    reach
+}
+
+/// Ask `pid`'s token both questions.
+///
+/// A process we cannot even open a token on (dwm, anything protected) counts as
+/// elevated, which is the right answer for the case that matters: the DWM
+/// `Ghost` window's owner.
+fn ask_reach(pid: u32) -> ProcessReach {
     if pid == 0 {
         return ProcessReach {
             elevated: true,
             assistive: false,
         };
     }
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(&known) = cache.lock().unwrap().get(&pid) {
-        return known;
-    }
-
-    let reach = unsafe {
+    unsafe {
         match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, BOOL(0), pid) {
             // Cannot even ask — protected or higher integrity.
             Err(_) => ProcessReach {
@@ -1346,20 +1376,36 @@ fn process_reach(pid: u32) -> ProcessReach {
                 verdict
             }
         }
-    };
-
-    let mut map = cache.lock().unwrap();
-    // PIDs churn; keep the table from growing without bound over a long session.
-    if map.len() > 512 {
-        map.clear();
     }
-    map.insert(pid, reach);
-    reach
 }
 
-/// Whether Windows keeps this clx from reading and driving the windows of `pid`.
+/// Whether Windows lets clx do `what` now. It would not say so afterwards.
+pub(crate) fn able(what: Access) -> Result<(), String> {
+    if !crate::raw_input::reaches_the_user() {
+        let why = "locked: the screen is locked, or Windows is asking for administrator rights";
+        return Err(why.into());
+    }
+    match what {
+        Access::Keys if front_is_out_of_reach() => Err(crate::screen_read::OUT_OF_REACH.into()),
+        _ => Ok(()),
+    }
+}
+
+fn front_is_out_of_reach() -> bool {
+    let mut pid = 0;
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() {
+        return false;
+    }
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    is_out_of_reach(pid)
+}
+
+/// Whether Windows keeps this clx from reading and driving the windows of `pid`. Asked anew
+/// each time: Windows gives the number of a process that ended to another one, and here a
+/// wrong answer would refuse what works.
 pub(crate) fn is_out_of_reach(pid: u32) -> bool {
-    process_reach(pid).elevated && !process_reach(std::process::id()).elevated
+    ask_reach(pid).elevated && !process_reach(std::process::id()).elevated
 }
 
 /// Should this window be invisible to every window-management feature?

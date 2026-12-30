@@ -12,6 +12,7 @@
 ///
 /// Window-management methods have no-op default implementations so adapters
 /// that don't support them (e.g. browser) compile without changes.
+use crate::access::Access;
 use crate::key_code::KeyCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,21 @@ pub enum PttTrayState {
     Recording,
     Processing,
     NoteMode,
+}
+
+/// The key for a character on a US keyboard, and whether it needs Shift.
+pub fn typed_key(ch: char) -> Option<(KeyCode, bool)> {
+    const SHIFTED: [&str; 2] = ["!@#$%^&*()_+{}|<>?", "1234567890-=[]\\,./"];
+    let key = match ch {
+        ' ' => KeyCode::Space,
+        '\n' => KeyCode::Enter,
+        '\t' => KeyCode::Tab,
+        _ => match SHIFTED[0].find(ch) {
+            Some(at) => return Some((KeyCode::from_char(SHIFTED[1].as_bytes()[at].into())?, true)),
+            None => return Some((KeyCode::from_char(ch)?, ch.is_ascii_uppercase())),
+        },
+    };
+    Some((key, false))
 }
 
 pub trait Platform: Send + Sync + 'static {
@@ -149,12 +165,21 @@ pub trait Platform: Send + Sync + 'static {
     /// Texts in the front window, or in a region (x, y, width, height), as
     /// one JSON object.
     fn read_ocr(&self, _region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-        Err("reading the screen is not available on this platform".into())
+        Err("not_supported: reading the screen is not available on this platform".into())
     }
     /// Controls and texts of the front window, from accessibility, as one JSON
     /// object.
     fn read_tree(&self) -> Result<String, String> {
-        Err("reading the screen is not available on this platform".into())
+        Err("not_supported: reading the screen is not available on this platform".into())
+    }
+    /// Whether the user lets programs do `what` through `clx-do`. Asked for every line, so
+    /// that a change counts at once.
+    fn allows(&self, _what: Access) -> Result<(), String> {
+        Err("not_supported: `clx-do` is not available on this platform".into())
+    }
+    /// Whether the system lets clx do it, as far as one can tell without trying.
+    fn able(&self, _what: Access) -> Result<(), String> {
+        Ok(())
     }
     fn scroll_v(&self, delta: i32);
     fn scroll_h(&self, delta: i32);
@@ -217,10 +242,6 @@ pub trait Platform: Send + Sync + 'static {
 
     // ── Text input (optional, default uses key_tap per character) ──────────
 
-    /// Type a string of text at the current cursor position.
-    /// Default implementation maps ASCII characters to key taps.
-    /// Platform adapters can override with native text input (e.g. CGEvent
-    /// unicode strings, SendInput with KEYEVENTF_UNICODE, etc.).
     /// A character that stays down until [`Platform::text_up`]. Where that is not
     /// possible, all of it happens here.
     fn text_down(&self, one: &str) {
@@ -234,87 +255,25 @@ pub trait Platform: Send + Sync + 'static {
     }
     fn combo_up(&self, _key: KeyCode, _mods: &[KeyCode]) {}
 
+    /// Type a string of text at the current cursor position.
+    /// Default implementation maps ASCII characters to key taps.
+    /// Platform adapters can override with native text input (e.g. CGEvent
+    /// unicode strings, SendInput with KEYEVENTF_UNICODE, etc.).
     fn type_text(&self, text: &str) {
-        for ch in text.chars() {
-            let needs_shift = ch.is_ascii_uppercase()
-                || matches!(
-                    ch,
-                    '!' | '@'
-                        | '#'
-                        | '$'
-                        | '%'
-                        | '^'
-                        | '&'
-                        | '*'
-                        | '('
-                        | ')'
-                        | '_'
-                        | '+'
-                        | '{'
-                        | '}'
-                        | '|'
-                        | ':'
-                        | '"'
-                        | '<'
-                        | '>'
-                        | '?'
-                        | '~'
-                );
-            let key = match ch.to_ascii_lowercase() {
-                'a' => Some(KeyCode::A),
-                'b' => Some(KeyCode::B),
-                'c' => Some(KeyCode::C),
-                'd' => Some(KeyCode::D),
-                'e' => Some(KeyCode::E),
-                'f' => Some(KeyCode::F),
-                'g' => Some(KeyCode::G),
-                'h' => Some(KeyCode::H),
-                'i' => Some(KeyCode::I),
-                'j' => Some(KeyCode::J),
-                'k' => Some(KeyCode::K),
-                'l' => Some(KeyCode::L),
-                'm' => Some(KeyCode::M),
-                'n' => Some(KeyCode::N),
-                'o' => Some(KeyCode::O),
-                'p' => Some(KeyCode::P),
-                'q' => Some(KeyCode::Q),
-                'r' => Some(KeyCode::R),
-                's' => Some(KeyCode::S),
-                't' => Some(KeyCode::T),
-                'u' => Some(KeyCode::U),
-                'v' => Some(KeyCode::V),
-                'w' => Some(KeyCode::W),
-                'x' => Some(KeyCode::X),
-                'y' => Some(KeyCode::Y),
-                'z' => Some(KeyCode::Z),
-                '0' | ')' => Some(KeyCode::D0),
-                '1' | '!' => Some(KeyCode::D1),
-                '2' | '@' => Some(KeyCode::D2),
-                '3' | '#' => Some(KeyCode::D3),
-                '4' | '$' => Some(KeyCode::D4),
-                '5' | '%' => Some(KeyCode::D5),
-                '6' | '^' => Some(KeyCode::D6),
-                '7' | '&' => Some(KeyCode::D7),
-                '8' | '*' => Some(KeyCode::D8),
-                '9' | '(' => Some(KeyCode::D9),
-                ' ' => Some(KeyCode::Space),
-                '\n' => Some(KeyCode::Enter),
-                '\t' => Some(KeyCode::Tab),
-                '.' | '>' => Some(KeyCode::Period),
-                '[' | '{' => Some(KeyCode::BracketLeft),
-                ']' | '}' => Some(KeyCode::BracketRight),
-                '\\' | '|' => Some(KeyCode::Backslash),
-                _ => None,
-            };
-            if let Some(k) = key {
-                if needs_shift {
-                    self.key_tap_shifted(k);
-                } else {
-                    self.key_tap(k);
-                }
+        for (key, shift) in text.chars().filter_map(typed_key) {
+            match shift {
+                true => self.key_tap_shifted(key),
+                false => self.key_tap(key),
             }
-            // Characters without a KeyCode mapping are silently skipped.
-            // Platform adapters should override type_text for full Unicode support.
+        }
+    }
+
+    /// Whether [`Platform::type_text`] types all of `text`. An adapter that types any
+    /// character says so.
+    fn can_type(&self, text: &str) -> Result<(), String> {
+        match text.chars().find(|ch| typed_key(*ch).is_none()) {
+            Some(ch) => Err(format!("not_supported: there is no key for {ch:?} here")),
+            None => Ok(()),
         }
     }
 

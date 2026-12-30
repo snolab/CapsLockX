@@ -49,7 +49,7 @@ CapsLock does the same as Space in this table. **Start with CapsLock**: it waits
 |---|---|---|
 | **macOS** (Apple Silicon & Intel) | ✅ Available | `rs/adapters/macos` — CGEventTap + AppKit, ad-hoc signed (no paid Apple certificate yet) |
 | **Windows** (2.x Rust, 10 and 11, x86_64) | ✅ Available | `rs/adapters/windows` — WH_KEYBOARD_LL + SendInput |
-| **Linux** (Wayland & X11, x86_64) | 🧪 Experimental: digits, `Esc` and punctuation cannot be typed while it runs | `rs/adapters/linux` — evdev + uinput |
+| **Linux** (Wayland & X11, x86_64) | 🧪 Experimental: up to 2.2.0-beta.8 digits, `Esc` and punctuation cannot be typed while it runs | `rs/adapters/linux` — evdev + uinput |
 | **Windows** (1.x AHK) | Old version | [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0) |
 | **Browser** (WASM demo) | 🧪 Experimental | `rs/adapters/browser` |
 
@@ -87,7 +87,7 @@ Grant **Accessibility** permission when prompted (System Settings → Privacy & 
 
 ### Linux (experimental)
 
-Download [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb). It needs a permission rule first, and digits, `Esc` and punctuation cannot be typed while it runs. Read [the Linux section](./docs/installation.md#linux) before you start it.
+Download [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb). It needs a permission rule first, and up to 2.2.0-beta.8 digits, `Esc` and punctuation cannot be typed while it runs. Read [the Linux section](./docs/installation.md#linux) before you start it.
 
 See [docs/installation.md](./docs/installation.md) for the portable zip, permissions, source builds and how to uninstall.
 
