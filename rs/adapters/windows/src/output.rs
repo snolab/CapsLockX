@@ -6,7 +6,6 @@
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, WPARAM,
@@ -1445,83 +1444,15 @@ fn number_of(scene: Scene) -> Option<u64> {
     }
 }
 
-/// Looks at other programs that are under way.
-struct Looks {
-    count: Mutex<Count>,
-    changed: Condvar,
-}
-
-struct Count {
-    under_way: usize,
-    /// No more begin.
-    over: bool,
-}
-
-/// One of them, until it is dropped.
-struct Look(&'static Looks);
-
-static LOOKS: Looks = Looks::new();
-
-impl Looks {
-    const fn new() -> Self {
-        let count = Count {
-            under_way: 0,
-            over: false,
-        };
-        Self {
-            count: Mutex::new(count),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn count(&self) -> MutexGuard<'_, Count> {
-        self.count.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn begin(&'static self) -> Result<Look, String> {
-        let mut count = self.count();
-        if count.over {
-            return Err("lost: clx ends".into());
-        }
-        count.under_way += 1;
-        Ok(Look(self))
-    }
-
-    fn end(&self, time: Duration) {
-        let mut count = self.count();
-        count.over = true;
-        let some = |count: &mut Count| count.under_way > 0;
-        let _ = self.changed.wait_timeout_while(count, time, some);
-    }
-}
-
-impl Drop for Look {
-    fn drop(&mut self) {
-        self.0.count().under_way -= 1;
-        self.0.changed.notify_all();
-    }
-}
-
-/// Before clx ends. If it does that in the middle of a look, Windows can keep it for ever, with
-/// the connection of whoever waits for the answer.
-pub fn end_looks() {
-    LOOKS.end(Duration::from_secs(1));
-}
-
 /// For what other programs have a part in. One of them can keep it for ever, in spite of the
 /// limits that Windows has for that, and then only the thread is lost.
 fn in_time<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let look = LOOKS.begin()?;
     let (done, result) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new()
         .name("clx-look".into())
-        .spawn(move || {
-            let result = work();
-            drop(look);
-            done.send(result)
-        });
+        .spawn(move || done.send(work()));
     started.map_err(|e| format!("cannot start to look: {e}"))?;
     // More than a slow program needs that answers at all.
     match result.recv_timeout(Duration::from_secs(15)) {
@@ -1915,25 +1846,5 @@ fn arrange_stacked() {
         }
         // Restore focus to the current window.
         let _ = SetForegroundWindow(fg);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_end_waits_for_looks_but_not_for_ever() {
-        static LOOKS: Looks = Looks::new();
-        let (slow, hangs) = (LOOKS.begin().unwrap(), LOOKS.begin().unwrap());
-        LOOKS.end(Duration::from_millis(20));
-        assert_eq!(LOOKS.count().under_way, 2);
-        assert!(LOOKS.begin().is_err());
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            drop((slow, hangs));
-        });
-        LOOKS.end(Duration::from_secs(60));
-        assert_eq!(LOOKS.count().under_way, 0);
     }
 }
