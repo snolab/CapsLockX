@@ -777,10 +777,18 @@ mod tests {
     fn a_wait_is_as_long_as_it_says_in_every_mode() {
         let (_, mut s, _) = dragging();
         s.handle("mode=human").unwrap();
-        let start = Instant::now();
-        s.handle("w 50ms").unwrap();
-        let took = start.elapsed().as_millis();
-        assert!((50..150).contains(&took), "{took}");
+        // A busy computer makes every sleep longer, so compare with a plain one.
+        let shortest = |wait: &mut dyn FnMut()| {
+            let took = (0..5).map(|_| {
+                let start = Instant::now();
+                wait();
+                start.elapsed().as_millis()
+            });
+            took.min().unwrap()
+        };
+        let plain = shortest(&mut || thread::sleep(Duration::from_millis(50)));
+        let took = shortest(&mut || drop(s.handle("w 50ms").unwrap()));
+        assert!((50..plain * 2).contains(&took), "{took}, plain {plain}");
     }
 
     #[test]
