@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [2.1.2](https://github.com/snolab/CapsLockX/releases/tag/v2.1.2) (2026-12-30)
+
+Faster voice input on macOS. Nothing changes on Windows and Linux.
+
+- **macOS:** the text of a long dictation comes much sooner. Two minutes of speech took about two more minutes before they were typed, now it is about 7 seconds (measured on one Mac). It needs otoji 0.2.7. If CapsLockX has installed an older one, `V` offers the new one, a download of about 14 MB; if you do not want it, the older one stays in use. An otoji that you have installed yourself is not changed, so update it yourself.
+
 ### [2.1.1](https://github.com/snolab/CapsLockX/releases/tag/v2.1.1) (2026-12-29)
 
 A repair of 2.1.0. Most of it is about voice input on macOS.

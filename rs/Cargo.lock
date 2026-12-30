@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-browser"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "capslockx-core",
  "js-sys",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-core"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "aec3",
  "boa_engine",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-linux"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "capslockx-core",
  "evdev",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-macos"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "capslockx-core",
  "cc",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "capslockx-windows"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "arboard",
  "capslockx-core",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "clx-screen-reader"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "windows 0.58.0",
 ]
