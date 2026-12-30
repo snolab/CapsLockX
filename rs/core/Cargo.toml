@@ -55,6 +55,7 @@ sherpa-rs    = { version = "0.6", optional = true }
 serde_json   = "1"
 woxi         = "0.1"
 libc         = "0.2"
+unicode-segmentation = "1.12"
 aec3         = "0.1"
 pitch-detection = "0.3"
 mp3lame-encoder = "0.2"

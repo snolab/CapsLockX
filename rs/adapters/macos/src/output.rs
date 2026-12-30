@@ -1509,6 +1509,15 @@ pub fn release_held_buttons() {
     }
 }
 
+/// The modifiers that were held when a combo went down.
+static REALLY_HELD: Mutex<CGEventFlags> = Mutex::new(CGEventFlags::CGEventFlagNull);
+
+fn flags_of(mods: &[KeyCode]) -> CGEventFlags {
+    mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
+        flags | modifier_flag(*m)
+    })
+}
+
 impl MacPlatform {
     pub fn new() -> Self {
         // Pre-spawn clx-prompt daemon so the Tauri WebView is warm before first Space+B.
@@ -1529,6 +1538,38 @@ impl MacPlatform {
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, SELF_INJECT_TAG);
     }
 
+    /// A key event that carries a character instead of a key position.
+    fn char_event(ch: char, down: bool) {
+        let Ok(event) = CGEvent::new_keyboard_event(Self::source(), 0, down) else {
+            return;
+        };
+        if down {
+            let mut buffer = [0u16; 2];
+            let utf16 = ch.encode_utf16(&mut buffer);
+            unsafe {
+                extern "C" {
+                    fn CGEventKeyboardSetUnicodeString(
+                        event: *mut std::ffi::c_void,
+                        len: u64,
+                        str: *const u16,
+                    );
+                }
+                use foreign_types::ForeignType;
+                CGEventKeyboardSetUnicodeString(
+                    event.as_ptr() as *mut _,
+                    utf16.len() as u64,
+                    utf16.as_ptr(),
+                );
+            }
+        }
+        // Without explicit flags the event inherits the session's modifier state, which
+        // can still hold the Cmd of a combo posted just before: the text then arrives as
+        // a shortcut and is lost.
+        event.set_flags(CGEventFlags::CGEventFlagNull);
+        Self::tag(&event);
+        event.post(CGEventTapLocation::HID);
+    }
+
     /// Post a key tap (down+up) with explicit modifier flags on the event.
     /// On macOS, modifier flags must be embedded in the CGEvent itself —
     /// sending separate key_down(Shift) + key_tap(Tab) doesn't work reliably.
@@ -1538,6 +1579,12 @@ impl MacPlatform {
     /// don't leak into the OS's persistent modifier state. Without this reset,
     /// subsequent user keystrokes can be incorrectly interpreted as Shift+key.
     pub(crate) fn tap_with_flags(cg_key: u16, flags: CGEventFlags) {
+        let real_flags = Self::down_with_flags(cg_key, flags);
+        Self::up_with_flags(cg_key, flags, real_flags);
+    }
+
+    /// Returns the modifiers that are really held, for [`Self::up_with_flags`].
+    fn down_with_flags(cg_key: u16, flags: CGEventFlags) -> CGEventFlags {
         // Before the tap, because after it macOS can count the flags of the tap as held.
         let real_flags = Self::physical_mod_flags();
         let source = Self::source();
@@ -1546,6 +1593,10 @@ impl MacPlatform {
             Self::tag(&event);
             event.post(CGEventTapLocation::HID);
         }
+        real_flags
+    }
+
+    fn up_with_flags(cg_key: u16, flags: CGEventFlags, real_flags: CGEventFlags) {
         let source = Self::source();
         if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
             event.set_flags(flags);
@@ -1717,9 +1768,7 @@ impl Platform for MacPlatform {
     /// Tap a key with multiple modifiers — all flags set on the CGEvent itself.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
         if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            let held = mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
-                flags | modifier_flag(*m)
-            });
+            let held = flags_of(mods);
             for _ in 0..n.clamp(0, 128) {
                 if key.is_modifier() {
                     Self::tap_modifier(cg_key, held, modifier_flag(key));
@@ -1730,45 +1779,42 @@ impl Platform for MacPlatform {
         }
     }
 
+    fn combo_down(&self, key: KeyCode, mods: &[KeyCode]) {
+        match keycode_to_cg_keycode(key) {
+            Some(cg_key) if !key.is_modifier() => {
+                let real = Self::down_with_flags(cg_key, flags_of(mods));
+                *REALLY_HELD.lock().unwrap_or_else(|e| e.into_inner()) = real;
+            }
+            _ => self.key_tap_with_mods(key, mods, 1),
+        }
+    }
+
+    fn combo_up(&self, key: KeyCode, mods: &[KeyCode]) {
+        if let Some(cg_key) = keycode_to_cg_keycode(key).filter(|_| !key.is_modifier()) {
+            let real = *REALLY_HELD.lock().unwrap_or_else(|e| e.into_inner());
+            Self::up_with_flags(cg_key, flags_of(mods), real);
+        }
+    }
+
+    fn text_down(&self, one: &str) {
+        // Of several code points only the last one stays down.
+        let last = one.char_indices().last().map_or(0, |(at, _)| at);
+        self.type_text(&one[..last]);
+        one[last..].chars().for_each(|c| Self::char_event(c, true));
+    }
+
+    fn text_up(&self, one: &str) {
+        one.chars()
+            .last()
+            .into_iter()
+            .for_each(|c| Self::char_event(c, false));
+    }
+
     /// Type a Unicode string by setting the string directly on CGEvents.
     fn type_text(&self, text: &str) {
-        let source = Self::source();
-        // Process text in chunks — CGEventKeyboardSetUnicodeString supports
-        // up to ~20 UTF-16 code units per event reliably.
         for ch in text.chars() {
-            let mut utf16_buf = [0u16; 2];
-            let utf16 = ch.encode_utf16(&mut utf16_buf);
-            let len = utf16.len();
-
-            if let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, true) {
-                unsafe {
-                    extern "C" {
-                        fn CGEventKeyboardSetUnicodeString(
-                            event: *mut std::ffi::c_void,
-                            len: u64,
-                            str: *const u16,
-                        );
-                    }
-                    use foreign_types::ForeignType;
-                    CGEventKeyboardSetUnicodeString(
-                        event.as_ptr() as *mut _,
-                        len as u64,
-                        utf16.as_ptr(),
-                    );
-                }
-                // Without explicit flags the event inherits the session's modifier
-                // state, which can still hold the Cmd of a combo posted just before:
-                // the text then arrives as a shortcut and is lost.
-                event.set_flags(CGEventFlags::CGEventFlagNull);
-                Self::tag(&event);
-                event.post(CGEventTapLocation::HID);
-            }
-            // Key up
-            if let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, false) {
-                event.set_flags(CGEventFlags::CGEventFlagNull);
-                Self::tag(&event);
-                event.post(CGEventTapLocation::HID);
-            }
+            Self::char_event(ch, true);
+            Self::char_event(ch, false);
         }
     }
 

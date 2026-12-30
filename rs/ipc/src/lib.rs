@@ -21,6 +21,11 @@
 
 mod client;
 mod endpoint;
+#[cfg(target_os = "macos")]
+mod hud;
+mod json;
+mod run;
+mod script;
 mod server;
 #[cfg(any(not(unix), test))]
 mod tcp;

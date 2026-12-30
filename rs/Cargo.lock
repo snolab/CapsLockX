@@ -948,6 +948,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sherpa-rs",
+ "unicode-segmentation",
  "ureq",
  "web-time",
  "whisper-rs",

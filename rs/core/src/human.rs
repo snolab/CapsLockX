@@ -15,7 +15,7 @@ impl Dice {
         Self::seeded(std::hash::RandomState::new().build_hasher().finish())
     }
 
-    fn seeded(seed: u64) -> Self {
+    pub(crate) fn seeded(seed: u64) -> Self {
         Self(seed)
     }
 
@@ -30,7 +30,7 @@ impl Dice {
     }
 
     /// Mostly near 0, seldom beyond 2 or -2. (half a logistic distribution)
-    fn luck(&mut self) -> f64 {
+    pub(crate) fn luck(&mut self) -> f64 {
         let u = self.between(0.005, 0.995);
         (u / (1.0 - u)).ln() / 2.0
     }

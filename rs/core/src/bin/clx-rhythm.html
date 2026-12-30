@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Typing practice</title>
+<style>
+  body { font: 17px/1.5 system-ui; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+  #state { padding: .5rem 1rem; border-radius: .5rem; background: #ddd; color: #222; font-weight: 600; }
+  #state.on { background: #b3261e; color: #fff; }
+  #copy { font-size: 1.2rem; margin: 1rem 0; }
+  textarea { width: 100%; height: 8rem; font: inherit; box-sizing: border-box; }
+  button { font: inherit; margin-right: .5rem; }
+  small { color: #666; }
+</style>
+<h1>Typing practice</h1>
+<p id="state" role="status">Not recording</p>
+<p><button id="start">Start recording</button><button id="stop" disabled>Stop and save</button><button id="drop" disabled>Stop and throw away</button><button id="wipe">Delete all recordings</button></p>
+<p id="copy"></p>
+<textarea id="box" spellcheck="false" autocomplete="off" placeholder="Start recording, then type the sentence here"></textarea>
+<p id="said"></p>
+<small>Kept: when a key goes down and up, whether it is a letter for the left or the right hand, space,
+a mark, Enter or an editing key, whether it repeats the last one, how far the finger had to go, and when Shift, Ctrl, Option and Cmd are held.
+Not kept: the letters or any text. The distances can tell which key it was, though, so
+type nothing secret here. Only keys in the box above count, and only while the
+bar is red. It stops when the box or the window loses the focus. Everything stays on this computer.</small>
+<script>
+const LEFT = new Set([..."QWERTASDFGZXCVB"].map(c => "Key" + c));
+const EDIT = /^(Tab|Backspace|Delete|Arrow\w+|Home|End|PageUp|PageDown|Escape)$/;
+const MODIFIER = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
+function kindOf(code) {
+  if (/^Key[A-Z]$/.test(code)) return LEFT.has(code) ? "left" : "right";
+  if (code === "Space") return "space";
+  if (code === "Enter" || code === "NumpadEnter") return "enter";
+  if (EDIT.test(code)) return "edit";
+  if (/^(Digit|Numpad)\w+$|^(Minus|Equal|Bracket\w+|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash)$/.test(code)) return "mark";
+  return "other";
+}
+// Where the keys are, in widths of a key, and which finger is for them: 0 to 3 from the
+// little finger of the left hand to its index finger, 4 to 7 from there on.
+const PLACES = new Map();
+for (const [y, x, keys] of [
+  [2, -0.5, "Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal"],
+  [1, 0, "KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI KeyO KeyP BracketLeft BracketRight"],
+  [0, 0.25, "KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK KeyL Semicolon Quote"],
+  [-1, 0.75, "KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma Period Slash"],
+]) keys.split(" ").forEach((key, i) => PLACES.set(key, { x: x + i, y, finger: [0, 1, 2, 3, 3, 4, 4, 5, 6, 7][i] ?? 7 }));
+const REST = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyJ", "KeyK", "KeyL", "Semicolon"].map(key => PLACES.get(key));
+const way = (a, b) => Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 1000) / 1000;
+function pathOf(code, before) {
+  const to = PLACES.get(code), from = PLACES.get(before);
+  if (!to) return null;
+  const same = !!from && from.finger === to.finger, hand = p => p.finger < 4;
+  const turn = !from || same || hand(from) !== hand(to) ? 0 : Math.sign(to.finger - from.finger) * (hand(to) ? 1 : -1);
+  return [way(to, REST[to.finger]), same ? way(to, from) : 0, same ? 1 : 0, turn];
+}
+// Key codes live only in here, until the key is up again.
+class Recorder {
+  rows = []; #down = new Map(); #held = new Map(); #last = "";
+  press(code, at) {
+    if (MODIFIER.test(code)) { if (!this.#held.has(code)) this.#held.set(code, [at, null]); return; }
+    if (this.#down.has(code)) return;
+    const row = { k: kindOf(code), s: code === this.#last, d: at, u: null, m: [...this.#held.values()], g: pathOf(code, this.#last) };
+    this.#last = code;
+    this.#down.set(code, row);
+    this.rows.push(row);
+  }
+  release(code, at) {
+    const held = this.#held.get(code);
+    if (held) {
+      held[1] = at; this.#held.delete(code);
+      // macOS never says when a key goes up while Cmd is down.
+      if (code.startsWith("Meta")) this.#down.clear();
+      return;
+    }
+    const row = this.#down.get(code);
+    if (row) { row.u = at; this.#down.delete(code); }
+  }
+  finished() { return this.rows.filter(r => r.u !== null && r.m.every(m => m[1] !== null)); }
+}
+const COPY = [
+  "The kettle is on the shelf next to the blue water bottle.",
+  "A quick walk before lunch, then two cups of green tea.",
+  "Seven small boats left the harbour at 6:45, just after the rain.",
+  "Please water the plants on Monday and Thursday, not every day.",
+  "My Aunt Olga and Uncle Pavel grow Apples, Plums and Quinces.",
+  "The train to the coast was late, so we played cards and waited.",
+];
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id);
+  let recorder = null, turn = 0;
+  const say = text => { $("said").textContent = text; };
+  const send = (what, body = "") => fetch(what, { method: "POST", body }).then(async r => { const t = await r.text(); if (!r.ok) throw t; say(t); }).catch(e => say("Failed: " + e));
+  const show = () => {
+    $("state").className = recorder ? "on" : "";
+    $("state").textContent = recorder ? "Recording" : "Not recording";
+    $("start").disabled = !!recorder; $("stop").disabled = $("drop").disabled = !recorder;
+    $("copy").textContent = COPY[turn % COPY.length];
+  };
+  const end = (keep, why) => {
+    if (!recorder) return;
+    const rows = recorder.finished(); recorder = null; $("box").value = ""; turn++; show();
+    if (keep && rows.length) send("save", JSON.stringify(rows)); else say("Nothing was saved. " + (why || ""));
+  };
+  $("start").onclick = () => { recorder = new Recorder(); $("box").value = ""; $("box").focus(); say(""); show(); };
+  // Before the button takes the focus from the box.
+  $("stop").onmousedown = e => { e.preventDefault(); end(true); };
+  $("drop").onmousedown = e => { e.preventDefault(); end(false); };
+  $("wipe").onclick = () => { end(false); if (confirm("Delete all recordings on this computer?")) send("delete"); };
+  $("box").onkeydown = e => { if (recorder && e.isTrusted && !e.repeat) recorder.press(e.code, e.timeStamp / 1000); };
+  $("box").onkeyup = e => { if (recorder && e.isTrusted) recorder.release(e.code, e.timeStamp / 1000); };
+  $("box").onblur = () => end(true);
+  addEventListener("blur", () => end(true));
+  document.addEventListener("visibilitychange", () => { if (document.hidden) end(true); });
+  show();
+}
+</script>
+</html>
