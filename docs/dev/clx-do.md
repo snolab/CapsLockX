@@ -32,17 +32,20 @@ below. With `--json` a failure always ends it.
 
 ## What programs may do
 
-Nothing, until you allow it. There are two switches, in the preferences under
-**Agents and scripts** and in the setup window of the Mac:
+Nothing, until you allow it. The switches are in the preferences, under
+**Agents and scripts**, and the first three also in the setup window of the Mac:
 
 | Switch | In the settings file | For |
 |---|---|---|
 | **Let clx-do type and click** | `clx_do_act` | `k`, `m`, `click`, `drag`, `scroll`, `fill`, `type`, … |
 | **Let clx-do read the screen** | `clx_do_read` | every line that names an element, app or window; `? tree`, `? ocr` |
+| **Let clx-do take pictures of the front window** | `clx_do_capture` | `capture`, `? capture` |
+| **Let clx-do see the whole screen** | `clx_do_whole_screen` | `capture` and `? ocr` beyond the front window. By itself it allows nothing |
 
 A change counts at once, also in the middle of a line: a long text or a slow movement
-stops. While a switch is on, the icon of CapsLockX has an orange dot, and its menu can
-turn both off. `clx-do '? caps'` tells what works on this system and what is allowed.
+stops. While one of the first three is on, the icon of CapsLockX has an orange dot, and its
+menu can turn all of it off. `clx-do '? caps'` tells what works on this system and what is
+allowed. Each time a program takes a picture, an orange frame shows for a moment what of.
 
 While the screen is locked, or an administrator prompt of Windows is open, clx neither
 types nor reads for a program: the keys would go into the password field. On Linux it
@@ -108,12 +111,15 @@ socket adds queries:
 | Query | Answer |
 |---|---|
 | `? ping` | daemon version |
-| `? caps` | what works here and what is allowed, as JSON: `act`, `points`, `read`, `ocr` are `ok` or say why not |
+| `? caps` | what works here and what is allowed, as JSON: `act`, `points`, `read`, `ocr`, `capture`, `whole_screen` are `ok` or say why not |
 | `? pos` | pointer, `x y` |
 | `? mode` | the mode that counts for this connection |
 | `? tree` | controls and texts of the front window, as JSON |
 | `? ocr` | texts seen in the front window, as JSON |
-| `? ocr x y w h` | texts seen in a screen region |
+| `? ocr x y w h` | texts seen in a part of it, or of the screen |
+| `? ocr window x y w h` | the same, but only as much of it as lies in the front window |
+| `? ocr screen` | texts seen on the screen that has the front window on it |
+| `? capture …` | the same four, for a picture: `png` in base64, one pixel for each point |
 
 ## Elements, waiting and deciding
 
@@ -152,12 +158,18 @@ clx-do 'type inputbox "Search" with "water bottle"'
 - `beside` compares frames only: the middle of one lies within the height of the other,
   and neither contains the other.
 - If `? tree` was cut off, a missing element counts as unknown, not as absent.
+- `capture` is `? capture`, and `clx-do` writes the file, with the rights of whoever
+  called it. clx keeps none. Before macOS 14 the picture lies in the temporary folder of
+  the user for a moment.
+- An answer to a question, a line with `?`, has to come within 40 seconds. Otherwise the
+  connection counts as lost.
 
 ## Dragging
 
 ```sh
 clx-do 'drag 200 300 -> 600 300'        # press, move there in steps, release
 clx-do 'drag cur -> cur +300 0 r'       # from where the pointer is, right button
+clx-do 'm to -1200 300'                 # a display to the left of the main one
 clx-do 'm 200 300' 'md' 'w 200ms' 'm 300 300' 'w 100ms' 'm 600 300' 'w 200ms' 'mu'
 ```
 
@@ -258,9 +270,11 @@ without any pause before the release; write it as
 
 ## Reading the screen
 
-`? tree` and `? ocr` need **Let clx-do read the screen** in the preferences, and work on
-macOS and Windows. Each item has `text`, a frame `x y w h`
-and its centre `cx cy`, which `m` takes as is. Where it applies there are also `value`
+`? tree` and `? ocr` need **Let clx-do read the screen** in the preferences, `? capture`
+needs **Let clx-do take pictures of the front window**. They work on macOS and Windows.
+Each item of the first two has `text`, a frame `x y w h`
+and the point `cx cy` where a click on it goes, which `m` takes as is: the middle, or the
+box of a checkbox that is much wider than its words. Where it applies there are also `value`
 (`1` and `0` for a switch), `sort` (`ascending`, `descending`), `enabled: false`,
 `focused: true`, `secret: true` for password fields, and for text fields `label`, which
 is the label or the placeholder. `states: true` says that clx is new enough for these.
@@ -274,7 +288,19 @@ clx-do '? ocr' | jq -r '.items[] | select(.text == "Save") | "m \(.cx) \(.cy)", 
 some apps, many Electron ones among them, expose little. It lists password
 fields without their contents, and stops after 2 seconds or 5000 elements with
 `"truncated": true`. `? ocr` sees whatever is visible, takes longer, and on macOS
-needs Screen Recording for clx.
+needs Screen Recording for clx, as `? capture` does.
+
+Both look only at the front window with the menus, lists and dialogs that are open on it,
+also where another window covers it. What is beyond needs the last switch: `screen`, or an
+area that leaves the window. The answer has the `frame` that was looked at, and `app` and
+`window` if it was only the window.
+
+On macOS the pictures come from ScreenCaptureKit, before macOS 14 from `screencapture`, both
+in the helper `clx-ocr` (`rs/adapters/macos/src/bin/clx-ocr.swift`). On Windows the window
+draws itself (`rs/adapters/windows/src/picture.rs`). There, `capture` and `? ocr` fail with
+`not_supported` for a window whose program forbids pictures, and with `screen` such a window
+is black or missing. On macOS clx cannot tell: depending on the version, the window is in the
+picture all the same, or the picture is plain grey.
 
 On Windows (`rs/adapters/windows/src/screen_read.rs`) the tree comes from UI Automation,
 in one question for the whole window, or element by element if that takes over 2

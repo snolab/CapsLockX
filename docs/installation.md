@@ -72,7 +72,7 @@ All of them are in **System Settings → Privacy & Security**.
 |---|---|
 | Accessibility | always. CapsLockX cannot see or press keys without it. |
 | Microphone | only for voice input. macOS asks when you speak for the first time. It names CapsLockX, although [otoji](https://github.com/snomiao/otoji) opens the microphone, because CapsLockX starts otoji. |
-| Screen Recording | only for `clx agent`, `clx observe` and `clx ocr` |
+| Screen Recording | only for pictures and `? ocr` of `clx-do`, for `clx agent`, `clx observe` and `clx ocr`, and for voice input if a language model improves its text: it is told what is on the screen |
 
 If you run one of these commands in a terminal, macOS asks for the permission of your terminal app.
 

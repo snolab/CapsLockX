@@ -8,11 +8,13 @@ CapsLockX 2.x is a new program, written in Rust, for Windows, macOS and Linux. T
 
 ### Not released yet
 
-- **You decide what programs may do:** `clx-do` types, clicks and reads the screen for scripts and AI agents only after you have ticked it in Preferences, under "Agents and scripts". In 2.2.0-beta.4 to beta.8 every program could type and click, so tick it once if you use that. While a box is ticked, the icon has an orange dot, and the menu can turn both off. While the screen of a Mac or of Windows is locked, nothing is typed or read.
+- **You decide what programs may do:** `clx-do` types, clicks and reads the screen for scripts and AI agents only after you have ticked it in Preferences, under "Agents and scripts". In 2.2.0-beta.4 to beta.8 every program could type and click, so tick it once if you use that. While one of the first three boxes is ticked, the icon has an orange dot, and the menu can turn all of it off. While the screen of a Mac or of Windows is locked, nothing is typed or read.
+- **`clx-do 'capture to "a.png"'`:** a picture of the front window, of one element, or of a part, for scripts and AI agents. It has its own box in Preferences, and pictures of the whole screen another one. An orange frame shows each time what was taken. `? ocr` now sees only the front window too, unless that last box is ticked. On macOS and Windows.
 - **`clx-do --json`:** one JSON object for each line, with a code that says why something failed, and `clx-do --json -` to write a line and read its result, in turn. `clx-do --skill` prints a short guide to give to an AI agent, and `clx-do '? caps'` tells what works and what is allowed. `clx --help` mentions all of it.
 - **`clx-do`:** a failed line ends a script that is given as arguments or as a file, also if it has only keys and pointer lines. Lines on stdin go on as before.
 - **macOS and Linux:** `clx-do` comes with CapsLockX there too.
 - **Fixed on Linux:** digits, `Esc` and punctuation keys work while CapsLockX runs, and scrolling is no longer 48 times too fast.
+- **Fixed on Windows:** a settings file with a mistake in it, for example after an edit by hand, was replaced when you changed something in Preferences, and what was in it was lost, API keys too. Now nothing is saved, and Preferences say why.
 - **Fixed:** `clx` with a word that it does not know, such as `clx version`, no longer starts CapsLockX again. On Windows `clx --help` is shown in the terminal.
 - **`clx-do`:** finds elements by role and name, clicks them, types into fields, waits, asserts, and has `if` and `repeat`. `clx-do --help` shows how. On macOS and Windows.
 - **`clx-do`:** variables (`let`, `read … into $x`, `--let`), `type "text" into` a field to add to it, `beside` for something in the same row, and 'single quotes' for shells that drop double ones.
