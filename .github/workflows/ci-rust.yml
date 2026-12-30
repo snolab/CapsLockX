@@ -241,4 +241,12 @@ jobs:
       # Full release build of the macOS adapter.
       - name: cargo build --release (macos adapter)
         working-directory: rs
-        run: cargo build -p capslockx-macos --release
+        run: |
+          cargo build -p capslockx-macos -p clx-ipc --release
+          xcrun swiftc -O -o target/release/clx-ocr adapters/macos/src/bin/clx-ocr.swift
+
+      # In a window of its own: what a program may do through clx-do, and that it works.
+      # GitHub's Macs give their programs Accessibility and Screen Recording.
+      - name: clx-do on the desktop
+        timeout-minutes: 8
+        run: python3 rs/adapters/macos/tests/clx-do.py rs/target/release

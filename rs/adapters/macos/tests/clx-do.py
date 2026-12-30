@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Can a program use this Mac through clx-do, and only as far as the user allows it?
+
+usage: python3 clx-do.py <folder with capslockx and clx-do>
+
+Opens a small window, starts a clx that has settings of its own, and lets clx-do read the
+window and fill it in. It needs the screen for itself, because it types and clicks, and
+whatever starts it needs the Accessibility permission. Quit your own clx first: two of them
+cannot run.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+WINDOW = """
+import AppKit
+
+// The colours at points of a picture: colour <file> <x> <y> …
+if CommandLine.arguments[1] == "colour" {
+    let data = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+    let picture = NSBitmapImageRep(data: data)!
+    print(picture.pixelsWide, picture.pixelsHigh)
+    let numbers = CommandLine.arguments[3...].map { Int($0)! }
+    for i in stride(from: 0, to: numbers.count, by: 2) {
+        var parts = [Int](repeating: 0, count: 4)
+        picture.getPixel(&parts, atX: numbers[i], y: numbers[i + 1])
+        print(parts[0], parts[1], parts[2])
+    }
+    exit(0)
+}
+// Something of another program that lies on the window.
+if CommandLine.arguments[1] == "patch" {
+    let place = NSRect(x: 280, y: NSScreen.main!.frame.maxY - 434, width: 40, height: 10)
+    let patch = NSWindow(
+        contentRect: place, styleMask: .borderless, backing: .buffered, defer: false)
+    patch.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+    patch.level = .statusBar
+    NSApplication.shared.setActivationPolicy(.accessory)
+    patch.orderFrontRegardless()
+    NSApp.run()
+}
+
+final class Main: NSObject, NSApplicationDelegate {
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 420, height: 330), styleMask: [.titled, .closable],
+        backing: .buffered, defer: false)
+    let name = NSTextField(string: "")
+    let notes = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 80))
+    let remember = NSButton(checkboxWithTitle: "Remember me", target: nil, action: nil)
+    let status = NSTextField(labelWithString: "Nothing yet")
+
+    func put(_ view: NSView, _ top: CGFloat, _ height: CGFloat) {
+        view.frame = NSRect(x: 20, y: 330 - top - height, width: 380, height: height)
+        window.contentView!.addSubview(view)
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        // Cmd+A works only with this in a menu.
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(
+            withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
+        let bar = NSMenu()
+        bar.addItem(withTitle: "Test", action: nil, keyEquivalent: "").submenu = NSMenu()
+        bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = bar
+        name.setAccessibilityLabel("Name")
+        put(name, 20, 24)
+        let scroll = NSScrollView()
+        notes.setAccessibilityLabel("Notes")
+        notes.isAutomaticQuoteSubstitutionEnabled = false
+        scroll.documentView = notes
+        put(scroll, 55, 80)
+        put(remember, 145, 24)
+        let later = NSButton(title: "Later", target: nil, action: nil)
+        later.isEnabled = false
+        put(later, 175, 28)
+        put(NSButton(title: "Save", target: self, action: #selector(save)), 210, 28)
+        put(NSButton(title: "More", target: self, action: #selector(more)), 245, 28)
+        put(status, 285, 24)
+        window.title = "clx-do test"
+        window.level = .floating
+        window.setFrameTopLeftPoint(NSPoint(x: 80, y: NSScreen.main!.frame.maxY - 80))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func save() {
+        let all: [String: Any] = [
+            "name": name.stringValue, "notes": notes.string, "remember": remember.state == .on,
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: all)
+        try! data.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+        status.stringValue = "Saved"
+    }
+
+    @objc func more(_ button: NSButton) {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Details", action: #selector(details), keyEquivalent: "")
+            .target = self
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+    }
+
+    @objc func details() { status.stringValue = "Details" }
+}
+
+let main = Main()
+NSApplication.shared.setActivationPolicy(.regular)
+NSApplication.shared.delegate = main
+NSApplication.shared.run()
+"""
+
+PROGRAMS = os.path.abspath(sys.argv[1])
+# A short path: the name of a socket has a limit.
+home = tempfile.mkdtemp(prefix="clx-do-", dir="/tmp")
+settings = f"{home}/Library/Application Support/CapsLockX/config.json"
+saved = f"{home}/saved.json"
+env = {**os.environ, "HOME": home}
+env.pop("CLX_IPC", None)
+failed = []
+
+
+def check(what, got, want):
+    print("ok  " if got == want else "BAD ", what, flush=True)
+    if got != want:
+        print(f"      got  {got}\n      want {want}")
+        failed.append(what)
+
+
+def do(lines):
+    """Performs the lines, and gives an object for each, and how clx-do ended."""
+    file = f"{home}/lines.clx"
+    with open(file, "w") as script:
+        script.write(lines)
+    command = [f"{PROGRAMS}/clx-do", "--json", "-f", file]
+    ended = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60)
+    return [json.loads(line) for line in ended.stdout.split("\n") if line], ended.returncode
+
+
+def end(lines):
+    """What came of the last line: ok, or the code of its failure."""
+    last = do(lines)[0][-1]
+    return "ok" if last["ok"] else last["code"]
+
+
+def goes_well(what, lines):
+    """All of it has to. If not, tells what is in the window."""
+    last = do(lines)[0][-1]
+    check(what, "ok" if last["ok"] else f"{last['code']}: {last['why']}", "ok")
+    if not last["ok"]:
+        seen = do("find")[0][-1]
+        print("      in front:", seen.get("app"), "/", seen.get("window"), seen.get("why", ""))
+        for element in seen.get("elements", []):
+            print("     ", json.dumps(element, ensure_ascii=False))
+
+
+def allow(**switches):
+    """As the user does it in the preferences."""
+    os.makedirs(os.path.dirname(settings), exist_ok=True)
+    with open(settings + ".new", "w") as file:
+        json.dump({f"clx_do_{name}": on for name, on in switches.items()}, file)
+    os.rename(settings + ".new", settings)
+
+
+def colours(picture, frame, *points):
+    """The size of a picture, and its colours at these points of the screen."""
+    x, y = frame[:2]
+    numbers = [str(n) for (px, py) in points for n in (px - x, py - y)]
+    command = [f"{home}/window", "colour", picture, *numbers]
+    said = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    return [tuple(map(int, line.split())) for line in said.splitlines()]
+
+
+class Stream:
+    """`clx-do --json -`: write a line, read an object."""
+
+    def __init__(self):
+        pipe = subprocess.PIPE
+        command = [f"{PROGRAMS}/clx-do", "--json", "-"]
+        self.program = subprocess.Popen(command, stdin=pipe, stdout=pipe, text=True, env=env)
+
+    def ask(self, line):
+        self.program.stdin.write(line + "\n")
+        self.program.stdin.flush()
+        answer = json.loads(self.program.stdout.readline())
+        return "ok" if answer["ok"] else answer["code"]
+
+
+if subprocess.run(["pgrep", "-x", "clx|capslockx"], stdout=subprocess.DEVNULL).returncode == 0:
+    sys.exit("another clx is running, and starting this one would end it: quit it first")
+
+with open(f"{home}/window.swift", "w") as source:
+    source.write(WINDOW)
+subprocess.run(["xcrun", "swiftc", "-o", f"{home}/window", f"{home}/window.swift"], check=True)
+
+window = patch = None
+log = open(f"{home}/clx.log", "w+")
+clx = subprocess.Popen([f"{PROGRAMS}/capslockx", "-f"], stdout=log, stderr=log, env=env)
+try:
+    until = time.time() + 60
+    while do("? ping")[1] and time.time() < until and clx.poll() is None:
+        time.sleep(0.3)
+    hello, status = do("? ping")
+    check("clx answers", status, 0)
+    print("     ", hello[-1].get("data"))
+    window = subprocess.Popen([f"{home}/window", saved])
+
+    # -- Off until the user turns it on
+    print("     ", json.dumps(do("? caps")[0][-1].get("data")))
+    for line in ("find", "k a", "m 10 10", 'click button "Save"', "? tree", "? ocr"):
+        check(f"off at first: {line}", end(line), "not_allowed")
+
+    # -- Reading only
+    allow(read=True)
+    goes_well("reading is on at once", 'wait window "clx-do test" 30s')
+    found = do('find button "Save"')[0][-1].get("elements", [])
+    check("finds one button", [(it["role"], it["name"]) for it in found], [("Button", "Save")])
+    for line in ("k a", "m 10 10", 'click button "Save"', 'fill inputbox "Name" with "x"'):
+        check(f"still off: {line}", end(line), "not_allowed")
+    check("nothing was clicked", os.path.exists(saved), False)
+
+    # -- Both
+    allow(read=True, act=True)
+    odd = "你好 é % { 😀"
+    goes_well(
+        "fills in the window",
+        f"""fill inputbox "Name" with "{odd}"
+fill inputbox "Notes" with "one\\ntwo"
+type ", three" into inputbox "Notes"
+assert checkbox "Remember me" off
+click checkbox "Remember me"
+wait checkbox "Remember me" on 3s
+assert button "Later" disabled
+click button "Save"
+wait text "Saved" 5s""",
+    )
+    if os.path.exists(saved):
+        with open(saved) as file:
+            got = json.load(file)
+        want = {"name": odd, "notes": "one\ntwo, three", "remember": True}
+        check("all of it has arrived", got, want)
+    check("does not click what is disabled", end('click button "Later"'), "disabled")
+    last, status = do('click button "Nowhere" 300ms')
+    ways = (last[-1].get("code"), last[-1].get("cause"), status)
+    check("the time runs out", ways, ("timeout", "not_found", 3))
+    goes_well(
+        "keys go where the focus is",
+        """click inputbox "Name"
+k w-a
+k "typed"
+wait inputbox "Name" value "typed" 3s
+k backspace
+k "D"
+wait inputbox "Name" value "typeD" 3s""",
+    )
+    goes_well(
+        "like a hand",
+        """mode=human
+fill inputbox "Name" with "by hand"
+assert inputbox "Name" value "by hand\"""",
+    )
+    goes_well(
+        "an open menu belongs to the window",
+        """click button "More"
+click menuitem "Details" 5s
+wait text "Details" 5s""",
+    )
+    check("the pointer goes to its point", do("m 300 200\n? pos")[0][-1].get("data"), "300 200")
+
+    # -- Pictures
+    patch = subprocess.Popen([f"{home}/window", "patch"])
+    on_it = (300, 429)
+    picture = f"{home}/a.png"
+    take = f'capture to "{picture}"'
+    check("no pictures yet", end(take), "not_allowed")
+    check("nor a file", os.path.exists(picture), False)
+    allow(read=True, capture=True)
+    time.sleep(1)
+    answer = do(take)[0][-1]
+    seen = (answer.get("why"), answer.get("app"), answer.get("window"))
+    check("a picture of the window", seen, (None, "window", "clx-do test"))
+    if answer["ok"]:
+        # Somebody else's picture of the screen, for as long as the sign is there.
+        subprocess.run(["screencapture", "-x", f"{home}/screen.png"], check=True)
+        frame = answer["frame"]
+        x, y, w, h = frame
+        red, orange = (255, 0, 0), (255, 149, 0)
+        (width, height), *_ = colours(f"{home}/screen.png", (0, 0))
+        points = json.loads(subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); JSON.stringify('
+             "[$.NSScreen.mainScreen.frame.size.width, $.NSScreen.mainScreen.frame.size.height])"],
+            capture_output=True, text=True, check=True).stdout)
+        scale = width // int(points[0])
+        print(f"      frame {frame}, screen {points}, {scale} pixels for a point")
+        edge = (x + 1, y + h // 2)
+        at = [(px * scale, py * scale) for px, py in (edge, on_it)]
+        _, sign, lies_on_it = colours(f"{home}/screen.png", (0, 0), *at)
+        near = lambda a, b: all(abs(m - n) < 40 for m, n in zip(a, b))
+        check("the user sees it", near(sign, orange) or sign, True)
+        check("something red lies on it", near(lies_on_it, red) or lies_on_it, True)
+        size, inside, beside = colours(picture, frame, on_it, (on_it[0] + 60, on_it[1]))
+        check("the picture is as large as the window", size, (w, h))
+        check("without what lies on it", inside, beside)
+        part = do(f'capture {x} {y} 60 40 to "{picture}"')[0][-1]
+        check("a part of it", (part.get("why"), part.get("frame")), (None, [x, y, 60, 40]))
+        button = do('find button "Save"')[0][-1]["elements"][0]["frame"]
+        part = do(f'capture button "Save" to "{picture}"')[0][-1]
+        check("one element", (part.get("why"), part.get("frame")), (None, button))
+        texts = do("? ocr")[0][-1]
+        words = " ".join(it["text"] for it in texts.get("data", {}).get("items", []))
+        check("reads the texts in it", "Remember me" in words or (words, texts.get("why")), True)
+        beyond = f"{x - 9} {y} 60 40"
+        for line in (f'capture {beyond} to "{picture}"', f'capture screen to "{picture}"',
+                     f"? ocr {beyond}", "? ocr screen"):
+            check(f"not beyond it: {line.split(' to ')[0]}", end(line), "not_allowed")
+        allow(read=True, capture=True, whole_screen=True)
+        # The first one leaves its sign, which must not be in the second.
+        whole = do(f'{take}\ncapture screen to "{picture}"')[0][-1]
+        check("the whole screen", whole.get("why") or whole["frame"], [0, 0, *map(int, points)])
+        if whole["ok"]:
+            _, lies_on_it, sign = colours(picture, whole["frame"], on_it, edge)
+            check("with what lies there", near(lies_on_it, red) or lies_on_it, True)
+            check("but not the sign", not near(sign, orange) or sign, True)
+    allow(read=True, act=True)
+
+    # -- Line by line, and turned off meanwhile
+    stream = Stream()
+    check("an answer for a line", stream.ask('click checkbox "Remember me"'), "ok")
+    allow(read=True)
+    check("off at once", stream.ask('click checkbox "Remember me"'), "not_allowed")
+    check("then nothing more", stream.ask('find button "Save"'), "skipped")
+    check("until", stream.ask("resume"), "ok")
+    check("reading goes on", stream.ask('find button "Save"'), "ok")
+    stream.program.stdin.close()
+    check("the stream ends", stream.program.wait(10), 1)
+
+    # -- Without clx
+    clx.terminate()
+    clx.wait(15)
+    check("and clx-do says so", do("? ping")[1], 2)
+finally:
+    for program in (window, patch, clx):
+        if program and program.poll() is None:
+            program.kill()
+    log.seek(0)
+    text = log.read()
+    log.close()
+    if failed or sys.exc_info()[0]:
+        print("---- what clx said\n" + text)
+    shutil.rmtree(home, ignore_errors=True)
+sys.exit(f"{len(failed)} of these are wrong: {'; '.join(failed)}" if failed else print("all good"))
