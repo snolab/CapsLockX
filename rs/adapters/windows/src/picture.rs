@@ -7,7 +7,7 @@ use crate::screen_read::BUSY;
 use capslockx_core::access::Access;
 use capslockx_core::platform::Area;
 use windows::core::{Error, Result as ComResult};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
@@ -129,7 +129,10 @@ impl Picture {
                 width,
                 height,
             };
-            picture.pixels.write_bytes(0x80, picture.size());
+            if pixels.is_null() {
+                return Err(E_OUTOFMEMORY.into());
+            }
+            pixels.cast::<u8>().write_bytes(0x80, picture.size());
             Ok(picture)
         }
     }
