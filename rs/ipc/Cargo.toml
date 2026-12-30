@@ -1,6 +1,6 @@
 [package]
 name = "clx-ipc"
-version = "2.2.0-beta.7"
+version = "2.2.0-beta.8"
 edition = "2021"
 description = "Drive a running CapsLockX over a local socket – protocol, server, and the clx-do client"
 license = "GPL-3.0"
