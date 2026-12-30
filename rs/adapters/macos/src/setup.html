@@ -37,7 +37,7 @@
   <section>
     <span class="state" id="screen_ok" hidden>✓ Allowed</span>
     <h2>2. Screen Recording <span style="font-weight:400">(optional)</span></h2>
-    <p>Only for finding text in the picture of a window, for the AI agent and for scripts.</p>
+    <p>For pictures of the screen and the texts in them: for AI agents and scripts, and for voice input if a language model improves its text.</p>
     <button id="screen">Allow Screen Recording…</button>
   </section>
 
@@ -46,6 +46,8 @@
     <p>With clx-do they can use this Mac as you do. What you turn on is for every program that runs as you. Leave it off if you use neither.</p>
     <label><input type="checkbox" id="acting"> Let clx-do type and click</label>
     <label><input type="checkbox" id="reading"> Let clx-do read the screen</label>
+    <label><input type="checkbox" id="capturing"> Let clx-do take pictures of the front window</label>
+    <p id="whole" hidden>“Let clx-do see the whole screen” is on too. You can turn it off in Preferences.</p>
   </section>
 
   <section id="voice" hidden>
@@ -63,7 +65,8 @@
 <script>
   const $ = id => document.getElementById(id);
   const send = message => webkit.messageHandlers.clx.postMessage(JSON.stringify(message));
-  // Called from Rust with {control, screen, acting, reading} whenever one changes.
+  // Called from Rust with {control, screen, acting, reading, capturing, whole_screen} whenever
+  // one changes.
   window.setupState = state => {
     $('control_ok').hidden = !state.control;
     $('control').hidden = state.control;
@@ -73,6 +76,8 @@
     $('screen').style.opacity = state.control ? 1 : 0.4;
     $('acting').checked = state.acting;
     $('reading').checked = state.reading;
+    $('capturing').checked = state.capturing;
+    $('whole').hidden = !state.whole_screen;
     $('done').textContent = state.control ? 'Done' : 'Not now';
     $('done').className = state.control ? '' : 'quiet';
     $('hint').textContent = state.control ? 'Try it: hold Space and press H J K L.' : '';
@@ -96,6 +101,7 @@
   $('screen').onclick = () => send({ cmd: 'setup_screen' });
   $('acting').onchange = event => send({ cmd: 'setup_acting', on: event.target.checked });
   $('reading').onchange = event => send({ cmd: 'setup_reading', on: event.target.checked });
+  $('capturing').onchange = event => send({ cmd: 'setup_capturing', on: event.target.checked });
   $('done').onclick = () => send({ cmd: 'setup_done' });
   send({ cmd: 'setup_ready' });
 </script>

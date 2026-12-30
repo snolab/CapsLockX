@@ -74,7 +74,7 @@ pub fn open() -> bool {
         // The menu bar, the title and the Dock need about 130 points. If the page does not fit
         // into what is left, it scrolls. Its button is at the end.
         let screen = core_graphics::display::CGDisplay::main().bounds().size;
-        let height = 800.0_f64.min(screen.height - 130.0);
+        let height = 835.0_f64.min(screen.height - 130.0);
         let Some((window, webview)) =
             (unsafe { prefs::web_window(HTML, "Set up CapsLockX", 480.0, height, false) })
         else {
@@ -127,6 +127,7 @@ fn push(state: State) {
     let state = serde_json::json!({
         "control": state.control, "screen": state.screen,
         "acting": state.allowed.act, "reading": state.allowed.read,
+        "capturing": state.allowed.capture, "whole_screen": state.allowed.outside,
     });
     unsafe {
         prefs::eval_js_in(
@@ -181,10 +182,11 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
                 eprintln!("[CLX] setup: {}", permission::request_screen_recording());
             });
         }
-        "setup_acting" | "setup_reading" => {
+        "setup_acting" | "setup_reading" | "setup_capturing" => {
             let key = match cmd {
                 "setup_acting" => access::ACT,
-                _ => access::READ,
+                "setup_reading" => access::READ,
+                _ => access::CAPTURE,
             };
             let mut change = serde_json::Map::new();
             let on = message["on"].as_bool().unwrap_or(false);

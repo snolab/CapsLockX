@@ -19,7 +19,7 @@ use tauri::webview::WebviewWindowBuilder;
 use tauri::{Emitter, WebviewUrl};
 
 use crate::config_store::{self, FullConfig};
-use capslockx_core::access;
+use capslockx_core::access::Allowed;
 
 /// True when launched as `prefs-window --setup=brainstorm` so the UI opens
 /// straight into the local-AI wizard.
@@ -27,19 +27,20 @@ static SETUP_MODE: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn get_config() -> FullConfig {
-    config_store::load()
+    config_store::load_to_show()
 }
 
 #[tauri::command]
-fn set_config(cfg: FullConfig) {
-    config_store::save(&cfg);
+fn set_config(cfg: FullConfig) -> Result<(), String> {
+    config_store::save(&cfg)?;
     crate::shm::SharedState::signal_config_changed();
+    Ok(())
 }
 
 /// What programs may do through `clx-do`. Not saved with the rest: see `config_store::save`.
 #[tauri::command]
 fn set_clx_do(key: &str, on: bool) -> Result<(), String> {
-    let known = [access::ACT, access::READ].contains(&key);
+    let known = Allowed::NOTHING.switches().iter().any(|(it, _)| *it == key);
     let saved = match known {
         true => config_store::change_clx_do(&[(key, on)]).map_err(|e| e.to_string()),
         false => Err(format!("there is no {key}")),
@@ -228,7 +229,7 @@ async fn bs_run_setup(app: tauri::AppHandle, model: String) -> Result<String, St
         let mut cfg = config_store::load();
         cfg.prefer_local = true;
         cfg.local_model = model.clone();
-        config_store::save(&cfg);
+        config_store::save(&cfg)?;
         crate::shm::SharedState::signal_config_changed();
         Ok(format!(
             "Ready! Local model {model} is set up. Press Space+B to chat."

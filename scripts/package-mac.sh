@@ -124,9 +124,11 @@ if [ "$TERMINAL" -eq 1 ]; then
     DIR="$STAGE/$NAME"
     mkdir "$DIR"
     copy_program "$TARGET/capslockx" "$DIR/clx"
+    copy_program "$OCR_BIN" "$DIR/clx-ocr"
     add_clx_do "$DIR"
     git archive HEAD:scripts install.sh | tar -xf - -C "$DIR"
     codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
+    codesign -s - --force --identifier "$APP_ID.ocr" "$DIR/clx-ocr"
     scripts/check-mac-libs.sh "$DIR"
     tar --uid 0 --gid 0 --uname root --gname wheel -czf "$DIST/$NAME.tar.gz" -C "$STAGE" "$NAME"
     exit 0

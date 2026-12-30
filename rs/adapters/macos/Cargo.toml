@@ -53,7 +53,8 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSBezierPath",
-    "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSResponder",
+    "NSBox", "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSResponder",
+    "NSView", "NSWindow",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }

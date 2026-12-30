@@ -1,16 +1,24 @@
-//! Reading the front window for the control socket: `? tree` and `? ocr`.
+//! Reading the front window for the control socket: `? tree`, `? ocr` and `? capture`.
 //!
-//! Both answer one line of JSON whose `items` carry `text`, a frame and its
-//! centre `cx`, `cy` in the points `m x y` takes. Whether the user allows it is checked
-//! before, in `capslockx_core::control`.
+//! What was found carries `text`, a frame, and where to click it, `cx` and `cy`, in the
+//! points `m x y` takes. Whether the user allows it is checked before, in `capslockx_core::control`.
 
-use crate::ax::{attribute, front_app, hurry, point_of, raw, size_of, text_of};
+use crate::ax::{attribute, front_app, hurry, point_of, raw, size_of, text_of, window_id};
 use capslockx_core::access::Access;
+use capslockx_core::platform::{around, common, Area, Front, Scene};
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
+use core_graphics::display::CGDisplay;
+use core_graphics::geometry::CGRect;
+use core_graphics::window::{
+    copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
+    kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
+    kCGWindowOwnerPID,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -20,10 +28,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const OCR_BUDGET: Duration = Duration::from_secs(15);
-const NO_HELPER: &str = "not_supported: this package of CapsLockX has no text recognition: the \
-                         clx-ocr helper is not beside clx";
-/// How `clx-ocr` exits when there is no window, and when it may not capture.
+const HELPER_BUDGET: Duration = Duration::from_secs(15);
+const NO_HELPER: &str = "not_supported: this package of CapsLockX cannot take pictures or find \
+                         texts in them: the clx-ocr helper is not beside clx";
+/// How `clx-ocr` exits when there is no such window, and when it may not see the screen.
 const NO_WINDOW: i32 = 2;
 const NO_PERMISSION: i32 = 6;
 const TREE_BUDGET: Duration = Duration::from_secs(2);
@@ -40,37 +48,171 @@ extern "C" {
     ) -> i32;
 }
 
-// ── ? ocr ────────────────────────────────────────────────────────────────────
+// ── ? capture and ? ocr ──────────────────────────────────────────────────────
 
-/// Text in the front window, or in `region` (x, y, width, height), found by the
-/// `clx-ocr` helper that ships next to clx.
-pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+/// The window that `? tree` reads, with the menus and lists that are open on it.
+pub fn front() -> Result<Front, String> {
+    let (app, window) = front_window()?;
+    let id = window_id(&window).ok_or("no_window: the front window is not on the screen")?;
+    let windows = on_screen();
+    let areas = parts(&windows, id).into_iter().map(|part| part.area);
+    let area = areas.reduce(around);
+    Ok(Front {
+        id: id.into(),
+        app: title_of(&app),
+        title: title_of(&window),
+        area: area.ok_or("no_window: the front window is not on the screen")?,
+    })
+}
+
+/// The screen with most of the front window on it, or else the main one.
+pub fn screen() -> Area {
+    let front = front().map(|front| front.area);
+    let shows = |screen: &Area| match front {
+        Ok(front) => common(front, *screen).map_or(0, |(_, _, w, h)| i64::from(w) * i64::from(h)),
+        Err(_) => 0,
+    };
+    let screens = CGDisplay::active_displays().unwrap_or_default();
+    let screens = screens
+        .into_iter()
+        .map(|id| area_of(CGDisplay::new(id).bounds()));
+    let most = screens.filter(|screen| shows(screen) > 0).max_by_key(shows);
+    most.unwrap_or_else(|| area_of(CGDisplay::main().bounds()))
+}
+
+fn area_of(rect: CGRect) -> Area {
+    let whole = |n: f64| n.round() as i32;
+    let (at, size) = (rect.origin, rect.size);
+    (
+        whole(at.x),
+        whole(at.y),
+        whole(size.width),
+        whole(size.height),
+    )
+}
+
+/// A window that is on the screen.
+#[derive(Debug, Clone, PartialEq)]
+struct Shown {
+    id: u32,
+    pid: i32,
+    layer: i32,
+    /// One can see something of it.
+    visible: bool,
+    area: Area,
+}
+
+/// From front to back.
+fn on_screen() -> Vec<Shown> {
+    let options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let Some(windows) = copy_window_info(options, kCGNullWindowID) else {
+        return Vec::new();
+    };
+    let shown = windows.iter().filter_map(|window| {
+        let window: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(*window as _) };
+        let number = |key| window.find(key)?.downcast::<CFNumber>();
+        // SAFETY: the names of the entries are constants of the system.
+        unsafe {
+            let bounds = window.find(kCGWindowBounds)?.downcast::<CFDictionary>()?;
+            Some(Shown {
+                id: number(kCGWindowNumber)?.to_i64()? as u32,
+                pid: number(kCGWindowOwnerPID)?.to_i32()?,
+                layer: number(kCGWindowLayer)?.to_i32()?,
+                visible: number(kCGWindowAlpha).and_then(|n| n.to_f64()) != Some(0.0),
+                area: area_of(CGRect::from_dict_representation(&bounds)?),
+            })
+        }
+    });
+    shown.collect()
+}
+
+/// The window, and the menus, lists and dialogs of its program that lie on it, or beside one
+/// of them. From front to back.
+fn parts(windows: &[Shown], id: u32) -> Vec<&Shown> {
+    /// Up to macOS 15 the icon in the menu bar is a window of its program.
+    const MENU_BAR_ICON: i32 = 25;
+    let Some(at) = windows.iter().position(|window| window.id == id) else {
+        return Vec::new();
+    };
+    let window = &windows[at];
+    let (mut parts, mut all) = (vec![window], window.area);
+    // The orange frame is not part of a window of clx.
+    let is_sign =
+        |it: &Shown| it.layer == crate::taken_sign::ON_TOP && it.pid == std::process::id() as i32;
+    for other in windows[..at].iter().rev() {
+        let (x, y, w, h) = other.area;
+        // A menu that opens from another one can begin just beside it.
+        let near = (x - 2, y - 2, w + 4, h + 4);
+        let is_part = other.pid == window.pid
+            && other.visible
+            && other.layer != MENU_BAR_ICON
+            && !is_sign(other);
+        if is_part && common(near, all).is_some() {
+            all = around(all, other.area);
+            parts.insert(0, other);
+        }
+    }
+    parts
+}
+
+/// The texts in a picture of `area`, and where they are.
+pub fn texts(of: Scene, area: Area) -> Result<Value, String> {
+    let answer = look("--texts", of, area)?;
+    serde_json::from_str(&answer).map_err(|e| format!("clx-ocr answered something odd: {e}"))
+}
+
+/// A PNG in base64.
+pub fn picture(of: Scene, area: Area) -> Result<String, String> {
+    look("--picture", of, area)
+}
+
+/// What the `clx-ocr` helper says, which comes with clx.
+fn look(how: &str, of: Scene, area: Area) -> Result<String, String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     static PROMPTED: AtomicBool = AtomicBool::new(false);
     let mut command = helper().ok_or(NO_HELPER)?;
-    command.arg("--json");
-    if let Some((x, y, w, h)) = region {
-        command.args([x, y, w, h].map(|n| n.to_string()));
-    }
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // Not before the turn came, because that can take long.
     crate::permission::unlocked()?;
-    let answer = run(command, OCR_BUDGET).map_err(|failure| match failure.code {
+    let what = match of {
+        Scene::Screen => {
+            let screens = CGDisplay::active_displays().unwrap_or_default();
+            let on = |id| common(area_of(CGDisplay::new(id).bounds()), area).is_some();
+            if !screens.into_iter().any(on) {
+                return Err("not_found: that is on no screen".into());
+            }
+            crate::taken_sign::hide();
+            "screen".to_owned()
+        }
+        Scene::Window(front) => {
+            let windows = on_screen();
+            let parts = parts(&windows, front.id as u32).into_iter();
+            parts
+                .map(|part| part.id.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+    if what.is_empty() {
+        return Err("no_window: the window is gone".into());
+    }
+    let (x, y, w, h) = area;
+    command.args([how, &what]);
+    command.args([x, y, w, h].map(|n| n.to_string()));
+    run(command, HELPER_BUDGET).map_err(|failure| match failure.code {
         // A script in a loop must not keep reopening the prompt.
         Some(NO_PERMISSION) if !PROMPTED.swap(true, Ordering::SeqCst) => {
             let next = crate::permission::request_screen_recording();
             format!("no_permission: clx has no Screen Recording permission: {next}")
         }
         Some(NO_PERMISSION) => format!("no_permission: {}", failure.why),
-        Some(NO_WINDOW) => "no_window: no window is in front".into(),
+        Some(NO_WINDOW) => "no_window: the window is gone".into(),
         _ => failure.why,
-    })?;
-    serde_json::from_str::<Value>(&answer)
-        .map(|json| json.to_string())
-        .map_err(|e| format!("clx-ocr answered something odd: {e}"))
+    })
 }
 
-/// Whether `? ocr` may capture. Asks a fresh process, because a running one
+/// Whether clx may see the screen. Asks a fresh process, because a running one
 /// keeps seeing the answer it started with.
 pub fn may_capture() -> bool {
     match helper() {
@@ -82,8 +224,8 @@ pub fn may_capture() -> bool {
     }
 }
 
-/// Whether `? ocr` can work here at all.
-pub fn has_ocr() -> Result<(), String> {
+/// Whether pictures can work here at all.
+pub fn has_helper() -> Result<(), String> {
     helper().map(drop).ok_or(NO_HELPER.into())
 }
 
@@ -151,8 +293,8 @@ fn run(mut command: Command, budget: Duration) -> Result<String, Failure> {
 
 // ── ? tree ───────────────────────────────────────────────────────────────────
 
-/// Controls and texts of the front window, as accessibility reports them.
-pub fn tree() -> Result<String, String> {
+/// The application in front, and its window that has the focus.
+fn front_window() -> Result<(CFType, CFType), String> {
     // Without the grant these calls can hang in the kernel, beyond any kill.
     crate::permission::able(Access::Read)?;
     let app = front_app().ok_or("no_window: no application is in front")?;
@@ -160,7 +302,16 @@ pub fn tree() -> Result<String, String> {
         .iter()
         .find_map(|name| attribute(&app, name))
         .ok_or("no_window: the front application has no window accessibility can see")?;
+    Ok((app, window))
+}
 
+fn title_of(element: &CFType) -> String {
+    attribute(element, "AXTitle").map_or_else(String::new, |title| text_of(&title))
+}
+
+/// Controls and texts of the front window, as accessibility reports them.
+pub fn tree() -> Result<String, String> {
+    let (app, window) = front_window()?;
     let mut walk = Walk {
         items: Vec::new(),
         seen: 0,
@@ -170,8 +321,8 @@ pub fn tree() -> Result<String, String> {
     known().forget_old();
     walk.visit(&window, 0, None);
     Ok(json!({
-        "app": attribute(&app, "AXTitle").map(|v| text_of(&v)).unwrap_or_default(),
-        "window": attribute(&window, "AXTitle").map(|v| text_of(&v)).unwrap_or_default(),
+        "app": title_of(&app),
+        "window": title_of(&window),
         "truncated": walk.truncated,
         // The items say `value`, `sort`, `enabled`, `focused`, `label` where it matters.
         "states": true,
@@ -307,7 +458,8 @@ impl Walk {
             .find(|t| !t.trim().is_empty())
             .unwrap_or_default();
         if let Some(frame) = frame {
-            if depth > 0 && worth_listing(&role, &label) && reachable(frame, visible) {
+            let is_there = || reachable(clicked(&role, frame), visible);
+            if depth > 0 && worth_listing(&role, &label) && is_there() {
                 let mut item = item(&role, &label, frame, depth);
                 // The same thing has the same one in the next look.
                 item["id"] = known().number(element).to_string().into();
@@ -435,13 +587,26 @@ fn reachable((x, y, w, h): Frame, window: Option<Frame>) -> bool {
         })
 }
 
-fn item(role: &str, text: &str, (x, y, w, h): Frame, depth: usize) -> Value {
+/// The part of it that a click has to hit.
+fn clicked(role: &str, frame: Frame) -> Frame {
+    clx_ipc::clicked_part(short(role), frame.into()).into()
+}
+
+/// The name of a role as scripts know it.
+fn short(role: &str) -> &str {
+    role.strip_prefix("AX").unwrap_or(role)
+}
+
+/// `cx` and `cy` are where a click on it goes.
+fn item(role: &str, text: &str, frame: Frame, depth: usize) -> Value {
     let whole = |n: f64| n.round() as i64;
+    let (x, y, w, h) = frame;
+    let (left, top, wide, high) = clicked(role, frame);
     json!({
-        "role": role.strip_prefix("AX").unwrap_or(role),
+        "role": short(role),
         "text": text,
         "x": whole(x), "y": whole(y), "w": whole(w), "h": whole(h),
-        "cx": whole(x + w / 2.0), "cy": whole(y + h / 2.0),
+        "cx": whole(left + wide / 2.0), "cy": whole(top + high / 2.0),
         "depth": depth,
     })
 }
@@ -471,6 +636,44 @@ mod tests {
         assert!(!reachable((100.0, 190.0, 400.0, 20.0), Some(list)));
         let below = overlap((100.0, 500.0, 400.0, 60.0), window);
         assert!(!reachable((100.0, 510.0, 400.0, 20.0), Some(below)));
+    }
+
+    #[test]
+    fn a_menu_belongs_to_the_window_that_it_lies_on() {
+        let shown = |id, pid, layer, area| Shown {
+            id,
+            pid,
+            layer,
+            visible: true,
+            area,
+        };
+        // From front to back.
+        let mut windows = vec![
+            shown(1, 5, 25, (110, 100, 20, 20)),  // its icon in the menu bar
+            shown(2, 5, 101, (330, 210, 80, 90)), // a menu that opened from the next one
+            shown(3, 5, 101, (250, 200, 80, 90)),
+            shown(4, 9, 101, (120, 120, 50, 50)), // of another program
+            shown(5, 5, 3, (900, 900, 50, 50)),   // a palette far away
+            shown(6, 5, 0, (100, 100, 200, 200)),
+            shown(7, 5, 0, (120, 120, 500, 500)), // another window behind it
+        ];
+        let ids = |windows: &[Shown], id| {
+            let parts = parts(windows, id).into_iter();
+            parts.map(|part| part.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&windows, 6), [2, 3, 6]);
+        assert_eq!(ids(&windows, 8), [0; 0]);
+        windows[2].visible = false;
+        assert_eq!(ids(&windows, 6), [6]);
+        // The orange frame around a window of clx itself.
+        let me = std::process::id() as i32;
+        let sign = crate::taken_sign::ON_TOP;
+        let of_clx = [
+            shown(1, me, sign, (100, 100, 200, 200)),
+            shown(2, me, 101, (120, 120, 50, 50)),
+            shown(3, me, 0, (100, 100, 200, 200)),
+        ];
+        assert_eq!(ids(&of_clx, 3), [2, 3]);
     }
 
     #[test]

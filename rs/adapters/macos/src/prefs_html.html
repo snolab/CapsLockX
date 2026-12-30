@@ -215,6 +215,7 @@
 
     #status.saved { color: var(--green); }
     #status.error { color: var(--red); }
+    .about { color: var(--overlay1); font-size: 11px; padding: 1px 0 9px 21px; }
   </style>
 </head>
 <body>
@@ -380,9 +381,17 @@
     </div>
     <div><label><input type="checkbox" id="clx_do_act"> Let clx-do type and click</label></div>
     <div><label><input type="checkbox" id="clx_do_read"> Let clx-do read the screen</label></div>
-    <div style="color:var(--overlay1);font-size:11px;padding:6px 0 0;">
-      The names and texts in the front window, as in <code>clx-do 'find button'</code>, and with
-      <code>? ocr</code> every text that can be seen on the screen.
+    <div class="about">
+      The names and texts in the front window, as in <code>clx-do 'find button'</code>.
+    </div>
+    <div><label><input type="checkbox" id="clx_do_capture"> Let clx-do take pictures of the front window</label></div>
+    <div class="about">
+      As in <code>clx-do 'capture to "a.png"'</code>. An orange frame shows each time what was
+      taken.
+    </div>
+    <div><label><input type="checkbox" id="clx_do_whole_screen"> Let clx-do see the whole screen</label></div>
+    <div class="about">
+      Pictures, and texts in them, also beyond the front window. By itself this allows nothing.
     </div>
     <div id="screen_recording" style="font-size:12px;padding:8px 0 0;display:none;">
       <span id="screen_recording_state"></span>
@@ -486,8 +495,9 @@
       if (cfg.window_cycle_order) document.getElementById('window_cycle_order').value = cfg.window_cycle_order;
       if (cfg.window_arrange_order) document.getElementById('window_arrange_order').value = cfg.window_arrange_order;
       document.getElementById('window_arrange_side_by_side').value = String(!!cfg.window_arrange_side_by_side);
-      document.getElementById('clx_do_act').checked = cfg.clx_do_act || false;
-      document.getElementById('clx_do_read').checked = cfg.clx_do_read || false;
+      clxDo.forEach(function(id) {
+        document.getElementById(id).checked = cfg[id] === true;
+      });
       // Wake word
       document.getElementById('wake_word_enabled').checked = cfg.wake_word_enabled || false;
       document.getElementById('wake_word_model_dir').value = cfg.wake_word_model_dir || '';
@@ -555,7 +565,7 @@
 
     // What programs may do is saved by itself and at once, never with the rest: a late save
     // would bring back what was turned off in the menu meanwhile.
-    var clxDo = ['clx_do_act', 'clx_do_read'];
+    var clxDo = ['clx_do_act', 'clx_do_read', 'clx_do_capture', 'clx_do_whole_screen'];
     document.querySelectorAll('#content input, #content select').forEach(function(el) {
       if (clxDo.includes(el.id)) return;
       el.addEventListener('change', scheduleSave);
@@ -612,13 +622,13 @@
       for (var key in state) document.getElementById(key).checked = state[key];
       postCmd('screen_recording_status');
     };
-    // Screen Recording, which only `? ocr` needs.
+    // Screen Recording, which pictures and the texts in them need.
     window.handleScreenRecording = function(state) {
       document.getElementById('screen_recording').style.display =
-        document.getElementById('clx_do_read').checked ? '' : 'none';
+        needsPictures.some(function(id) { return document.getElementById(id).checked; }) ? '' : 'none';
       document.getElementById('screen_recording_state').textContent = state.granted
         ? 'Screen Recording: allowed \u2713'
-        : 'Screen Recording: not allowed. ' + (state.next ? 'To allow it, ' + state.next + '.' : '? ocr needs it; ? tree does not.');
+        : 'Screen Recording: not allowed. ' + (state.next ? 'To allow it, ' + state.next + '.' : 'Pictures and ? ocr need it; find does not.');
       document.getElementById('screen_recording_ask').style.display = state.granted ? 'none' : '';
     };
     document.getElementById('screen_recording_ask').addEventListener('click', function() {
@@ -648,8 +658,11 @@
       postCmd('screen_recording_status');
       postCmd('voice_state');
     });
-    document.getElementById('clx_do_read').addEventListener('change', function() {
-      postCmd('screen_recording_status');
+    var needsPictures = ['clx_do_read', 'clx_do_capture'];
+    needsPictures.forEach(function(id) {
+      document.getElementById(id).addEventListener('change', function() {
+        postCmd('screen_recording_status');
+      });
     });
 
     // Cmd+W closes the prefs window (WKWebView doesn't get NSMenu shortcuts).

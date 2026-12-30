@@ -33,10 +33,7 @@ static CLX_DO_ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 /// CapsLockX mode is on.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// What programs may do.
-static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed {
-    act: false,
-    read: false,
-});
+static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed::NOTHING);
 
 // ── Objective-C runtime FFI ──────────────────────────────────────────────────
 
@@ -565,7 +562,7 @@ pub fn update_tray_icon(active: bool) {
 
 // ── What programs may do ─────────────────────────────────────────────────────
 
-fn clx_do() -> Allowed {
+pub fn clx_do() -> Allowed {
     *CLX_DO.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -760,11 +757,14 @@ mod tests {
 
     #[test]
     fn the_menu_says_what_programs_may_do() {
-        let (act, read) = (true, false);
-        let (title, works) = about_clx_do(Allowed { act, read });
+        let act = Allowed {
+            act: true,
+            ..Allowed::NOTHING
+        };
+        let (title, works) = about_clx_do(act);
         assert_eq!(title, "Turn Off clx-do (type and click)");
         assert!(works);
-        assert!(!about_clx_do(Allowed::default()).1);
+        assert!(!about_clx_do(Allowed::NOTHING).1);
     }
 
     /// Turning clx off in that list while the hook works can stop the whole keyboard.

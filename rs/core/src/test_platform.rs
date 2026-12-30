@@ -2,7 +2,7 @@
 
 use crate::access::{Access, Allowed};
 use crate::key_code::KeyCode;
-use crate::platform::{ArrangeMode, MouseButton, Platform, PttTrayState};
+use crate::platform::{ArrangeMode, Area, Front, MouseButton, Platform, PttTrayState, Scene};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub enum Call {
     ShowPromptInput(String, String, String),
     ToggleDarkMode,
     Restart,
+    ShowTaken(Area),
 }
 
 pub struct MockPlatform {
@@ -55,6 +56,7 @@ pub struct MockPlatform {
     pub down: Mutex<Vec<MouseButton>>,
     /// What programs may do.
     pub allowed: Mutex<Allowed>,
+    pub front: Mutex<Result<Front, String>>,
     /// Why the system lets clx do nothing, if so.
     pub unable: Mutex<Option<String>>,
     /// How long it takes to do something.
@@ -73,7 +75,15 @@ impl MockPlatform {
             allowed: Mutex::new(Allowed {
                 act: true,
                 read: true,
+                capture: true,
+                outside: true,
             }),
+            front: Mutex::new(Ok(Front {
+                id: 7,
+                app: "Notes".into(),
+                title: "Tea".into(),
+                area: (100, 50, 400, 300),
+            })),
             unable: Mutex::new(None),
             slow: Mutex::default(),
         }
@@ -146,8 +156,24 @@ impl Platform for MockPlatform {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         *self.cursor.lock().unwrap()
     }
-    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-        Ok(format!("ocr {region:?}"))
+    fn front(&self) -> Result<Front, String> {
+        self.front.lock().unwrap().clone()
+    }
+    fn screen(&self) -> Result<Area, String> {
+        Ok((0, 0, 1000, 800))
+    }
+    /// Says what it would show, as if that were in it.
+    fn read_ocr(&self, of: Scene, area: Area) -> Result<serde_json::Value, String> {
+        self.picture(of, area).map(|seen| serde_json::json!([seen]))
+    }
+    fn picture(&self, of: Scene, area: Area) -> Result<String, String> {
+        Ok(match of {
+            Scene::Window(front) => format!("window {} {area:?}", front.id),
+            Scene::Screen => format!("screen {area:?}"),
+        })
+    }
+    fn show_taken(&self, area: Area) {
+        self.log(Call::ShowTaken(area));
     }
     fn read_tree(&self) -> Result<String, String> {
         Ok("tree".into())

@@ -13,9 +13,11 @@ usage:
   clx-do --hud "text" -- <command>...    show a "hands off" panel meanwhile, see below
 
 needs:
-  Two switches in the CapsLockX preferences, off until the user turns them on:
+  Switches in the CapsLockX preferences, all off until the user turns them on:
     "Let clx-do type and click"      for keys, the pointer, `click`, `fill`, `type`
     "Let clx-do read the screen"     for every line that names an element, app or window
+    "Let clx-do take pictures of the front window"      for `capture`
+    "Let clx-do see the whole screen"      for `capture` and `? ocr` beyond that window
   They count at once, without a restart. `clx-do '? caps'` tells what works here and what
   is allowed now. Linux has only `k`, `m +10 -5`, `click`, `md`, `mu`, `scroll` and `w` yet,
   and no preferences: there `clx --help` tells how to switch it on. `clx-do '? ping'` tells
@@ -90,6 +92,16 @@ actions:
       What a field holds, on or off for a switch, or else the name. Refuses password
       fields, and texts of 200 characters or more, because clx tells only so many
   find [ELEMENT]         print the matches; without ELEMENT everything
+  capture to "a.png"     a picture of the front window, with the menus open on it
+  capture button "Save" to "a.png"               only of an element
+  capture 100 200 400 300 to "a.png"             only a part: x y width height, as `m`
+  capture screen to "a.png"                      all of the display that has the window
+      The last one, and a part that leaves the window, need the last switch above. Prints
+      what the picture shows: `a.png  400 x 300 at 100 200`. One pixel is one point of `m`,
+      so what is at 30 40 in this picture is at 130 240 on the screen. A click there goes to
+      what lies on top, and that can be a window of another program, which the picture does
+      not show. The user sees an orange frame around it for a moment. An existing file is
+      replaced. In its name \ is only itself, except in front of a quote: "C:\temp\new.png"
   print "text"           fail "text"       say something; fail also ends the script
 
   `if exists` (or `if exist`) looks once, without waiting, and skips the line
@@ -176,12 +188,14 @@ for programs and agents:
       each line is answered with the code `skipped`, until the line `resume`. That also
       forgets an open block.
 
-  x and y are the middle, as `m` takes them, frame is x, y, width and height. Further
+  x and y are where a click on it goes, as `m` takes them: the middle, or the box of a wide
+  checkbox. frame is x, y, width and height. Further
   fields, only where there is something to say: `elements` found, clicked, filled or read,
   also those before a failure; `value` of `read`; `data`, what a `?` line answered; `out`,
-  what was printed; `app` and `window` after `find` alone; `partial`, if not all of the
-  window was read; `at`, the line within a block that failed. For a block there are only
-  `out` and `at`, so `print` in it what you want to know.
+  what was printed; `file` of `capture`, with the `frame` that it shows; `app` and `window`
+  after `find` alone and after `capture`; `partial`, if not all of the window was read; `at`,
+  the line within a block that failed. For a block there are only `out` and `at`, so `print`
+  in it what you want to know.
   Codes: not_found  ambiguous  unclear  no_window  timeout  not_true  disabled  covered
          refused  no_effect  interrupted  locked  not_allowed  no_permission
          not_supported  bad_line  skipped  not_running  lost  failed
@@ -231,6 +245,7 @@ keys and pointer, without a look at the window:
                                  with 'single' quotes and with $variables
   commit                         and from here on `retype` starts anew
   m 400 300   m +10 -5           move the pointer: absolute, relative. `hover` is the same
+  m to -400 300                  a point on a display to the left of the main one, or above it
   click   click r x2   dbl       click where the pointer is
   scroll down 3
   drag 10 20 -> 300 20           press, move, release
@@ -239,7 +254,7 @@ keys and pointer, without a look at the window:
   ? caps                         what works here and what is allowed, as JSON
   ? pos   ? mode   ? ping        pointer position, mode, version of clx
   ? tree                         what `find` reads, as JSON
-  ? ocr   ? ocr 0 0 800 600      texts seen in the front window, or in a region
+  ? ocr   ? ocr 0 0 800 600      texts seen in the front window, or in a part, as `capture`
 
 when something fails:
   stderr says which line, why, and what is there instead. The first failure ends a

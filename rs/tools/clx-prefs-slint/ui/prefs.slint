@@ -118,6 +118,8 @@ export component PrefsWindow inherits Window {
     in-out property <bool> use-ralt;
     in-out property <bool> clx-do-act;
     in-out property <bool> clx-do-read;
+    in-out property <bool> clx-do-capture;
+    in-out property <bool> clx-do-whole-screen;
     in-out property <bool> window-arrange-side-by-side;
     // Speeds
     in-out property <float> cursor-speed;
@@ -135,6 +137,8 @@ export component PrefsWindow inherits Window {
     in property <string> about-exe;
     in property <string> about-config;
     in property <string> releases-url;
+    // Why nothing is saved, or nothing.
+    in property <string> problem;
 
     callback changed();
     // The key in config.json, and whether it is on now.
@@ -166,6 +170,12 @@ export component PrefsWindow inherits Window {
                 text: "CapsLockX Preferences";
                 font-size: 18px;
                 font-weight: 700;
+            }
+
+            if root.problem != "" : Text {
+                text: root.problem;
+                color: #d13438;
+                wrap: word-wrap;
             }
 
             GroupBox {
@@ -255,7 +265,27 @@ export component PrefsWindow inherits Window {
                         toggled => { root.clx-do-toggled("clx_do_read", self.checked); }
                     }
                     Text {
-                        text: "The names and texts in the front window, as in clx-do \"find button\", and with \"? ocr\" every text that can be seen on the screen.";
+                        text: "The names and texts in the front window, as in clx-do \"find button\".";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "Let clx-do take pictures of the front window";
+                        checked <=> root.clx-do-capture;
+                        toggled => { root.clx-do-toggled("clx_do_capture", self.checked); }
+                    }
+                    Text {
+                        text: "As in clx-do \"capture to 'a.png'\". An orange frame shows each time what was taken.";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "Let clx-do see the whole screen";
+                        checked <=> root.clx-do-whole-screen;
+                        toggled => { root.clx-do-toggled("clx_do_whole_screen", self.checked); }
+                    }
+                    Text {
+                        text: "Pictures, and texts in them, also beyond the front window. By itself this allows nothing.";
                         font-size: 11px;
                         wrap: word-wrap;
                     }

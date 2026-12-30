@@ -118,18 +118,20 @@ pub fn may_control() -> bool {
 /// permission macOS drops the keys and says nothing, and reading can hang.
 pub fn able(what: Access) -> Result<(), String> {
     unlocked()?;
-    if what == Access::Ocr {
-        crate::screen_read::has_ocr()?;
+    let is_seen = matches!(what, Access::Ocr | Access::Capture | Access::Outside);
+    if is_seen {
+        crate::screen_read::has_helper()?;
     }
-    let (missing, where_) = match what {
-        Access::Keys | Access::Pointer | Access::Read if !may_control() => (
+    // Also to know which window is in front.
+    let (missing, where_) = if what != Access::Outside && !may_control() {
+        (
             "Accessibility",
             "with \"Troubleshooting…\" in the menu of CapsLockX",
-        ),
-        Access::Ocr if !crate::screen_read::may_capture() => {
-            ("Screen Recording", "in the CapsLockX preferences")
-        }
-        _ => return Ok(()),
+        )
+    } else if is_seen && !crate::screen_read::may_capture() {
+        ("Screen Recording", "in the CapsLockX preferences")
+    } else {
+        return Ok(());
     };
     Err(format!(
         "no_permission: clx has no {missing} permission. The user can allow it {where_}"

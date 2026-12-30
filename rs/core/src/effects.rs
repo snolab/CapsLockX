@@ -103,7 +103,7 @@ pub enum Point {
     Here,
     /// `+40 -10`, `cur +40 -10`
     By(i32, i32),
-    /// `400 300`
+    /// `400 300`, and `to -400 300` for a screen to the left of the main one or above it
     To(i32, i32),
 }
 
@@ -127,6 +127,7 @@ fn parse_point(args: &[&str]) -> Option<Point> {
     match args {
         ["cur"] => Some(Point::Here),
         ["cur", dx, dy] => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
+        ["to", x, y] => Some(Point::To(x.parse().ok()?, y.parse().ok()?)),
         [dx, dy] if signed(dx) && signed(dy) => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
         [x, y] if !signed(x) && !signed(y) => Some(Point::To(x.parse().ok()?, y.parse().ok()?)),
         _ => None,
@@ -134,7 +135,8 @@ fn parse_point(args: &[&str]) -> Option<Point> {
 }
 
 const NO_SUCH_POINT: &str =
-    "a point is `x y`, `+dx -dy` or `cur +dx -dy`; no percentages, origins or elements";
+    "a point is `x y`, `to x y`, `+dx -dy` or `cur +dx -dy`, and `to` is for numbers below 0; no \
+     percentages, origins or elements";
 
 /// Scroll units. `.clx` counts in lines; `Platform::scroll_v` takes pixels.
 const PIXELS_PER_SCROLL_LINE: i32 = 16;
@@ -678,6 +680,10 @@ mod tests {
         assert_eq!(parse("m +40 -10"), Effect::MouseMove { dx: 40, dy: -10 });
         assert_eq!(parse("m cur +5 +5"), Effect::MouseMove { dx: 5, dy: 5 });
         assert_eq!(parse("m 400 300"), Effect::MouseTo { x: 400, y: 300 });
+        for (x, y) in [(-1970, -160), (-1970, 160), (400, -160), (400, 300)] {
+            assert_eq!(parse(&format!("m to {x} {y}")), Effect::MouseTo { x, y });
+        }
+        assert!(matches!(parse("m -1970 160"), Effect::Unsupported { .. }));
         // Mixed forms and percentages are in the language but not in
         // Platform, and must say so rather than move somewhere arbitrary.
         assert!(matches!(parse("m 400 -3"), Effect::Unsupported { .. }));

@@ -11,6 +11,11 @@
 //! | `? mode` | the mode that counts for this connection |
 //! | `? tree` | JSON: controls and texts of the front window |
 //! | `? ocr`, `? ocr x y w h` | JSON: texts seen in the front window, or a region |
+//! | `? capture`, `? capture x y w h`, `? capture screen` | JSON: a picture of it, as PNG in base64 |
+//!
+//! A region that is within the front window shows only that window, whatever else lies on it.
+//! Anything more shows what is on the screen, and is for the user to allow on its own. `window`
+//! before the numbers means only what is of the front window there.
 //!
 //! `cfg mode=human` changes how the pointer moves and how keys are typed, see
 //! [`Pace`]. It holds for all clients, until the next `cfg` or the end of clx.
@@ -38,7 +43,7 @@ use crate::access::Access;
 use crate::effects::{self, Effect, Point, Runner};
 use crate::hold::{self, Hold, Keyboard, Pace, Pointer};
 use crate::human::Dice;
-use crate::platform::{MouseButton, Platform};
+use crate::platform::{common, Area, Front, MouseButton, Platform, Scene};
 use crate::rhythm::{self, Press, Rhythm};
 
 /// How long a client may sit silent mid-connection before another may act.
@@ -606,6 +611,8 @@ impl Session {
             "points": state(points),
             "read": state(self.shared.may(Access::Read)),
             "ocr": state(self.shared.may(Access::Ocr)),
+            "capture": state(self.shared.may(Access::Capture)),
+            "whole_screen": state(self.shared.may(Access::Outside)),
         })
         .to_string()
     }
@@ -656,22 +663,98 @@ impl Session {
                 self.shared.platform.allows(Access::Read)?;
                 self.shared.platform.read_tree()
             }
-            ["ocr", ref region @ ..] => {
-                let region = match region {
-                    [] => None,
-                    region => Some(parse_region(region)?),
-                };
-                self.shared.platform.allows(Access::Ocr)?;
-                let texts = self.shared.platform.read_ocr(region)?;
-                // It can take many seconds.
-                self.shared.platform.allows(Access::Ocr)?;
-                Ok(texts)
+            ["ocr", ref words @ ..] => {
+                let sight = Sight::read(words)
+                    .ok_or("bad_line: a region is `? ocr x y width height`, in whole points")?;
+                self.look(sight, Access::Ocr, |of, area| {
+                    let items = self.shared.platform.read_ocr(of, area)?;
+                    Ok(serde_json::json!({ "items": items }))
+                })
+            }
+            ["capture", ref words @ ..] => {
+                let sight = Sight::read(words).ok_or(
+                    "bad_line: there are `? capture`, `? capture x y width height`, in whole \
+                     points, and `? capture screen`",
+                )?;
+                self.look(sight, Access::Capture, |of, area| {
+                    let png = self.shared.platform.picture(of, area)?;
+                    self.shared.platform.show_taken(area);
+                    eprintln!(
+                        "[CLX] a program took a picture of {}",
+                        match of {
+                            Scene::Window(front) => &front.app,
+                            Scene::Screen => "the screen",
+                        }
+                    );
+                    Ok(serde_json::json!({ "png": png }))
+                })
             }
             _ => Err(
-                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree` and `? ocr`"
+                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree`, `? ocr` and \
+                 `? capture`"
                     .into(),
             ),
         }
+    }
+
+    /// Answers with what `see` makes of a sight, and with what that was.
+    fn look(
+        &self,
+        sight: Sight,
+        what: Access,
+        see: impl FnOnce(Scene, Area) -> Result<serde_json::Value, String>,
+    ) -> Result<String, String> {
+        let platform = &self.shared.platform;
+        platform.allows(what)?;
+        let (front, area) = match sight {
+            Sight::Front => {
+                let front = platform.front()?;
+                let area = front.area;
+                (Some(front), area)
+            }
+            Sight::Within(part) => {
+                let front = platform.front()?;
+                let area = common(front.area, part)
+                    .ok_or("not_found: that is not in the front window any more")?;
+                (Some(front), area)
+            }
+            Sight::Part(part) => match platform.front() {
+                Ok(front) if common(front.area, part) == Some(part) => (Some(front), part),
+                seen => {
+                    if let Err(off) = platform.allows(Access::Outside) {
+                        // That switch would not help while the screen is locked.
+                        return Err(match seen {
+                            Err(why) if Code::split(&why).0 != Code::NoWindow => why,
+                            _ => off,
+                        });
+                    }
+                    (None, part)
+                }
+            },
+            Sight::Screen => {
+                platform.allows(Access::Outside)?;
+                (None, platform.screen()?)
+            }
+        };
+        if area.2.max(area.3) > MOST {
+            return Err(format!(
+                "not_supported: more than {MOST} points on a side are too many"
+            ));
+        }
+        let of = front.as_ref().map_or(Scene::Screen, Scene::Window);
+        let mut answer = see(of, area)?;
+        // That can take many seconds, and meanwhile the user can have turned it off.
+        platform.allows(what)?;
+        if front.is_none() {
+            platform.allows(Access::Outside)?;
+        }
+        let (x, y, w, h) = area;
+        answer["frame"] = serde_json::json!([x, y, w, h]);
+        if let Some(Front { app, title, .. }) = front {
+            answer["app"] = app.into();
+            answer["window"] = title.into();
+        }
+        Ok(answer.to_string())
     }
 }
 
@@ -692,12 +775,37 @@ fn needs(effect: &Effect) -> Option<Access> {
     }
 }
 
+/// Of a picture, on each side. Windows reads no texts in a larger one.
+const MOST: i32 = 10_000;
+
+/// What a question about a picture is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sight {
+    /// The front window.
+    Front,
+    /// Only as much as there is of the front window.
+    Within(Area),
+    Part(Area),
+    Screen,
+}
+
+impl Sight {
+    fn read(words: &[&str]) -> Option<Self> {
+        match words {
+            [] => Some(Self::Front),
+            ["screen"] => Some(Self::Screen),
+            ["window", area @ ..] => parse_area(area).map(Self::Within),
+            area => parse_area(area).map(Self::Part),
+        }
+    }
+}
+
 /// x, y, width, height
-fn parse_region(words: &[&str]) -> Result<(i32, i32, i32, i32), String> {
+fn parse_area(words: &[&str]) -> Option<Area> {
     let numbers: Vec<i32> = words.iter().flat_map(|word| word.parse()).collect();
     match numbers[..] {
-        [x, y, w, h] if words.len() == 4 && w > 0 && h > 0 => Ok((x, y, w, h)),
-        _ => Err("bad_line: a region is `? ocr x y width height`, in whole points".into()),
+        [x, y, w, h] if words.len() == 4 && w > 0 && h > 0 => Some((x, y, w, h)),
+        _ => None,
     }
 }
 
@@ -787,14 +895,91 @@ mod tests {
     fn reading_the_screen() {
         let (_, mut s, _) = pair();
         assert_eq!(s.handle("? tree"), Ok(Some("tree".into())));
-        assert_eq!(s.handle("? ocr"), Ok(Some("ocr None".into())));
-        assert_eq!(
-            s.handle("? ocr -5 0  30 40"),
-            Ok(Some("ocr Some((-5, 0, 30, 40))".into()))
-        );
         for bad in ["? ocr 1 2 3", "? ocr 1 2 0 4", "? ocr a b c d", "? tree x"] {
             assert!(s.handle(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The front window of the tests is at 100 50 and has 400 x 300 points.
+    #[test]
+    fn a_picture_shows_the_front_window_unless_more_is_allowed() {
+        // What is asked for, what it shows, and whether that needs the last switch.
+        let sights = [
+            ("", "window 7 (100, 50, 400, 300)", false),
+            (" 100 50 400 300", "window 7 (100, 50, 400, 300)", false),
+            (" 150  60 20 30", "window 7 (150, 60, 20, 30)", false),
+            (" window 0 0 150 100", "window 7 (100, 50, 50, 50)", false),
+            (" 99 50 400 300", "screen (99, 50, 400, 300)", true),
+            (" -5 0 30 40", "screen (-5, 0, 30, 40)", true),
+            (" screen", "screen (0, 0, 1000, 800)", true),
+        ];
+        for bits in 0..8 {
+            let [read, capture, outside] = [1, 2, 4].map(|bit| bits & bit != 0);
+            let (p, mut s, _) = pair();
+            *p.allowed.lock().unwrap() = Allowed {
+                act: false,
+                read,
+                capture,
+                outside,
+            };
+            for (words, wanted, more) in sights {
+                for (what, on) in [("ocr", read), ("capture", capture)] {
+                    let line = format!("? {what}{words}");
+                    p.clear();
+                    let answer = s.handle(&line);
+                    if !on || (more && !outside) {
+                        assert_eq!(code(answer), Code::NotAllowed, "{line} {bits}");
+                        assert_eq!(p.calls(), []);
+                        continue;
+                    }
+                    let answer = answer.unwrap().unwrap();
+                    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                    let (x, y, w, h) = match what {
+                        "ocr" => {
+                            assert_eq!(answer["items"], serde_json::json!([wanted]));
+                            assert_eq!(p.calls(), []);
+                            continue;
+                        }
+                        _ => match p.calls()[..] {
+                            [Call::ShowTaken(area)] => area,
+                            ref other => panic!("{line}: {other:?}"),
+                        },
+                    };
+                    assert_eq!(answer["png"], wanted, "{line}");
+                    assert_eq!(answer["frame"], serde_json::json!([x, y, w, h]));
+                    let app = (!more).then_some("Notes");
+                    assert_eq!(answer["app"].as_str(), app, "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_without_its_window() {
+        let (p, mut s, _) = pair();
+        assert_eq!(code(s.handle("? capture window 0 0 9 9")), Code::NotFound);
+        for bad in [
+            "x",
+            "1 2 3",
+            "1 2 0 4",
+            "screen 1",
+            "window",
+            "window 1 2 3",
+        ] {
+            assert_eq!(code(s.handle(&format!("? capture {bad}"))), Code::BadLine);
+        }
+        *p.front.lock().unwrap() = Err("no_window: there is no window in front".into());
+        for line in ["? capture", "? ocr", "? capture window 100 50 9 9"] {
+            assert_eq!(code(s.handle(line)), Code::NoWindow, "{line}");
+        }
+        assert_eq!(code(s.handle("? ocr 0 0 9 10001")), Code::NotSupported);
+        assert_eq!(p.calls(), []);
+        assert!(s.handle("? capture screen").is_ok());
+        assert!(s.handle("? capture 100 50 9 9").is_ok());
+        p.allowed.lock().unwrap().outside = false;
+        assert_eq!(code(s.handle("? capture 100 50 9 9")), Code::NotAllowed);
+        *p.front.lock().unwrap() = Err("locked: the screen is locked".into());
+        assert_eq!(code(s.handle("? capture 100 50 9 9")), Code::Locked);
     }
 
     /// One line of each kind that does something.
@@ -819,12 +1004,20 @@ mod tests {
         Code::split(&answer.expect_err("a reason")).0
     }
 
+    fn allowed(act: bool, read: bool) -> Allowed {
+        Allowed {
+            act,
+            read,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn nothing_is_done_or_read_unless_the_user_allows_it() {
         for (act, read) in [(false, false), (true, false), (false, true), (true, true)] {
             for line in ACTS {
                 let (p, mut s, _) = dragging();
-                *p.allowed.lock().unwrap() = Allowed { act, read };
+                *p.allowed.lock().unwrap() = allowed(act, read);
                 match act {
                     true => assert_eq!(s.handle(line), Ok(None), "{line}"),
                     false => {
@@ -835,8 +1028,8 @@ mod tests {
                 }
             }
             let (p, mut s, _) = dragging();
-            *p.allowed.lock().unwrap() = Allowed { act, read };
-            for line in ["? tree", "? ocr", "? ocr 0 0 9 9"] {
+            *p.allowed.lock().unwrap() = allowed(act, read);
+            for line in ["? tree", "? ocr", "? ocr 100 50 9 9"] {
                 match read {
                     true => assert!(s.handle(line).is_ok(), "{line}"),
                     false => assert_eq!(code(s.handle(line)), Code::NotAllowed, "{line}"),
@@ -1021,7 +1214,7 @@ mod tests {
         let mut caps = || {
             let text = s.handle("? caps").unwrap().unwrap();
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-            ["act", "points", "read", "ocr"].map(|key| {
+            ["act", "points", "read", "ocr", "capture", "whole_screen"].map(|key| {
                 let state = json[key].as_str().unwrap();
                 match state {
                     "ok" => "ok",
@@ -1029,18 +1222,16 @@ mod tests {
                 }
             })
         };
-        assert_eq!(caps(), ["ok"; 4]);
+        assert_eq!(caps(), ["ok"; 6]);
         p.allowed.lock().unwrap().act = false;
-        assert_eq!(caps(), ["not_allowed", "not_allowed", "ok", "ok"]);
-        *p.allowed.lock().unwrap() = Allowed {
-            act: true,
-            read: false,
-        };
-        *p.cursor.lock().unwrap() = None;
         assert_eq!(
             caps(),
-            ["ok", "not_supported", "not_allowed", "not_allowed"]
+            ["not_allowed", "not_allowed", "ok", "ok", "ok", "ok"]
         );
+        *p.allowed.lock().unwrap() = allowed(true, false);
+        *p.cursor.lock().unwrap() = None;
+        assert_eq!(caps()[..2], ["ok", "not_supported"]);
+        assert_eq!(caps()[2..], ["not_allowed"; 4]);
         *p.unable.lock().unwrap() = Some("no_permission: no Accessibility".into());
         assert_eq!(caps()[..2], ["no_permission"; 2]);
         let text = s.handle("? caps").unwrap().unwrap();
@@ -1063,6 +1254,7 @@ mod tests {
             ("? poz", Code::BadLine),
             ("? ocr 1 2 3", Code::BadLine),
             ("? ocr 1 2 0 4", Code::BadLine),
+            ("? capture all", Code::BadLine),
             ("mu", Code::Failed),
         ] {
             let (_, mut s, _) = dragging();

@@ -89,6 +89,9 @@ impl Conn for Page {
     fn peer_gone(&self) -> bool {
         false
     }
+    fn set_patience(&self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Write for Page {

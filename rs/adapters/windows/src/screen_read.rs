@@ -1,18 +1,22 @@
-//! Reading the front window for the control socket: `? tree` and `? ocr`.
+//! Reading the front window for the control socket: `? tree`, `? ocr` and `? capture`.
 //!
-//! Both answer one line of JSON as on macOS, with the same names of roles where
-//! there is one, so that a script works on both. Points are pixels, as `m x y`
-//! takes them. Whether the user allows it is checked before, in
-//! `capslockx_core::control`.
+//! They answer as on macOS, with the same names of roles where there is one, so that a
+//! script works on both. Points are pixels, as `m x y` takes them. Whether the user allows
+//! it is checked before, in `capslockx_core::control`.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use crate::picture::{area_of, visible_frame, Picture};
 use capslockx_core::access::Access;
+use capslockx_core::platform::{around, Area, Front};
 use serde_json::{json, Value};
 use windows::core::{w, Result as ComResult, BSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -33,22 +37,61 @@ const MAX_ELEMENTS: usize = 5000;
 const MAX_DEPTH: usize = 60;
 /// As on macOS; `clx-do` knows the number.
 const MAX_TEXT: usize = 200;
-/// More than this Windows does not recognise at once, on any version so far.
-const MAX_PICTURE: i32 = 10_000;
 
 pub const OUT_OF_REACH: &str =
     "no_window: the window in front belongs to a program that runs as administrator, and clx \
      does not, so Windows keeps it out";
 
-struct Front {
+const HIDDEN: &str = "no_window: the window in front is hidden";
+pub const BUSY: &str = "unclear: the program in front does not answer; it may be busy";
+
+struct FrontWindow {
     window: HWND,
     app: String,
 }
 
-fn front() -> Result<Front, String> {
+/// The window that `? tree` reads, with the menus and lists that are open on it.
+pub fn front() -> Result<Front, String> {
+    crate::output::able(Access::Read)?;
+    let FrontWindow { window, app } = front_window()?;
+    let own = match is_seen(window) {
+        true => Some(visible_frame(window).ok_or("no_window: the window in front is minimized")?),
+        false => None,
+    };
+    let popups = popups_of(window).into_iter().filter_map(visible_frame);
+    Ok(Front {
+        id: window.0 as u64,
+        app,
+        title: title_of(window),
+        area: own.into_iter().chain(popups).reduce(around).ok_or(HIDDEN)?,
+    })
+}
+
+/// The screen with most of the front window on it, or else the main one.
+pub fn screen() -> Result<Area, String> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let known = unsafe {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(monitor, &mut info)
+    };
+    match known.as_bool() {
+        true => Ok(area_of(info.rcMonitor)),
+        false => Err("not_supported: there is no screen".into()),
+    }
+}
+
+fn front_window() -> Result<FrontWindow, String> {
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
         return Err("no_window: no application is in front".into());
+    }
+    // It can have the focus and not be on the screen. That is so while the menu of an icon in
+    // the taskbar is open, and otherwise nobody works with it.
+    if !is_seen(window) && popups_of(window).is_empty() {
+        return Err(HIDDEN.into());
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
@@ -62,7 +105,7 @@ fn front() -> Result<Front, String> {
     let path = crate::output::process_image_path(pid).unwrap_or_default();
     let file = path.rsplit('\\').next().unwrap_or_default();
     let stem = file.strip_suffix(".exe").unwrap_or(file).to_owned();
-    Ok(Front {
+    Ok(FrontWindow {
         window,
         app: description_of(&path).unwrap_or(stem),
     })
@@ -135,7 +178,7 @@ fn description_of(path: &str) -> Option<String> {
 /// Controls and texts of the front window, as UI Automation reports them.
 pub fn tree() -> Result<String, String> {
     crate::output::able(Access::Read)?;
-    let front = front()?;
+    let front = front_window()?;
     let reader = Reader::new().map_err(|e| format!("cannot use UI Automation: {e}"))?;
     let mut walk = Walk {
         reader,
@@ -155,7 +198,7 @@ pub fn tree() -> Result<String, String> {
     }
     walk.window(front.window);
     if walk.seen == 0 {
-        return Err("unclear: the program in front does not answer; it may be busy".into());
+        return Err(BUSY.into());
     }
     Ok(json!({
         "app": front.app,
@@ -167,7 +210,8 @@ pub fn tree() -> Result<String, String> {
     .to_string())
 }
 
-fn popups_of(window: HWND) -> Vec<HWND> {
+/// The menus, lists and dialogs that are open on it, from top to bottom.
+pub fn popups_of(window: HWND) -> Vec<HWND> {
     struct Search(HWND, Vec<HWND>);
     /// From top to bottom, so what comes after the window is below it.
     unsafe extern "system" fn each(other: HWND, search: LPARAM) -> BOOL {
@@ -180,11 +224,7 @@ fn popups_of(window: HWND) -> Vec<HWND> {
         let ours =
             || is_owned_by(other, search.0) || is_list() && thread(other) == thread(search.0);
         let shows = |(_, _, w, h): Frame| w > 1.0 && h > 1.0;
-        if IsWindowVisible(other).as_bool()
-            && !is_cloaked(other)
-            && ours()
-            && frame_of(other).is_some_and(shows)
-        {
+        if is_seen(other) && ours() && frame_of(other).is_some_and(shows) {
             search.1.push(other);
         }
         TRUE
@@ -200,6 +240,11 @@ fn is_owned_by(window: HWND, owner: HWND) -> bool {
     std::iter::successors(above(&window), above)
         .take(50)
         .any(|above| above == owner)
+}
+
+/// It is on the screen, or could be if nothing lay on it.
+pub fn is_seen(window: HWND) -> bool {
+    unsafe { IsWindowVisible(window) }.as_bool() && !is_cloaked(window)
 }
 
 /// Visible for its program, but not on the screen.
@@ -401,7 +446,8 @@ impl Walk {
         let facts = facts_of(element);
         let mut role = role_of(&facts);
         let place = unsafe { element.CachedBoundingRectangle() }.map(frame).ok();
-        if let Some(place) = place.filter(|place| reachable(*place, visible)) {
+        let is_there = |place: &Frame| reachable(clicked(role, *place), visible);
+        if let Some(place) = place.filter(is_there) {
             let label = label_of(&facts);
             // `click all button "Close"` must not close the window.
             if role == "Button" && (self.in_title || is_of_the_frame(self.window, place)) {
@@ -419,7 +465,7 @@ impl Walk {
                 if flag(element, UIA_IsEnabledPropertyId) == Some(false) {
                     item["enabled"] = false.into();
                 }
-                if is_covered(self.window, window_of(element), place) {
+                if is_covered(self.window, window_of(element), clicked(role, place)) {
                     item["covered"] = true.into();
                 }
                 self.items.push(item);
@@ -737,53 +783,40 @@ fn reachable(frame: Frame, window: Option<Frame>) -> bool {
     frame.2 > 0.0 && frame.3 > 0.0 && window.is_none_or(|window| in_middle_of(frame, window))
 }
 
-fn item(role: &str, text: &str, (x, y, w, h): Frame, depth: usize) -> Value {
+/// The part of it that a click has to hit.
+fn clicked(role: &str, frame: Frame) -> Frame {
+    clx_ipc::clicked_part(role, frame.into()).into()
+}
+
+/// `cx` and `cy` are where a click on it goes.
+fn item(role: &str, text: &str, frame: Frame, depth: usize) -> Value {
     let whole = |n: f64| n.round() as i64;
+    let (x, y, w, h) = frame;
+    let (left, top, wide, high) = clicked(role, frame);
     json!({
         "role": role,
         "text": text,
         "x": whole(x), "y": whole(y), "w": whole(w), "h": whole(h),
-        "cx": whole(x + w / 2.0), "cy": whole(y + h / 2.0),
+        "cx": whole(left + wide / 2.0), "cy": whole(top + high / 2.0),
         "depth": depth,
     })
 }
 
 // ── ? ocr ────────────────────────────────────────────────────────────────────
 
-/// Text in the front window, or in `region` (x, y, width, height).
-pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-    crate::output::able(Access::Ocr)?;
-    let front = front()?;
-    let (x, y, width, height) = match region {
-        Some(region) => region,
-        None => {
-            let (x, y, w, h) =
-                frame_of(front.window).ok_or("no_window: the window has no frame")?;
-            (x as i32, y as i32, w as i32, h as i32)
-        }
-    };
-    if width < 1 || height < 1 {
-        return Err("no_window: there is nothing to read in an area of no size".into());
-    }
-    if width.max(height) > MAX_PICTURE {
-        return Err(format!(
-            "not_supported: the area is larger than {MAX_PICTURE} pixels, which is too much"
-        ));
-    }
-    let items = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        read_texts(x, y, width, height)
-    };
-    let items = items.map_err(|e| match e.code().is_ok() {
+/// The texts in a picture of `area`, and where they are.
+pub fn texts(picture: &Picture, area: Area) -> Result<Value, String> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let items = read_texts(picture, area).map_err(|e| match e.code().is_ok() {
         true => "not_supported: Windows has no text recognition for your languages; add one in \
                  Settings, Language, Optional features"
             .to_string(),
         false => format!("cannot read the screen: {e}"),
     })?;
-    Ok(json!({ "app": front.app, "items": items }).to_string())
+    Ok(items.into())
 }
 
-unsafe fn read_texts(x: i32, y: i32, width: i32, height: i32) -> ComResult<Vec<Value>> {
+fn read_texts(picture: &Picture, (x, y, width, height): Area) -> ComResult<Vec<Value>> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
@@ -792,15 +825,14 @@ unsafe fn read_texts(x: i32, y: i32, width: i32, height: i32) -> ComResult<Vec<V
     let most = OcrEngine::MaxImageDimension()? as i32;
     // Small letters are read better from a bigger picture.
     let times = if width.max(height) * 2 <= most { 2 } else { 1 };
-    let (wide, high) = (width * times, height * times);
-    let pixels = capture((x, y, width, height), (wide, high))?;
+    let large = picture.enlarged(times)?;
     let writer = DataWriter::new()?;
-    writer.WriteBytes(&pixels)?;
+    writer.WriteBytes(large.pixels())?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &writer.DetachBuffer()?,
         BitmapPixelFormat::Bgra8,
-        wide,
-        high,
+        large.width,
+        large.height,
     )?;
     let mut items = Vec::new();
     for line in engine.RecognizeAsync(&bitmap)?.get()?.Lines()? {
@@ -842,55 +874,6 @@ fn join_ideographs(text: &str) -> String {
     };
     let kept = chars.iter().enumerate().filter(keep);
     kept.map(|(_, c)| *c).collect()
-}
-
-/// Pixels as blue, green, red and one more, from the top row down.
-unsafe fn capture(from: (i32, i32, i32, i32), (wide, high): (i32, i32)) -> ComResult<Vec<u8>> {
-    use windows::Win32::Graphics::Gdi::*;
-    let (x, y, width, height) = from;
-    let screen = GetDC(None);
-    let memory = CreateCompatibleDC(screen);
-    let bitmap = CreateCompatibleBitmap(screen, wide, high);
-    let before = SelectObject(memory, bitmap);
-    SetStretchBltMode(memory, HALFTONE);
-    let how = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
-    let copied = StretchBlt(memory, 0, 0, wide, high, screen, x, y, width, height, how);
-    SelectObject(memory, before);
-    if let Err(e) = copied.ok() {
-        let _ = DeleteObject(bitmap);
-        let _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
-        return Err(e);
-    }
-    let mut info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: wide,
-            // Negative: the top row first.
-            biHeight: -high,
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut pixels = vec![0u8; wide as usize * high as usize * 4];
-    let rows = GetDIBits(
-        memory,
-        bitmap,
-        0,
-        high as u32,
-        Some(pixels.as_mut_ptr().cast()),
-        &mut info,
-        DIB_RGB_COLORS,
-    );
-    let _ = DeleteObject(bitmap);
-    let _ = DeleteDC(memory);
-    ReleaseDC(None, screen);
-    match rows {
-        0 => Err(windows::core::Error::from_win32()),
-        _ => Ok(pixels),
-    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod cursor_visibility;
 mod hook;
 mod output;
 mod overlay;
+mod picture;
 mod prefs_window;
 mod prompt_window;
 mod raw_input;
@@ -19,6 +20,7 @@ mod release_state;
 mod screen_read;
 mod self_update;
 mod shm;
+mod taken_sign;
 mod typed_text;
 mod vd_api;
 mod vk;
@@ -60,10 +62,7 @@ const TRAY_ID: &str = "main";
 /// CapsLockX mode is on.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// What programs may do through `clx-do`, as the tray shows it.
-static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed {
-    act: false,
-    read: false,
-});
+static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed::NOTHING);
 static CLX_DO_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
 
 /// Switch tray icon between on (blue) and off (white).
@@ -816,7 +815,7 @@ fn main() {
                             // handler) or re-shows the prefs window.
                             "prefs" => open_prefs_window(),
                             "clx_do_off" => {
-                                let saved = config_store::turn_off_clx_do();
+                                let saved = config_store::turn_off_clx_do(clx_do());
                                 show_clx_do(config_store::clx_do());
                                 if let Err(e) = saved {
                                     tell(format!(

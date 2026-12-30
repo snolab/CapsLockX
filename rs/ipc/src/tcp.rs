@@ -11,6 +11,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::Path;
+use std::time::Duration;
 
 pub(crate) type Stream = TcpStream;
 
@@ -23,6 +24,9 @@ impl Conn for TcpStream {
     }
     fn peer_gone(&self) -> bool {
         false
+    }
+    fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(limit)
     }
 }
 

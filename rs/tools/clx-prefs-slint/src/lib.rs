@@ -10,9 +10,7 @@
 //!
 //! Argv: `clx-prefs-slint [version-footer-text]`
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use serde_json::{json, Value};
 
@@ -25,11 +23,34 @@ fn config_path() -> PathBuf {
         .join("config.json")
 }
 
+/// `Err` if there is a file that cannot be understood. That one must not be replaced: it has
+/// everything the user has set, also the API keys.
+fn read_config() -> Result<Value, String> {
+    let text = match std::fs::read(config_path()) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("The settings file cannot be read: {e}")),
+    };
+    settings_in(&text)
+}
+
+fn settings_in(text: &[u8]) -> Result<Value, String> {
+    if text.trim_ascii().is_empty() {
+        return Ok(json!({}));
+    }
+    let why = match serde_json::from_slice::<Value>(text) {
+        Ok(settings) if settings.is_object() => return Ok(settings),
+        Ok(_) => "these are no settings".into(),
+        Err(e) => e.to_string(),
+    };
+    Err(format!(
+        "The settings file has a mistake in it, so nothing here is saved until you repair it \
+         or move it away: {why}"
+    ))
+}
+
 fn load_config() -> Value {
-    std::fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({}))
+    read_config().unwrap_or_else(|_| json!({}))
 }
 
 fn cfg_bool(v: &Value, k: &str, d: bool) -> bool {
@@ -61,8 +82,21 @@ fn save_config(cfg: &Value) {
     signal_config_changed();
 }
 
-/// What programs may do through clx-do.
-const CLX_DO: [&str; 2] = ["clx_do_act", "clx_do_read"];
+/// What programs may do through clx-do, as `capslockx_core::access` names it.
+const CLX_DO: [&str; 4] = [
+    "clx_do_act",
+    "clx_do_read",
+    "clx_do_capture",
+    "clx_do_whole_screen",
+];
+
+fn show_clx_do(win: &PrefsWindow, cfg: &Value) {
+    let [act, read, capture, outside] = CLX_DO.map(|key| cfg_bool(cfg, key, false));
+    win.set_clx_do_act(act);
+    win.set_clx_do_read(read);
+    win.set_clx_do_capture(capture);
+    win.set_clx_do_whole_screen(outside);
+}
 
 /// Poke the running CLX to reload config.json live (matches
 /// `SharedState::signal_config_changed` in the Windows adapter).
@@ -118,11 +152,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .cloned()
         .unwrap_or_else(|| default_version_line(&clx_exe));
 
-    let cfg = Rc::new(RefCell::new(load_config()));
     let win = PrefsWindow::new()?;
 
     {
-        let c = cfg.borrow();
+        let c = load_config();
         win.set_use_capslock(cfg_bool(&c, "use_capslock", true));
         win.set_use_space(cfg_bool(&c, "use_space", true));
         win.set_use_insert(cfg_bool(&c, "use_insert", false));
@@ -132,8 +165,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         win.set_mouse_speed(cfg_f32(&c, "mouse_speed", 5900.0));
         win.set_scroll_speed(cfg_f32(&c, "scroll_speed", 1500.0));
         win.set_window_arrange_side_by_side(cfg_bool(&c, "window_arrange_side_by_side", false));
-        win.set_clx_do_act(cfg_bool(&c, "clx_do_act", false));
-        win.set_clx_do_read(cfg_bool(&c, "clx_do_read", false));
+        show_clx_do(&win, &c);
     }
 
     // About: which build this is and where it lives, so it's obvious when prefs
@@ -174,11 +206,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     // Auto-apply on any change: fold the UI state back into the (preserved)
     // config object and write + signal.
     {
-        let cfg = cfg.clone();
         let win_weak = win.as_weak();
         win.on_changed(move || {
             let Some(w) = win_weak.upgrade() else { return };
-            let mut c = cfg.borrow_mut();
+            // Else the window says why nothing is saved.
+            let Ok(mut c) = read_config() else { return };
             c["use_capslock"] = json!(w.get_use_capslock());
             c["use_space"] = json!(w.get_use_space());
             c["use_insert"] = json!(w.get_use_insert());
@@ -188,24 +220,18 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             c["mouse_speed"] = json!(w.get_mouse_speed() as f64);
             c["scroll_speed"] = json!(w.get_scroll_speed() as f64);
             c["window_arrange_side_by_side"] = json!(w.get_window_arrange_side_by_side());
-            // These are saved below, each by itself. What the file says now stays, or this
-            // would bring back what was turned off in the tray a moment ago.
-            let latest = load_config();
-            for key in CLX_DO {
-                c[key] = json!(cfg_bool(&latest, key, false));
-            }
+            // What programs may do is saved below, each by itself, and stays here as the file
+            // says it now. Else this would bring back what was turned off in the tray.
             save_config(&c);
         });
     }
-    {
-        let cfg = cfg.clone();
-        win.on_clx_do_toggled(move |key, on| {
-            let mut latest = load_config();
-            latest[key.as_str()] = json!(on);
-            save_config(&latest);
-            *cfg.borrow_mut() = latest;
-        });
-    }
+    win.on_clx_do_toggled(|key, on| {
+        let Ok(mut latest) = read_config() else {
+            return;
+        };
+        latest[key.as_str()] = json!(on);
+        save_config(&latest);
+    });
 
     // Toggling autostart can raise a UAC prompt, so drive the checkbox from what
     // the system actually ends up as rather than from what was requested.
@@ -229,25 +255,19 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let arrange_timer = slint::Timer::default();
     {
         let weak = win.as_weak();
-        let cfg = Rc::clone(&cfg);
         arrange_timer.start(
             slint::TimerMode::Repeated,
             std::time::Duration::from_millis(500),
             move || {
                 if let Some(w) = weak.upgrade() {
-                    let latest = load_config();
+                    let (latest, problem) = match read_config() {
+                        Ok(latest) => (latest, String::new()),
+                        Err(why) => (json!({}), why),
+                    };
                     let side_by_side = cfg_bool(&latest, "window_arrange_side_by_side", false);
                     w.set_window_arrange_side_by_side(side_by_side);
-                    let act = cfg_bool(&latest, "clx_do_act", false);
-                    let read = cfg_bool(&latest, "clx_do_read", false);
-                    w.set_clx_do_act(act);
-                    w.set_clx_do_read(read);
-                    // Keep the in-memory copy in step, or the next save would write
-                    // back the stale value and undo the gesture.
-                    let mut cfg = cfg.borrow_mut();
-                    cfg["window_arrange_side_by_side"] = json!(side_by_side);
-                    cfg["clx_do_act"] = json!(act);
-                    cfg["clx_do_read"] = json!(read);
+                    show_clx_do(&w, &latest);
+                    w.set_problem(problem.into());
                 }
             },
         );
@@ -358,5 +378,22 @@ fn autostart_hint() -> String {
             clx_autostart::TASK_NAME
         ),
         Err(_) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_a_mistake_is_not_replaced() {
+        for nothing_yet in ["", " \r\n", "{}"] {
+            assert_eq!(settings_in(nothing_yet.as_bytes()), Ok(json!({})));
+        }
+        let kept = settings_in(br#"{"gemini_api_key":"abc","x":[1]}"#).unwrap();
+        assert_eq!(kept["gemini_api_key"], "abc");
+        for damaged in ["{\"a\":1,}", "{\"a\":1", "[1]", "\u{feff}{}"] {
+            assert!(settings_in(damaged.as_bytes()).is_err(), "{damaged}");
+        }
     }
 }

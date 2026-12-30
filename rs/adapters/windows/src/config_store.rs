@@ -1,9 +1,12 @@
 /// Persistent configuration – reads/writes %APPDATA%\CapsLockX\config.json.
-use capslockx_core::access::{self, Allowed, TurnedOff};
+use capslockx_core::access::{Allowed, TurnedOff};
 use capslockx_core::{ClxConfig, SpeedConfig};
 use serde::{Deserialize, Serialize};
 
+/// What a file does not have is as in `default()`: it can hold no more than the one thing that
+/// somebody has changed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FullConfig {
     pub use_capslock: bool,
     pub use_space: bool,
@@ -23,12 +26,6 @@ pub struct FullConfig {
     pub scroll_speed: f64,
     #[serde(default)]
     pub request_admin: bool,
-    /// What programs may do through `clx-do`, see `capslockx_core::access`. `save` leaves
-    /// them as they are in the file.
-    #[serde(default)]
-    pub clx_do_act: bool,
-    #[serde(default)]
-    pub clx_do_read: bool,
     /// Auto-upgrade (git pull --ff-only) + rebuild on startup when running from
     /// a local git checkout and the binary is behind HEAD. See self_update.rs.
     #[serde(default = "default_auto_rebuild")]
@@ -63,6 +60,10 @@ pub struct FullConfig {
     /// Brainstorm local model tag (e.g. "qwen2.5:7b"). Empty = auto-recommend.
     #[serde(default)]
     pub local_model: String,
+    /// What this version does not know, and what programs may do through `clx-do`, see
+    /// `capslockx_core::access`. `save` leaves the latter as it is in the file.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_edit_speed() -> f64 {
@@ -100,8 +101,6 @@ impl Default for FullConfig {
             mouse_speed: 5900.0,
             scroll_speed: 1600.0,
             request_admin: false,
-            clx_do_act: false,
-            clx_do_read: false,
             auto_rebuild: true,
             stt_engine: "sherpa".to_string(),
             gemini_api_key: String::new(),
@@ -115,6 +114,7 @@ impl Default for FullConfig {
             stt_polish_chain: default_stt_polish_chain(),
             prefer_local: true,
             local_model: String::new(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -135,8 +135,6 @@ impl FullConfig {
             mouse_speed: cfg.speed.mouse_speed,
             scroll_speed: cfg.speed.scroll_speed,
             request_admin: false,
-            clx_do_act: false, // not in ClxConfig, and neither is the next
-            clx_do_read: false,
             auto_rebuild: true,
             stt_engine: cfg.stt_engine.clone(),
             gemini_api_key: cfg.gemini_api_key.clone(),
@@ -150,6 +148,7 @@ impl FullConfig {
             stt_polish_chain: cfg.stt_polish_chain.clone(),
             prefer_local: cfg.prefer_local,
             local_model: cfg.local_model.clone(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -222,13 +221,22 @@ pub fn clx_do() -> Allowed {
 }
 
 /// Do not let programs do anything any more. If the file cannot be changed, this counts
-/// until clx ends.
-pub fn turn_off_clx_do() -> std::io::Result<()> {
-    let saved = change_clx_do(&[(access::ACT, false), (access::READ, false)]);
+/// until clx ends. `shown` is what the menu said until now.
+pub fn turn_off_clx_do(shown: Allowed) -> std::io::Result<()> {
+    let saved = change_clx_do(&Allowed::NOTHING.switches());
     if saved.is_err() {
-        TURNED_OFF.although(Allowed::from_settings(&config_path()));
+        TURNED_OFF.although(Allowed::from_settings(&config_path()).unwrap_or(shown));
     }
     saved
+}
+
+/// All settings for a page that shows them, with what programs may do now.
+pub fn load_to_show() -> FullConfig {
+    let mut cfg = load();
+    for (key, on) in clx_do().switches() {
+        cfg.extra.insert(key.into(), on.into());
+    }
+    cfg
 }
 
 /// Change what programs may do. The rest of the file stays as it is.
@@ -291,21 +299,35 @@ pub fn load() -> FullConfig {
     }
 }
 
-pub fn save(cfg: &FullConfig) {
+/// A file with a mistake in it stays: [`load`] has given the defaults for it, and with them
+/// every setting and every API key of the user would be gone.
+pub fn save(cfg: &FullConfig) -> Result<(), String> {
+    let failed = |why: String| {
+        eprintln!("[CLX] config not saved: {why}");
+        Err(why)
+    };
+    match std::fs::read(config_path()) {
+        Ok(text) if !text.trim_ascii().is_empty() => {
+            if let Err(e) = serde_json::from_slice::<FullConfig>(&text) {
+                return failed(format!("config.json has a mistake in it: {e}"));
+            }
+        }
+        _ => {}
+    }
     let mut cfg = cfg.clone();
-    // Whoever calls this does not show these two, and may have loaded them long ago.
-    // Meanwhile the user can have turned them off in the menu.
-    let now = clx_do();
-    (cfg.clx_do_act, cfg.clx_do_read) = (now.act, now.read);
+    // Whoever calls this does not show these, and may have loaded them long ago. Meanwhile
+    // the user can have turned them off in the menu.
+    for (key, on) in clx_do().switches() {
+        cfg.extra.insert(key.into(), on.into());
+    }
     let path = config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-        if let Err(e) = replace_file(&path, &json) {
-            eprintln!("[CLX] config not saved: {e}");
-        }
-    }
+    let saved = serde_json::to_string_pretty(&cfg)
+        .map_err(std::io::Error::from)
+        .and_then(|json| replace_file(&path, &json));
+    saved.or_else(|e| failed(e.to_string()))
 }
 
 /// Where the user's gesture bindings live: `%APPDATA%\CapsLockX\bindings.clx`.
