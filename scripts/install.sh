@@ -43,7 +43,7 @@ if [ "$OS" = "Darwin" ]; then
     ditto -x -k "$TMP/package" "$TMP/new"
     as_owner "${APP%/*}" rm -rf "$APP"
     as_owner "${APP%/*}" mv "$TMP/new/CapsLockX.app" "$APP"
-    # Not a link: clx finds its libraries and skills from its own place in the app.
+    # Not a link: clx finds its libraries and helpers from its own place in the app.
     printf '#!/bin/bash\nexec "%s/Contents/MacOS/clx" "$@"\n' "$APP" >"$TMP/clx"
     ln -s "$APP/Contents/MacOS/clx-do" "$TMP/clx-do"
 else

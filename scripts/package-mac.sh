@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build a self-contained, signed CapsLockX.app and release artifacts (.pkg + .zip).
 #
-# The bundle is relocatable: helper binaries and skills travel inside it, and the
+# The bundle is relocatable: helper binaries travel inside it, and the
 # tray icon is compiled into the binary. The result can be dropped in
 # /Applications, installed via the .pkg, or unzipped anywhere.
 #
@@ -65,7 +65,7 @@ export CXXFLAGS="${CXXFLAGS:-} $C_FLAGS"
 if [ "$NO_BUILD" -eq 0 ]; then
     echo "[pkg] building release binaries (--features full, path-remapped)…"
     ( cd rs && cargo build -p capslockx-macos --release --features full \
-        --bin capslockx --bin clx-agent --bin clx-prompt --bin clx-media )
+        --bin capslockx --bin clx-prompt --bin clx-media )
     ( cd rs && cargo build -p clx-ipc --release --bin clx-do )
 fi
 
@@ -153,21 +153,17 @@ rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"  # not valid icons
 # ── 3. Assemble the bundle ───────────────────────────────────────────────────
 echo "[pkg] assembling $APP_NAME.app…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/skills"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/CapsLockX.icns"
 
 # Main binary is named `clx` so the daemon's `pgrep -x clx` dedup keeps working.
 copy_program "$TARGET/capslockx" "$APP/Contents/MacOS/clx"
-for b in clx-agent clx-prompt clx-media; do
+for b in clx-prompt clx-media; do
     [ -x "$TARGET/$b" ] && copy_program "$TARGET/$b" "$APP/Contents/MacOS/$b"
 done
 [ -x "$OCR_BIN" ] && copy_program "$OCR_BIN" "$APP/Contents/MacOS/clx-ocr"
 add_clx_do "$APP/Contents/MacOS"
-
-# Skills (agent system prompt) — read-only, resolved via ../skills from the exe. Taken from
-# the last commit: an editor or the Finder may have left something private in the folder.
-git archive HEAD skills | tar -xf - -C "$APP/Contents"
 
 # ── 4. Does it start on another Mac? ─────────────────────────────────────────
 CLX="$APP/Contents/MacOS/clx"
@@ -191,14 +187,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>CapsLockX uses the microphone for push-to-talk voice input.</string>
-    <key>NSAppleEventsUsageDescription</key><string>CapsLockX uses Apple Events to read the accessibility tree for its agent.</string>
+    <key>NSAppleEventsUsageDescription</key><string>CapsLockX uses Apple Events to switch between light and dark, and to tell voice input and its chat what is in the window in front.</string>
 </dict>
 </plist>
 PLIST
 
 # ── 6. Codesign inside-out (stable identifier ⇒ permissions persist) ─────────
 echo "[pkg] codesigning…"
-for b in clx-agent clx-prompt clx-media clx-ocr; do
+for b in clx-prompt clx-media clx-ocr; do
     [ -e "$APP/Contents/MacOS/$b" ] && \
         codesign -s - --force --timestamp=none --identifier "$APP_ID.$b" "$APP/Contents/MacOS/$b"
 done

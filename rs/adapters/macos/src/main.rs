@@ -7,7 +7,6 @@
 //!   System Settings → Privacy & Security → Accessibility
 
 #[cfg(target_os = "macos")]
-mod agent_cmd;
 mod agents;
 #[cfg(target_os = "macos")]
 mod audio_tap;
@@ -34,11 +33,7 @@ mod launch_at_login;
 #[cfg(target_os = "macos")]
 mod marked_icon;
 #[cfg(target_os = "macos")]
-mod sign;
-#[cfg(target_os = "macos")]
 mod mic_mode;
-#[cfg(target_os = "macos")]
-mod observe_cmd;
 #[cfg(target_os = "macos")]
 mod ocr_cmd;
 #[cfg(target_os = "macos")]
@@ -51,6 +46,8 @@ mod permission;
 mod screen_read;
 #[cfg(target_os = "macos")]
 mod setup;
+#[cfg(target_os = "macos")]
+mod sign;
 #[cfg(target_os = "macos")]
 mod spaces;
 #[cfg(target_os = "macos")]
@@ -67,13 +64,18 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(|s| s.as_str()) {
-        Some("agent") => {
-            agent_cmd::main(&args[2..]);
-            return;
-        }
-        Some("dino") => {
-            agent_cmd::main(&["dino".to_string()]);
-            return;
+        // For whoever still has them in a script.
+        Some("agent" | "dino" | "observe") => {
+            eprintln!(
+                "\
+clx has no agent of its own any more. It works together with yours: press CapsLock+M, or
+Space+M, and give your agent the text that is shown there. For scripts there is clx-do:
+
+  clx agent --tree     clx-do find
+  clx agent --exec     clx-do -                    its lines: clx-do --help
+  clx observe          clx-do 'capture to \"a.png\"'"
+            );
+            std::process::exit(64);
         }
         // Run a plugin: spawn it and perform whatever effects it writes to
         // stdout. The same contract as on Windows — any program that can print a
@@ -102,10 +104,6 @@ fn main() {
         // a binary small enough to start instantly.
         Some("do") => std::process::exit(clx_ipc::cli("clx do", &args[2..])),
         Some("run") => std::process::exit(clx_ipc::cli_run("clx run", &args[2..])),
-        Some("observe") => {
-            observe_cmd::main(&args[2..].to_vec());
-            return;
-        }
         Some("ocr") => {
             ocr_cmd::main(&args[2..]);
             return;
@@ -126,8 +124,6 @@ USAGE:
   clx ocr [--text]            the texts on the screen, as JSON or as plain text
   clx ocr --region x,y,w,h    the same for a part of the screen
   clx spaces                  the desktops as CapsLockX sees them
-  clx agent \"task\"            let a cloud AI do a task; needs a Gemini key
-  clx observe                 let a cloud AI describe the screen; needs a Gemini key
   clx --version
 
 {}
@@ -135,7 +131,8 @@ USAGE:
 KEYS, while you hold CapsLock or Space:
   H J K L      cursor             W A S D     mouse
   V            voice input        1-9, 0      virtual desktops
-  B            ask an AI          /           all keys
+  B            ask an AI          M           call your agent, or connect one
+  /            all keys
 ",
                 clx_ipc::ABOUT
             );

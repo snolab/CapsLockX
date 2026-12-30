@@ -986,7 +986,6 @@ dependencies = [
  "once_cell",
  "serde",
  "serde_json",
- "ureq",
 ]
 
 [[package]]
