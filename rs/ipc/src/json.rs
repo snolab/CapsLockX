@@ -1,6 +1,7 @@
-//! Just enough JSON to read what `? tree` answers, because this crate has no
-//! dependencies.
+//! Just enough JSON to read what `? tree` answers and to write what `--json` does,
+//! because this crate has no dependencies.
 
+use std::fmt::{Display, Write as _};
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -147,4 +148,77 @@ fn string(input: &mut Input) -> Option<String> {
 
 fn hex(input: &mut Input) -> Option<u32> {
     (0..4).try_fold(0, |code, _| Some(code * 16 + input.next()?.to_digit(16)?))
+}
+
+/// An object, written field by field.
+pub struct Object(String);
+
+impl Object {
+    pub fn new() -> Self {
+        Self("{".into())
+    }
+
+    /// `value` is JSON already.
+    pub fn raw(mut self, key: &str, value: impl Display) -> Self {
+        let comma = if self.0.len() > 1 { "," } else { "" };
+        let _ = write!(self.0, "{comma}\"{key}\":{value}");
+        self
+    }
+
+    pub fn text(self, key: &str, value: &str) -> Self {
+        self.raw(key, as_text(value))
+    }
+
+    /// Only if there is something to say.
+    pub fn flag(self, key: &str, is: bool) -> Self {
+        match is {
+            true => self.raw(key, true),
+            false => self,
+        }
+    }
+
+    pub fn end(mut self) -> String {
+        self.0.push('}');
+        self.0
+    }
+}
+
+pub fn list(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(","))
+}
+
+/// U+2028, U+2029 and U+0085 end a line for some readers.
+fn may_end_a_line(c: char) -> bool {
+    c > '~' && c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// JSON from elsewhere. Outside of texts such characters are not allowed in it anyway.
+pub fn one_line(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match may_end_a_line(c) {
+            true => write!(out, "\\u{:04x}", c as u32).unwrap_or_default(),
+            false => out.push(c),
+        }
+    }
+    out
+}
+
+/// In quotes, on one line.
+pub fn as_text(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() || may_end_a_line(c) => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

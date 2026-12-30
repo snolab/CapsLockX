@@ -5,9 +5,9 @@
 //! line, in order, then closes:
 //!
 //! ```text
-//! ok              done
-//! ok <data>       done, and here is the answer
-//! err <reason>    not done
+//! ok                     done
+//! ok <data>              done, and here is the answer
+//! err <code>: <reason>   not done, see [`Code`]
 //! ```
 //!
 //! This crate knows nothing about what the lines mean; the daemon supplies a
@@ -19,8 +19,10 @@
 //! | Unix | Unix socket, `nc -U` works | the user: directory is 0700, socket 0600 |
 //! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file: the user, or only administrators when clx is elevated |
 
+mod answers;
 mod client;
 mod clock;
+mod code;
 mod endpoint;
 #[cfg(target_os = "macos")]
 mod hud;
@@ -41,7 +43,8 @@ mod web;
 #[cfg(windows)]
 mod windows;
 
-pub use client::{cli, cli_run};
+pub use client::{cli, cli_run, ABOUT};
+pub use code::Code;
 pub use endpoint::Endpoint;
 pub use server::{serve, serve_at};
 
@@ -49,6 +52,10 @@ pub use server::{serve, serve_at};
 use tcp as transport;
 #[cfg(unix)]
 use unix as transport;
+
+/// Of the language, as `? caps` tells it. It gets a number once agents have worked with it
+/// for a while, and then nothing in it changes its meaning any more.
+pub const LANGUAGE: &str = "draft";
 
 use std::io::{self, Read, Write};
 

@@ -129,11 +129,7 @@ thread_local! {
 fn prompt() -> io::Result<Prompt> {
     let link = Link::new(Page::connect()?)?;
     let (out, err) = (Box::leak(Box::new(Out(1))), Box::leak(Box::new(Out(2))));
-    Ok(Repl::new(
-        Run::new(link, out, err, "clx-do"),
-        None,
-        Page::connect,
-    ))
+    Ok(Repl::new(Run::new(link, out, err, "clx-do"), Page::connect))
 }
 
 /// Room for a text of the page. The next call with it takes it back.

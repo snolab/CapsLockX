@@ -1,7 +1,7 @@
 //! The daemon's side: accept, read lines, answer each one.
 
 use crate::transport::{Listener, Stream};
-use crate::{Conn, Endpoint, Peer};
+use crate::{Code, Conn, Endpoint, Peer};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::thread;
@@ -73,7 +73,7 @@ where
     if let Some(token) = token {
         read_line(&mut input, &mut line)?;
         if line.strip_prefix(b"auth ") != Some(token.as_bytes()) {
-            return out.write_all(b"err not authorised\n");
+            return out.write_all(b"err no_permission: not authorised, the token is wrong\n");
         }
         input.get_ref().no_timeout()?;
     }
@@ -84,7 +84,7 @@ where
             Err(_) => {
                 // The handler has to know that a line failed, not what was in it.
                 let _ = handler("\u{fffd}");
-                Err("line is not UTF-8".into())
+                Err(Code::BadLine.because("line is not UTF-8"))
             }
         };
         // One write per answer: the client may be waiting on this line while

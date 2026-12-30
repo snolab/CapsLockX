@@ -17,6 +17,8 @@ const MOST_DEPTH: usize = 50;
 pub struct Step {
     /// Counted from 1.
     pub line: usize,
+    /// The line of its `end`, if it is a block.
+    pub last: usize,
     pub text: String,
     pub what: What,
 }
@@ -65,9 +67,17 @@ pub enum What {
         patience: Duration,
     },
     /// `k` with a text that clx does not know how to read.
-    Keys(Text),
+    /// `k` or `retype`, with a text that is put together first.
+    Keys(&'static str, Text),
     /// `mode=human kbd=laptop`, for this script only.
     Mode(String),
+}
+
+impl Step {
+    /// An empty line or a comment.
+    pub fn is_remark(&self) -> bool {
+        self.text.is_empty() || self.text.starts_with('#')
+    }
 }
 
 pub type Variables = HashMap<String, String>;
@@ -141,6 +151,8 @@ pub struct Target {
 pub enum State {
     On,
     Off,
+    /// Of a checkbox that stands for several things: some are on.
+    Mixed,
     Ascending,
     Descending,
     Enabled,
@@ -317,6 +329,7 @@ impl fmt::Display for State {
         match self {
             State::On => write!(f, "on"),
             State::Off => write!(f, "off"),
+            State::Mixed => write!(f, "mixed"),
             State::Ascending => write!(f, "ascending"),
             State::Descending => write!(f, "descending"),
             State::Enabled => write!(f, "enabled"),
@@ -568,6 +581,7 @@ fn state(word: &str) -> Option<State> {
     Some(match word {
         "on" => State::On,
         "off" => State::Off,
+        "mixed" => State::Mixed,
         "ascending" => State::Ascending,
         "descending" => State::Descending,
         "enabled" => State::Enabled,
@@ -642,7 +656,8 @@ pub fn duration(word: &str) -> Option<Duration> {
 /// Puts lines together to steps.
 #[derive(Default)]
 pub struct Parser {
-    line: usize,
+    /// How many there were.
+    pub line: usize,
     open: Vec<Open>,
     /// A word that nobody knows is a mistake, not a line for clx to refuse later.
     pub picky: bool,
@@ -685,8 +700,10 @@ impl Parser {
         let line = self.line;
         let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
         let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        // Some programs on Windows write this mark in front of the first line.
+        let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
         let text = String::from_utf8_lossy(bytes);
-        let text = text.trim_start_matches('\u{feff}').trim().to_owned();
+        let text = text.trim().to_owned();
         let mistake = |why: String| Mistake {
             line,
             text: text.clone(),
@@ -694,6 +711,7 @@ impl Parser {
         };
         let step = |what| Step {
             line,
+            last: line,
             text: text.clone(),
             what,
         };
@@ -722,7 +740,11 @@ impl Parser {
                 let verb = text.split_whitespace().next().unwrap_or_default();
                 let known = verb.is_empty() || verb.starts_with(['#', '?']);
                 if self.picky && !known && !FOR_CLX.contains(&verb) {
-                    return Err(mistake(format!("`{verb}` is no line that clx-do knows")));
+                    let instead = instead(verb).map(|line| format!("; write {line}"));
+                    return Err(mistake(format!(
+                        "`{verb}` is no line that clx-do knows{}",
+                        instead.unwrap_or_default()
+                    )));
                 }
                 step(What::Send(bytes.to_vec()))
             }
@@ -745,7 +767,10 @@ impl Parser {
                 _ => return Err(mistake("`else` without an open `if`".into())),
             },
             Some(Line::End) => match self.open.pop() {
-                Some(open) => open.step,
+                Some(open) => Step {
+                    last: line,
+                    ..open.step
+                },
                 None => return Err(mistake("`end` without an open `if` or `repeat`".into())),
             },
         };
@@ -784,26 +809,32 @@ impl Parser {
 }
 
 /// The lines that clx performs, as in `core/src/effects.rs`.
-const FOR_CLX: [&str; 18] = [
-    "k",
-    "retype",
-    "commit",
-    "m",
-    "hover",
-    "md",
-    "mu",
-    "drag",
-    "click",
-    "dbl",
-    "scroll",
-    "w",
-    "cfg",
-    "wf",
-    "mark",
-    "scan",
-    "scan_stop",
-    "S",
+pub(crate) const FOR_CLX: [&str; 13] = [
+    "k", "retype", "commit", "m", "hover", "md", "mu", "drag", "click", "dbl", "scroll", "w", "cfg",
 ];
+
+/// What to write for a word that `clx agent` had, or that another tool has.
+fn instead(word: &str) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "wf" | "wait_for" | "waituntil" => "`wait text \"Done\" 5s`",
+        "press" | "key" | "keys" | "tap" | "hotkey" | "send" | "enter" | "tab" | "escape" => {
+            "`k enter`, or `k c-c` for Ctrl+C"
+        }
+        "write" | "input" | "text" => "`k \"text\"`, or `fill inputbox \"Name\" with \"text\"`",
+        "sleep" | "pause" | "delay" => "`w 500ms`",
+        "move" | "mouse" | "mousemove" => "`m 400 300`",
+        "doubleclick" | "dblclick" => "`click button \"Name\" x2`",
+        "rightclick" => "`click button \"Name\" r`",
+        "tree" | "snapshot" | "list" | "elements" => "`find`",
+        "ocr" => "`? ocr`",
+        "echo" | "say" | "log" => "`print \"text\"`",
+        "expect" | "check" => "`assert button \"Name\"`",
+        "set" | "var" => "`let $name = \"text\"`",
+        "while" | "for" | "loop" => "`repeat 3 until text \"Done\"`, some lines and `end`",
+        "resume" => "nothing: only `clx-do --json -` goes on after a failure",
+        _ => return None,
+    })
+}
 
 /// `mode=human kbd=laptop`, for this script only. `None` if it is no such line.
 pub fn settings(line: &str) -> Option<Result<String, String>> {
@@ -856,7 +887,7 @@ fn read(line: &str) -> Result<Option<Line>, String> {
     if let Some(settings) = settings(line) {
         return Ok(Some(Line::Step(What::Mode(settings?))));
     }
-    if verb == "k" {
+    if let Some(verb) = ["k", "retype"].into_iter().find(|v| *v == verb) {
         // clx reads `k "text"` itself, but knows no variables and no 'text'.
         let single = rest.trim_start().starts_with('\'');
         let names_one = || rest.split_whitespace().any(|word| variable(word).is_some());
@@ -872,9 +903,9 @@ fn read(line: &str) -> Result<Option<Line>, String> {
             return Ok(None);
         }
         let mut words = Words(tokens.into_iter().peekable());
-        let text = words.text("k")?;
+        let text = words.text(verb)?;
         words.end()?;
-        return Ok(Some(Line::Step(What::Keys(text))));
+        return Ok(Some(Line::Step(What::Keys(verb, text))));
     }
     if !known.contains(&verb) {
         return Ok(None);

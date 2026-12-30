@@ -6,14 +6,20 @@ usage:
   clx-do -               lines from stdin as they arrive (default when piped)
   clx-do -i              a prompt: try one line after the other, see below
   The lines are the same in all of them. A line that starts with # is a comment.
+  clx-do --json ...                      results for a program, see below
+  clx-do --skill                         a short guide to give to an AI agent
   clx-do --let name=value ...            a variable for the script, see below
   clx-do --mode human ...                like a hand, for this script only, see below
   clx-do --hud "text" -- <command>...    show a "hands off" panel meanwhile, see below
 
 needs:
-  macOS or Windows, and "Let clx-do read the screen" in the CapsLockX preferences,
-  for every line that names an element, app or window. `clx-do '? ping'` tells the
-  version of the clx that runs. States (on, ascending, focused, …), `fill`, `type`, `read`,
+  Two switches in the CapsLockX preferences, off until the user turns them on:
+    "Let clx-do type and click"      for keys, the pointer, `click`, `fill`, `type`
+    "Let clx-do read the screen"     for every line that names an element, app or window
+  They count at once, without a restart. `clx-do '? caps'` tells what works here and what
+  is allowed now. Linux has only `k`, `m +10 -5`, `click`, `md`, `mu`, `scroll` and `w` yet,
+  and no preferences: there `clx --help` tells how to switch it on. `clx-do '? ping'` tells
+  the version of the clx that runs. States (on, ascending, focused, …), `fill`, `type`, `read`,
   `click all` with several matches, and `mode=human` as a line need a clx that is as new as this
   clx-do: `clx-do '? tree'` then has "states":true. With an older one that line fails,
   and does nothing.
@@ -103,8 +109,9 @@ variables:
 
 conditions, each also with `not` in front:
   ELEMENT                it is there
-  ELEMENT state          state: on  off  ascending  descending  enabled  disabled
-                         focused  value "text". Only here, not after click or fill.
+  ELEMENT state          state: on  off  mixed  ascending  descending  enabled
+                         disabled  focused  value "text". Only here, not after click or
+                         fill. `mixed` is a checkbox that is neither on nor off
                          If it is not there, that is
                          an error, except for `wait`, which goes on waiting
   app "name"             window "title"    what is in front; * works here too
@@ -154,6 +161,32 @@ examples:
     type $price into inputbox "Note"
   end
 
+for programs and agents:
+  clx-do --json 'click button "Save" 5s'
+      {"line":1,"ok":true,"ms":412,"elements":[{"role":"Button","name":"Save","x":803,
+      "y":214,"frame":[763,202,80,24]}]}
+      One object for each statement, on one line of stdout. Nothing goes to stderr. A block
+      is one statement, and `line` is that of its `end`. The first failure ends the script,
+      and has a `code`:
+      {"line":2,"ok":false,"code":"timeout","cause":"not_found","why":"waited 5s …","ms":5003}
+  clx-do --json -f steps.clx             the same for a file
+  clx-do --json -                        the same line by line: write a line, read an object
+      Here every line gets exactly one, also a comment, and a line within a block, which has
+      "open":true because it runs at its `end`. After a failure nothing more is done, and
+      each line is answered with the code `skipped`, until the line `resume`. That also
+      forgets an open block.
+
+  x and y are the middle, as `m` takes them, frame is x, y, width and height. Further
+  fields, only where there is something to say: `elements` found, clicked, filled or read,
+  also those before a failure; `value` of `read`; `data`, what a `?` line answered; `out`,
+  what was printed; `app` and `window` after `find` alone; `partial`, if not all of the
+  window was read; `at`, the line within a block that failed. For a block there are only
+  `out` and `at`, so `print` in it what you want to know.
+  Codes: not_found  ambiguous  unclear  no_window  timeout  not_true  disabled  covered
+         refused  no_effect  interrupted  locked  not_allowed  no_permission
+         not_supported  bad_line  skipped  not_running  lost  failed
+  `clx-do --skill` tells what to do about each of them.
+
 while a person is at the computer:
   clx-do --hud "sorting the list" -- ./test.sh
   clx-do --hud "sorting the list" -f sort.clx
@@ -194,24 +227,30 @@ like a hand:
 keys and pointer, without a look at the window:
   k enter   k c-c   k "text"     tap a key, a combo, or type where the focus is
                                  c ctrl, s shift, a alt, w cmd or win: k c-s-t
-  m 400 300   m +10 -5           move the pointer: absolute, relative
-  click   click r x2   scroll down 3
+  retype "text"                  change what the last `k "text"` typed into this; also
+                                 with 'single' quotes and with $variables
+  commit                         and from here on `retype` starts anew
+  m 400 300   m +10 -5           move the pointer: absolute, relative. `hover` is the same
+  click   click r x2   dbl       click where the pointer is
+  scroll down 3
   drag 10 20 -> 300 20           press, move, release
   md   mu                        button down and up, with some `m` in between
   w 100ms                        only pause; `wait` is for conditions
-  ? pos   ? ping                 pointer position, daemon version
+  ? caps                         what works here and what is allowed, as JSON
+  ? pos   ? mode   ? ping        pointer position, mode, version of clx
   ? tree                         what `find` reads, as JSON
   ? ocr   ? ocr 0 0 800 600      texts seen in the front window, or in a region
 
 when something fails:
-  stderr says which line, why, and what is there instead. From the first find,
-  click ELEMENT, type, wait, assert, if, repeat or fail on, a failed line ends the
-  script. Before that, and in scripts without them, the next line is still done.
+  stderr says which line, why, and what is there instead. The first failure ends a
+  script from the arguments or from a file. Of lines on stdin the next is still done,
+  until the first line that looks at the window: find, click ELEMENT, type, wait,
+  assert, if, repeat or fail. From there on, a failure ends it too, and with --json always.
   With -f and with arguments, unknown words and mistakes in the lines about elements
   are found before anything runs. A wrong key or point, as in `k entr`, is found by
   clx when it gets there.
 
-exit status:
+exit status, with --json that of the first failure:
   0 all ok    1 something failed    2 clx is not running
   3 time or tries ran out: `wait`, `repeat … until`, or a click or fill with a time
   64 not written correctly
@@ -227,6 +266,7 @@ on Windows:
   WindowButton, and are found only with it: click windowbutton "Close".
   After `--hud "text" --` comes a program. For a script name what runs it:
       -- powershell -File test.ps1          -- cmd /c test.cmd
+  PowerShell replaces $name in "double" quotes. Put lines with a $ into a file (-f).
 
 One look at a window takes 0.1 to 1 second, at most 2. If `find` shows the frame of a
 browser but nothing of the page, the browser keeps the page to itself: switch it on
