@@ -11,6 +11,8 @@ clx-do -f demo.clx                      # a file of lines
 echo 'k "water bottle\n"' | clx-do      # stdin, performed as it arrives
 clx-do '? pos'                          # prints: 400 300
 clx-do -i                               # a prompt, goes on after a mistake
+clx-do --json -                         # for programs: a line in, a JSON object out
+clx-do --skill                          # a short guide to give to an AI agent
 ```
 
 `clx do …` and `clx run <file>` do the same from the main binary, which is
@@ -24,8 +26,70 @@ larger and slower to start.
 | 3 | the time of a `wait`, `click … 5s` or `fill … 5s`, or the tries of a `repeat … until`, ran out |
 | 64 | bad usage, or a line is not written correctly |
 
-A failed line does not stop the ones after it, except in a drag and in a script
-that works with elements, see below.
+The first failure ends a script from the arguments or from a file. Of lines on
+stdin the next is still done, until the first line that works with elements, see
+below. With `--json` a failure always ends it.
+
+## What programs may do
+
+Nothing, until you allow it. There are two switches, in the preferences under
+**Agents and scripts** and in the setup window of the Mac:
+
+| Switch | In the settings file | For |
+|---|---|---|
+| **Let clx-do type and click** | `clx_do_act` | `k`, `m`, `click`, `drag`, `scroll`, `fill`, `type`, … |
+| **Let clx-do read the screen** | `clx_do_read` | every line that names an element, app or window; `? tree`, `? ocr` |
+
+A change counts at once, also in the middle of a line: a long text or a slow movement
+stops. While a switch is on, the icon of CapsLockX has an orange dot, and its menu can
+turn both off. `clx-do '? caps'` tells what works on this system and what is allowed.
+
+While the screen is locked, or an administrator prompt of Windows is open, clx neither
+types nor reads for a program: the keys would go into the password field. On Linux it
+does not notice a locked screen.
+
+Linux has no preferences yet. Put `{"clx_do_act": true}` into the file
+`~/.config/CapsLockX/config.json` there. Only `k`, `m +10 -5`, `click`, `md`, `mu`,
+`scroll` and `w` work so far; the rest fails with `not_supported`.
+
+The check is in `rs/core/src/control.rs` (`needs`, `Shared::may`), the switches are in
+`rs/core/src/access.rs`. It is made for each effect, not for each connection.
+
+## Results for a program
+
+With `--json` every statement gives one JSON object on one line, and nothing goes to
+stderr:
+
+```sh
+clx-do --json 'click button "Save" 5s'
+{"line":1,"ok":true,"ms":412,"elements":[{"role":"Button","name":"Save","x":803,"y":214,"frame":[763,202,80,24]}]}
+```
+
+The first failure ends the script. With `clx-do --json -` a program writes a line and
+reads an object, in turn. After a failure every line gets `skipped` until the line
+`resume`, so that a program that writes ahead does not go on in the wrong window.
+`clx-do --help` lists the fields.
+
+A failure has a `code`, which stays the same when the wording of `why` changes:
+
+| Code | Meaning |
+|---|---|
+| `not_found` `no_window` | the element, or a window in front, is not there; also in an `assert` |
+| `ambiguous` `unclear` | several match, or not all of the window could be read |
+| `timeout` | the time ran out; `cause` has the code of the last look |
+| `not_true` | an `assert` about something that is there |
+| `disabled` `covered` `refused` | it is there, but clx does not touch it |
+| `no_effect` | it was tried, and did not work |
+| `interrupted` `locked` | somebody else moved the pointer, or the screen is locked |
+| `not_allowed` | a switch is off |
+| `no_permission` | the system does not let clx do that |
+| `not_supported` | not on this system, or not with this element, such as `on` for a button |
+| `bad_line` | not written correctly |
+| `skipped` | not done, because an earlier line failed |
+| `not_running` `lost` | clx does not run, or ended |
+| `failed` | the script said `fail`, or anything else |
+
+They are in `rs/ipc/src/code.rs`. Add new ones there, and do not change the meaning of one.
 
 ## The manual
 
@@ -44,13 +108,12 @@ socket adds queries:
 | Query | Answer |
 |---|---|
 | `? ping` | daemon version |
+| `? caps` | what works here and what is allowed, as JSON: `act`, `points`, `read`, `ocr` are `ok` or say why not |
 | `? pos` | pointer, `x y` |
+| `? mode` | the mode that counts for this connection |
 | `? tree` | controls and texts of the front window, as JSON |
 | `? ocr` | texts seen in the front window, as JSON |
 | `? ocr x y w h` | texts seen in a screen region |
-
-Linux can move the pointer relatively only, so `m 400 300` and `? pos` answer
-with an error there.
 
 ## Elements, waiting and deciding
 
@@ -66,8 +129,8 @@ clx-do 'type inputbox "Search" with "water bottle"'
 - `find`, `click` with an element, `type`, `wait`, `assert`, `if`, `repeat`, `print`
   and `fail` never reach clx. `clx-do` performs them with `? tree`, `m`, `click` and
   `k`, so netcat, plugins and `clx agent` do not know them.
-- From the first of them on, a failed line ends the script. What follows was
-  written for a window that is not there.
+- From the first of them on, a failed line ends the script, also on stdin. What
+  follows was written for a window that is not there.
 - A file and arguments are checked to the end before the first line is performed.
   From stdin, a line is performed when it comes, and a block at its `end`.
 - `click` needs exactly one match, or a word that says which: `first`, `last`,
@@ -195,8 +258,8 @@ without any pause before the release; write it as
 
 ## Reading the screen
 
-`? tree` and `? ocr` are off until you tick **Let clx-do read the screen** in
-the preferences, and work on macOS and Windows. Each item has `text`, a frame `x y w h`
+`? tree` and `? ocr` need **Let clx-do read the screen** in the preferences, and work on
+macOS and Windows. Each item has `text`, a frame `x y w h`
 and its centre `cx cy`, which `m` takes as is. Where it applies there are also `value`
 (`1` and `0` for a switch), `sort` (`ascending`, `descending`), `enabled: false`,
 `focused: true`, `secret: true` for password fields, and for text fields `label`, which
@@ -230,7 +293,7 @@ that is down. Queries never wait.
 ## Protocol
 
 Write lines, shut down the write half, read exactly one line back per line sent:
-`ok`, `ok <data>` or `err <reason>`. On macOS and Linux netcat is a client:
+`ok`, `ok <data>` or `err <code>: <reason>`. On macOS and Linux netcat is a client:
 
 ```sh
 printf '? ping\n' | nc -U ~/.capslockx/clx.sock
@@ -245,9 +308,12 @@ printf '? ping\n' | nc -U ~/.capslockx/clx.sock
 
 ## Who can use it
 
-Any process running as you. It can then type and click with the permissions clx
-holds, without having been granted Accessibility itself. With screen reading on,
-it can read the front window too. Other users cannot connect.
+Any process running as you, for what you have switched on. It then types, clicks and
+reads with the permissions clx holds, without having been granted Accessibility
+itself. Other users cannot connect.
+
+The switches are for programs that keep to them, and against accidents. A program that
+runs as you can also change your settings file.
 
 On Windows, a clx running as administrator accepts lines only from programs
 that also run as administrator, because it can type into administrator windows.

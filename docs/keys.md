@@ -120,4 +120,4 @@ On a Mac, take the app from the `.pkg` or `.zip` file for these keys. The `.tar.
 
 ## Linux: read this first
 
-The Linux version is experimental. While it runs, digits, `Esc` and punctuation keys cannot be typed. See [Installation](installation.md#linux).
+The Linux version is experimental. Up to 2.2.0-beta.8, digits, `Esc` and punctuation keys cannot be typed while it runs. See [Installation](installation.md#linux).

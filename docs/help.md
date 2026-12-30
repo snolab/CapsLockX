@@ -83,7 +83,17 @@ Some windows run as administrator, for example the Task Manager or a terminal th
 
 ## Digits, Esc and punctuation do not work (Linux)
 
-This is a known fault of the Linux version. These keys come back when you end CapsLockX. There is no setting for it.
+This is a fault of the Linux version up to 2.2.0-beta.8. These keys come back when you end CapsLockX. There is no setting for it.
+
+## A script or an AI agent can do nothing
+
+`clx-do` says why. The usual reasons:
+
+- "… is off for programs": open Preferences and tick what it may do, under **Agents and scripts**. Everything there is off until you tick it. Version 2.1.2 has no `clx-do`, and in 2.2.0-beta.4 to 2.2.0-beta.8 there is only the box for reading, and typing is always allowed.
+- "clx runs as administrator" (Windows): start the script in a terminal that runs as administrator too.
+- "the screen is locked": nothing is typed or read then.
+
+`clx-do "? caps"` lists what works on your system and what you have allowed. Up to 2.2.0-beta.8 it does not know this line.
 
 ## Voice, chat or agent does nothing
 

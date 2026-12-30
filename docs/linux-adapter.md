@@ -12,8 +12,9 @@
 >   the hope of the plan, not a measurement.
 > - **No hotplug:** a keyboard that is plugged in while clx runs is not picked up,
 >   and one that disconnects is lost until clx starts again.
-> - **No settings:** the adapter uses the built-in defaults and reads no
->   `config.json`.
+> - **No settings:** the adapter uses the built-in defaults. From
+>   `~/.config/CapsLockX/config.json` it reads only what programs may do with
+>   `clx-do`, see [`clx-do`](dev/clx-do.md).
 >
 > **TL;DR of the plan**: Linux is the most capable non-Windows target. `evdev` + `uinput`
 > gives full feature parity with the Windows adapter — including global keyboard

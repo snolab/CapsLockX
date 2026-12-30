@@ -88,9 +88,9 @@ On macOS 27.3 and later the system shows several warnings and asks for your pass
 
 After an update of CapsLockX the permission may be lost, because macOS ties it to one exact build. [Help](help.md#permission-given-but-nothing-works) says what to do.
 
-### The `clx` command
+### The commands `clx` and `clx-do`
 
-The one-line install adds the command `clx`. The `.pkg` and the `.zip` do not. With them, use the full path for commands such as `clx agent`:
+The one-line install adds the command `clx`, and after 2.2.0-beta.8 also [`clx-do`](https://capslockx.com/clx-lang/) for scripts and AI agents. The `.pkg` and the `.zip` do not. With them, use the full path for commands such as `clx agent`:
 
 ```bash
 /Applications/CapsLockX.app/Contents/MacOS/clx agent --tree
@@ -102,8 +102,8 @@ The one-line install adds the command `clx`. The `.pkg` and the `.zip` do not. W
 
 The Linux version is experimental:
 
-- While it runs, digits, `Esc` and punctuation keys cannot be typed.
-- Scrolling is much too fast.
+- Up to 2.2.0-beta.8, digits, `Esc` and punctuation keys cannot be typed while it runs.
+- Up to 2.2.0-beta.8, scrolling is much too fast.
 - Window keys, virtual desktops, voice and AI do nothing. See the [key table](keys.md).
 - It needs glibc 2.39 or later, for example Ubuntu 24.04. It does not start on Debian 12 or Ubuntu 22.04.
 
@@ -115,7 +115,7 @@ Or without a package, with [CapsLockX-portable-linux-x86_64.tar.gz](https://gith
 
 ```bash
 tar xzf CapsLockX-portable-linux-x86_64.tar.gz
-sudo cp CapsLockX-*/clx /usr/local/bin/
+sudo cp CapsLockX-*/clx* /usr/local/bin/
 ```
 
 CapsLockX reads the keyboard and creates a virtual one, and your user needs the right to do both. Create the file `/etc/udev/rules.d/99-capslockx.rules`:
@@ -180,7 +180,7 @@ Two things stay. Delete them yourself if you want them gone:
 
 ### macOS
 
-1. Delete `CapsLockX` from the Applications folder. After a one-line install also run `sudo rm /usr/local/bin/clx`.
+1. Delete `CapsLockX` from the Applications folder. After a one-line install also run `sudo rm -f /usr/local/bin/clx /usr/local/bin/clx-do`.
 2. Delete the settings, recordings, speech models and logs. Leave out the last line if you use otoji without CapsLockX too:
 
    ```bash
@@ -196,7 +196,7 @@ Two things stay. Delete them yourself if you want them gone:
 
 ```bash
 sudo dpkg -r capslockx                           # installed from the .deb
-sudo rm /usr/local/bin/clx                       # installed from the .tar.gz or with one line
+sudo rm -f /usr/local/bin/clx /usr/local/bin/clx-do   # installed from the .tar.gz or with one line
 sudo rm /etc/udev/rules.d/99-capslockx.rules
 sudo gpasswd -d $USER input                      # leave the input group
 ```

@@ -8,7 +8,7 @@ CapsLockX is a cross-platform keyboard productivity layer, rewritten in Rust. Pr
 |---|---|---|
 | **macOS** (Apple Silicon & Intel) | ✅ Available | CGEventTap + AppKit, ad-hoc signed (no paid Apple certificate yet) |
 | **Windows** (10 and 11, x86_64) | ✅ Available | WH_KEYBOARD_LL + SendInput. The original AutoHotkey program is [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0) |
-| **Linux** (Wayland & X11, x86_64) | 🧪 Experimental | evdev + uinput. Digits, `Esc` and punctuation cannot be typed while it runs |
+| **Linux** (Wayland & X11, x86_64) | 🧪 Experimental | evdev + uinput. Up to 2.2.0-beta.8 digits, `Esc` and punctuation cannot be typed while it runs |
 
 ---
 

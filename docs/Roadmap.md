@@ -28,11 +28,11 @@ Version 2.1.2 (2026-12-30) is the newest stable release for Windows, macOS and L
 | **Extensions** | `clx plugin <program>`: a program prints commands, CapsLockX performs them | Windows, 2.2 beta; macOS in the code, not tried yet |
 | | `.js` scripts, and typed triggers such as `#dpw#` | Windows, 2.2 beta |
 | | Calculate the selected text with `=` and `-` | Windows and macOS, 2.2 beta |
-| | `clx-do`: send commands to the CapsLockX that is running, see [clx-do](dev/clx-do.md) | in the code, not in a release yet |
+| | `clx-do`: scripts and AI agents find, click and type by the names on the screen, after you have allowed it, see the [manual](https://capslockx.com/clx-lang/) | Windows and macOS, 2.2 beta; on Linux only keys and text, not in a release yet |
 
 What is not finished in these parts:
 
-- **Linux:** digits, `Esc` and punctuation keys cannot be typed while CapsLockX runs. There is no Preferences window, no tray icon and no window keys.
+- **Linux:** up to 2.2.0-beta.8, digits, `Esc` and punctuation keys cannot be typed while CapsLockX runs. That is repaired in the code, but not in a release yet. There is no Preferences window, no tray icon and no window keys.
 - **Own key bindings:** the built-in keys win, and they use nearly every key, so your own binding for a key does not fire. Typed triggers work, if Shift stays down from the first `#` to the last.
 - **Agent key `M`:** it only shows a message. The command `clx agent` works.
 - **Chat:** keys for cloud models can be saved, but the chat does not use them.
@@ -40,7 +40,6 @@ What is not finished in these parts:
 
 ## Next
 
-- [ ] Linux: let every key through that CapsLockX does not use
 - [ ] A 2.2 release with files for macOS too
 - [ ] Repair the browser version and test it on every change
 - [ ] Own key bindings that can replace a built-in key, on every system

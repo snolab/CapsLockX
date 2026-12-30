@@ -102,3 +102,4 @@ To remove the program too, see [Installation](installation.md#uninstall).
 - Do not press `B` if the answers must stay on your Mac.
 - Do not enter API keys in Preferences if you do not need them.
 - Close windows with secrets before you use `V`, `B` or `clx agent`.
+- The boxes under **Agents and scripts** in Preferences are for programs of yours that use `clx-do`, for example an AI agent. While one is ticked, every program that you run can type and click, or read the names and texts in the front window and every text that can be seen on the screen. What it does with that is its own affair. While a box is ticked, the icon of CapsLockX has an orange dot. Version 2.1.2 has no `clx-do`. 2.2.0-beta.4 to 2.2.0-beta.8 have only the box for reading, and every program can type and click.
