@@ -20,6 +20,9 @@
   arrow.innerHTML = '<path d="M1 1v16l4-4 3 7 3-1-3-7h6z" fill="#111" stroke="#fff" stroke-width="1.200"/>';
   const ring = make("i", "ring");
   stage.append(inside, ring, arrow);
+  new ResizeObserver(([{ contentRect }]) => {
+    stage.style.setProperty("--fit", contentRect.width / 600);
+  }).observe(bench);
 
   function place(e, [x, y]) {
     e.style.transform = `translate(${x}px,${y}px)`;
@@ -31,10 +34,15 @@
       return;
     }
     const parts = [make("i", "title", "Tea list – today")];
+    let pane;
     for (const item of desk.items(state)) {
-      if (item.id === "ask") parts.push(make("i", "dialog"));
       const e = make("i", item.role);
-      Object.assign(e.style, { left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px` });
+      // What scrolls is cut off at the edge of what shows it.
+      const [left, top] = item.view ? [item.x - item.view[0], item.y - item.view[1]] : [item.x, item.y];
+      Object.assign(e.style, { left: `${left}px`, top: `${top}px`, width: `${item.w}px`, height: `${item.h}px` });
+      if (item.id === "pane") pane = e;
+      (item.view ? pane : parts)[item.view ? "append" : "push"](e);
+      if (["Group", "Dialog"].includes(item.role)) continue;
       const own = state[item.id];
       if (item.label) {
         e.textContent = item.secret ? "•".repeat(own.length) || item.label : own || item.label;
@@ -45,13 +53,13 @@
           e.replaceChildren(make("b", "", e.textContent));
         }
       } else {
-        e.textContent = item.text;
+        e.textContent = item.role === "PopUpButton" ? `${item.text}: ${item.value} ▾` : item.text;
+        if (item.focused) e.classList.add("focus");
         if (item.sort) e.textContent += item.sort === "ascending" ? " ▲" : " ▼";
       }
       if (["Name", "Price"].includes(item.id)) e.classList.add("head");
       if (item.enabled === false) e.classList.add("off");
       if (item.role === "CheckBox" && item.value === "1") e.classList.add("on");
-      parts.push(e);
     }
     inside.replaceChildren(...parts);
   }
@@ -77,6 +85,12 @@
       if (mine !== turn) return;
       if (event.kind === "state") draw(event.state);
       else if (event.kind === "print") say(event.line, event.to === 2 ? "bad" : "");
+      else if (event.kind === "tell") {
+        stage.querySelector(".told")?.remove();
+        const note = make("i", "told", event.text);
+        stage.append(note);
+        setTimeout(() => note.remove(), 5000);
+      }
       else if (event.kind === "move") {
         const { from, to, human } = event;
         const far = Math.hypot(to[0] - from[0], to[1] - from[1]);
@@ -108,6 +122,7 @@
 
   function over() {
     turn++;
+    stage.querySelector(".told")?.remove();
     desk.take();
     desk.reset();
     desk.take();
@@ -117,7 +132,7 @@
   over();
 
   // ── Colours ───────────────────────────────────────────────────────────────
-  const WORDS = /^(find|click|fill|type|read|wait|assert|if|else|end|repeat|until|let|print|fail|with|into|beside|not|exists|uniq|first|last|all|k|m|w|md|mu|drag|scroll|mode=\w+)$/;
+  const WORDS = /^(find|click|choose|turn|on|off|fill|with|type|into|read|scroll|to|drag|open|switch|app|window|capture|wait|assert|if|else|end|repeat|until|let|is|print|tell|fail|beside|in|not|timeout|exists|possible|uniq|first|last|all|k|retype|commit|m|hover|md|mu|dbl|w|mode=\w+)$/;
   function colour(pre) {
     const text = pre.textContent;
     const out = document.createDocumentFragment();

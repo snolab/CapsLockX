@@ -4,8 +4,8 @@
 > agent on macOS knows `k` (a key with modifiers, or a text), `m x y`, `m x y
 > c`, `w`, `wf`, `scan`, `scan_stop`, `S screen region`, `? screen` and `?
 > app`. Gamepad `p`, MIDI `M`, repeat `r`, parallel `|`, variables, key down
-> and up, and relative or smooth mouse moves do not exist there. `clx do` and
-> plugins use a similar but separate language, see `rs/core/src/effects.rs`.
+> and up, and relative or smooth mouse moves do not exist there. `clx-do` and
+> plugins use [another language](../clx-lang/language.md).
 
 ## Design Goals
 

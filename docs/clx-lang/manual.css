@@ -51,9 +51,9 @@ td:first-child{width:40%}
 .tabs pre{margin-top:.3rem}
 
 /* The window that the examples work on. 600 by 400, scaled. */
-aside{position:sticky;top:0;align-self:start;padding:2rem 0 1rem;min-width:0;container-type:inline-size}
-.desk{position:relative;width:600px;height:400px;transform-origin:0 0;transform:scale(calc(100cqw / 600px));
-  margin-bottom:calc((100cqw / 600px - 1) * 400px);
+aside{position:sticky;top:0;align-self:start;padding:2rem 0 1rem;min-width:0}
+.desk{position:relative;width:600px;height:400px;transform-origin:0 0;transform:scale(var(--fit,1));
+  margin-bottom:calc((var(--fit,1) - 1) * 400px);
   background:#fdfcf9;color:#23211d;border:1px solid #cfcabd;border-radius:10px;overflow:hidden;
   font:14px/20px system-ui,sans-serif;user-select:none}
 .desk i{position:absolute;font-style:normal;white-space:nowrap;overflow:hidden}
@@ -69,7 +69,13 @@ aside{position:sticky;top:0;align-self:start;padding:2rem 0 1rem;min-width:0;con
 .desk .all{color:#fff}.desk .all b{background:#1d5c4a;font-weight:400}
 .desk .CheckBox::before{content:"";display:inline-block;width:12px;height:12px;border:1px solid #8c8676;border-radius:3px;margin-right:7px;vertical-align:-2px;background:#fff}
 .desk .CheckBox.on::before{background:#1d5c4a;box-shadow:inset 0 0 0 2px #fff}
-.desk .dialog{left:150px;top:120px;width:300px;height:130px;background:#fffef9;border:1px solid #aaa492;border-radius:9px;box-shadow:0 8px 28px #0003}
+.desk .Dialog{background:#fffef9;border:1px solid #aaa492;border-radius:9px;box-shadow:0 8px 28px #0003}
+.desk .Group{background:#f3f7f1;border:1px solid #aaa492;border-radius:7px}
+.desk .PopUpButton{background:#ebe7dc;border-radius:5px;font-size:13px;line-height:28px;padding:0 10px}
+.desk .MenuItem{background:#fffef9;border:1px solid #aaa492;border-width:0 1px;font-size:13px;line-height:28px;padding:0 10px}
+.desk .MenuItem.focus{background:#1d5c4a;color:#fff;box-shadow:none}
+.desk .MenuItem.focus::after{display:none}
+.desk .told{left:80px;bottom:12px;width:440px;padding:9px 16px;border-radius:9px;background:#23211de6;color:#fff;white-space:pre-wrap;text-align:center;z-index:1}
 .desk svg{position:absolute;left:0;top:0;width:18px;height:22px;z-index:3}
 .desk .ring{left:-14px;top:-14px;width:28px;height:28px;border:2px solid #1d5c4a;border-radius:50%;z-index:2;opacity:0}
 .desk .gone{inset:0;display:grid;place-items:center;color:#77715f}

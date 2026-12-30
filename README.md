@@ -120,15 +120,15 @@ CapsLockX has no AI agent of its own. It works together with yours: Claude Code,
 The agent uses `clx-do`, and your own scripts can too:
 
 ```bash
-clx-do find                                                # what is in the front window
-clx-do 'click button "Save" 5s' 'wait text "Saved*" 10s'   # by the names on the screen
-clx-do 'capture to "window.png"'                           # a picture of it
-clx-do --listen "my script"                                # prints a line for each Space+M
+clx-do 'open app "Tea Shop"' find                              # what is in its window
+clx-do 'open app "Tea Shop"' 'click button "Save" timeout 5s'  # by the names on the screen
+clx-do 'open app "Tea Shop"' 'capture to "window.png"'         # a picture of it
+clx-do --listen "my script"                                    # prints a line for each Space+M
 ```
 
 If your terminal does not find `clx-do`, [this](./docs/installation.md#the-commands-clx-and-clx-do) helps.
 
-[The manual](https://capslockx.com/clx-lang/) has examples that run in the page.
+[The manual](https://capslockx.com/clx-lang/) has examples that run in the page, and [one page](./docs/clx-lang/language.md) defines the whole language.
 
 ---
 

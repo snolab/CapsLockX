@@ -29,8 +29,8 @@
 > running commands, realtime connections, and an agent for Windows or Linux.
 >
 > Two other parts look similar and are separate: the chat on `CLX+B`
-> (`rs/core/src/agent.rs`), and the lines of `clx do` and plugins
-> (`rs/core/src/effects.rs`, see [clx-do](../dev/clx-do.md)).
+> (`rs/core/src/agent.rs`), and the lines of `clx-do` and plugins
+> (`rs/ipc/src/effect.rs`, see [clx-do](../dev/clx-do.md)).
 
 A token-efficient, streaming DSL designed for LLMs to operate computers in
 real-time: keyboard, mouse, gamepad sticks, MIDI, and more.
