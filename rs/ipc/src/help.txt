@@ -4,15 +4,17 @@ usage:
   clx-do '<line>'...     each argument is one line, so put it in quotes
   clx-do -f <file>       lines from a file
   clx-do -               lines from stdin as they arrive (default when piped)
-  The lines are the same in all three. A line that starts with # is a comment.
+  clx-do -i              a prompt: try one line after the other, see below
+  The lines are the same in all of them. A line that starts with # is a comment.
+  clx-do --let name=value ...            a variable for the script, see below
   clx-do --mode human ...                like a hand, for this script only, see below
   clx-do --hud "text" -- <command>...    show a "hands off" panel meanwhile, see below
 
 needs:
-  macOS, and "Let clx-do read the screen" in the CapsLockX preferences, for every
-  line that names an element, app or window. `clx-do '? ping'` tells the version of
-  the clx that runs. States (on, ascending, focused, …), `fill`, `type`, `click all`
-  with several matches, and `mode=human` as a line need a clx that is as new as this
+  macOS or Windows, and "Let clx-do read the screen" in the CapsLockX preferences,
+  for every line that names an element, app or window. `clx-do '? ping'` tells the
+  version of the clx that runs. States (on, ascending, focused, …), `fill`, `type`, `read`,
+  `click all` with several matches, and `mode=human` as a line need a clx that is as new as this
   clx-do: `clx-do '? tree'` then has "states":true. With an older one that line fails,
   and does nothing.
 
@@ -20,14 +22,18 @@ start here:
   Lines that name an element look at the FRONT window, not at your terminal's
   text. Bring the app to the front first, then see what it has:
 
-    open -a 'Activity Monitor'
-    clx-do 'wait app "Activity Monitor"' find
+    open -a 'Activity Monitor'                        Windows: start notepad
+    clx-do 'wait app "Activity Monitor"' find         clx-do "wait app 'Notepad'" find
 
   `find` prints every element the way the other lines take it, for example
     Button "% CPU" descending  at 803 214
   Then use that name:
 
     clx-do 'click button "% CPU"'
+
+  'single' quotes do the same as "double" ones. On Windows write the line in double
+  quotes and names in single ones, as above: cmd knows no other way, and Windows
+  PowerShell drops double quotes within an argument. In a file (-f) both are fine.
 
   A script stops when another window comes to the front and the element is not
   there. Start a script with `wait app` or `wait window`, and after opening
@@ -40,10 +46,19 @@ elements:
                          Short: btn = button, chkbox = checkbox, txt = text
   "Connected *"          * stands for any text: this is a prefix, "*CPU*" contains.
                          Otherwise the whole name must match, upper and lower case
-                         too. Write \* for a star, \" for a quote
+                         too. Write \* for a star, \" or \' for a quote
   #2                     the second match, from top to bottom, then left to right.
                          If only a part of the window was read, #1 is the first of
                          that, and #2, first, last and all are refused
+  ELEMENT beside ELEMENT the one in the same row as another, which has to be the only
+                         match: click button "Remove" beside text "tea.txt"
+
+trying things out:
+  clx-do -i              reads a line, does it, says ok or why not, and goes on. A block
+                         runs at its `end`. The terminal is the front window then, so
+                         write `:delay 3s` first, and bring the other window to the
+                         front after each Enter. `:help` tells the rest
+  https://capslockx.com/clx-lang/   the manual, where every example runs in the page
 
 actions:
   click [which] ELEMENT [r] [x2] [5s] [if exists]
@@ -56,12 +71,18 @@ actions:
       more than needed. Without a time: now or never
       0 means the click was made, not what it did. `wait` for its effect
   fill [which] inputbox "label" with "text" [5s] [if exists]      (or: type … with …)
-      Replaces everything in the field (with Cmd+A), then checks that the text is in it.
+      Replaces everything in the field (with Cmd+A, on Windows Ctrl+A), then checks
+      that the text is in it.
       "label" is the label of the field, or its placeholder if it has none. It is
       not an id, and not what is in the field. Types only after the field has got
       the focus, never into whatever has it now. Refuses password fields.
       A text with \n needs a field with several lines, and tabs are refused: both
-      could leave the field. To insert instead: click the field, then k "text"
+      could leave the field
+  type "text" into [which] inputbox "label" [5s] [if exists]
+      The same, but behind what is there. Checks the first 200 characters
+  read ELEMENT into $name [5s]          (or: read value of ELEMENT into $name)
+      What a field holds, on or off for a switch, or else the name. Refuses password
+      fields, and texts of 200 characters or more, because clx tells only so many
   find [ELEMENT]         print the matches; without ELEMENT everything
   print "text"           fail "text"       say something; fail also ends the script
 
@@ -70,6 +91,16 @@ actions:
   Several matches, no permission, or a window too large to read stay errors.
   The same thing listed twice, such as a button and its text, counts once.
 
+variables:
+  let $what = "tea"              a text for later. Several in a row become one:
+  let $line = $what ", 2 cups"   tea, 2 cups
+  $what can stand wherever a text or a name in quotes can: after with, type, print,
+  fail and k, and as the name of an element, app or window. A * in it is only a star.
+  Within quotes "$what" means just that. A variable without a value is an error.
+      clx-do --let what=tea -f search.clx       fill inputbox "Search" with $what
+  PowerShell and sh have $name too. Write a line with one in single quotes, or in a
+  file: clx-do --let what=Save 'click button $what'
+
 conditions, each also with `not` in front:
   ELEMENT                it is there
   ELEMENT state          state: on  off  ascending  descending  enabled  disabled
@@ -77,6 +108,7 @@ conditions, each also with `not` in front:
                          If it is not there, that is
                          an error, except for `wait`, which goes on waiting
   app "name"             window "title"    what is in front; * works here too
+  $name is "text"        what a variable holds; * works here too. Not for `wait`
 
   wait CONDITION [10s]   goes on as soon as it is true. The time is only the limit:
                          5s if you give none (500ms, 2.5s). `waitfor` is the same
@@ -116,6 +148,12 @@ examples:
   clx-do 'fill inputbox "Search" with "water bottle"' 'k enter' \
          'wait text "* results" 10s' || echo "failed with $?"
 
+  # The price in the row of tea, then one more in a note
+  read text "$ *" beside text "tea" into $price
+  if not $price is "$ 3*"
+    type $price into inputbox "Note"
+  end
+
 while a person is at the computer:
   clx-do --hud "sorting the list" -- ./test.sh
   clx-do --hud "sorting the list" -f sort.clx
@@ -123,7 +161,7 @@ while a person is at the computer:
       command ends, and then says that you can type again. Wrap the whole test once,
       with everything that opens windows, waits or tries again. The panel takes no
       focus and lets clicks through. The exit status is that of the command. If the
-      panel cannot be shown, the command is not started. macOS only
+      panel cannot be shown, the command is not started. macOS and Windows
 
 like a hand:
   mode=human                     from this line on, for THIS script only. It ends with
@@ -177,6 +215,18 @@ exit status:
   0 all ok    1 something failed    2 clx is not running
   3 time or tries ran out: `wait`, `repeat … until`, or a click or fill with a time
   64 not written correctly
+
+on Windows:
+  Roles have the names they have on macOS where both know such a thing. Others, such
+  as TabItem, ListItem, TreeItem, MenuItem and HeaderItem, are as `find` prints them.
+  An open menu or list belongs to the window. The window of a program that runs as
+  administrator can be read and clicked only if clx runs as administrator too, and
+  then clx-do has to as well. Write it with the hyphen: clx.exe has no console.
+  A button that stays pressed, and a tab, can be on and off as a checkbox can.
+  The buttons that close, enlarge or hide the window itself have the role
+  WindowButton, and are found only with it: click windowbutton "Close".
+  After `--hud "text" --` comes a program. For a script name what runs it:
+      -- powershell -File test.ps1          -- cmd /c test.cmd
 
 One look at a window takes 0.1 to 1 second, at most 2. If `find` shows the frame of a
 browser but nothing of the page, the browser keeps the page to itself: switch it on

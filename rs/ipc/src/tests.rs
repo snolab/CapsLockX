@@ -35,7 +35,14 @@ fn mock(line: &str) -> Result<Option<String>, String> {
 fn talk<S: crate::Conn>(stream: S, input: &str) -> (bool, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let source = Source::Stream(Box::new(Cursor::new(input.to_owned())));
-    let status = converse(stream, None, source, &mut out, &mut err, "t");
+    let status = converse(
+        stream,
+        crate::client::Start::default(),
+        source,
+        &mut out,
+        &mut err,
+        "t",
+    );
     (
         status == 0,
         String::from_utf8(out).unwrap(),
@@ -101,6 +108,80 @@ fn tcp_without_the_token_performs_nothing() {
         stream.read_to_string(&mut reply).unwrap();
         assert_eq!(reply, "err not authorised\n");
     });
+}
+
+mod prompt {
+    use super::*;
+    use crate::repl::{Heard, Repl};
+    use crate::run::{Link, Run};
+    use crate::{serve_at, transport::connect};
+
+    /// What a person at `clx-do -i` sees: how each line ends, stdout, stderr.
+    fn at_the_prompt(lines: &[&str]) -> (Vec<Heard>, String, String) {
+        let endpoint = Endpoint::at(scratch("i"));
+        // As clx does it: after a failure the connection is of no use any more.
+        let session = |_| {
+            let (mut dead, mut mode) = (false, "normal".to_owned());
+            move |line: &str| {
+                dead |= line == "k bad";
+                if let Some(new) = line.strip_prefix("mode=") {
+                    mode = new.into();
+                }
+                match line {
+                    _ if dead => Err("no such thing".into()),
+                    "? mode" => Ok(Some(mode.clone())),
+                    line => mock(line),
+                }
+            }
+        };
+        serve_at(&endpoint, session).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let link = Link::new(connect(&endpoint).unwrap()).unwrap();
+        let run = Run::new(link, &mut out, &mut err, "t");
+        let mut repl = Repl::new(run, None, || connect(&endpoint));
+        let heard = lines.iter().map(|l| repl.line(l.as_bytes()).unwrap());
+        let heard = heard.collect();
+        drop(repl);
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (heard, text(out), text(err))
+    }
+
+    #[test]
+    fn a_prompt_goes_on_after_a_mistake() {
+        let lines = ["mode=human", "k bad", "clik", "", "? mode", "k a", ":quit"];
+        let (heard, out, err) = at_the_prompt(&lines);
+        use Heard::*;
+        assert_eq!(heard, [Done, Failed, Failed, Done, Done, Done, Quit]);
+        // The mode is still there on the new connection.
+        assert_eq!(out, "ok\nhuman\nok\n");
+        assert_eq!(
+            err,
+            "! no such thing\n! `clik` is no line that clx-do knows\n"
+        );
+    }
+
+    #[test]
+    fn a_prompt_runs_a_block_at_its_end() {
+        let lines = [
+            "repeat 2",
+            "print \"a\"",
+            "clik",
+            "end",
+            "repeat 2",
+            ":cancel",
+            "let $x = \"b\"",
+            "print $x",
+            ":delay",
+        ];
+        let (heard, out, err) = at_the_prompt(&lines);
+        use Heard::*;
+        assert_eq!(
+            heard,
+            [More, More, More, Done, More, Done, Done, Done, Failed]
+        );
+        assert_eq!(out, "a\na\nok\nok\nb\n");
+        assert!(err.contains("the block goes on"), "{err}");
+    }
 }
 
 #[cfg(unix)]
@@ -228,7 +309,9 @@ mod unix {
 
 /// Scripts against a window that is made up here.
 mod scripts {
-    use crate::client::{converse, Source};
+    use crate::client::{converse, Source, Start};
+    use crate::run::{SELECT_ALL, TO_THE_END};
+    use crate::script::Variables;
     use crate::{server, tcp, Endpoint};
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
@@ -255,6 +338,8 @@ mod scripts {
         astray: i64,
         /// An older clx, which tells neither ids nor modes.
         old: bool,
+        /// The field with the focus takes what is typed.
+        takes: bool,
         /// What `? mode` answers.
         mode: String,
         done: Vec<String>,
@@ -267,6 +352,18 @@ mod scripts {
                 more: r#","states":true"#,
                 ..Self::default()
             }
+        }
+
+        fn type_in(&mut self, line: &str) {
+            let field = self.items.iter_mut().find(|i| i.4.contains("focused"));
+            let field = field.expect("typed without a focus");
+            let old = field.4.split('"').nth(3).unwrap().to_owned();
+            let new = match line.strip_prefix("k \"") {
+                Some(text) => old + text.strip_suffix('"').unwrap(),
+                None if line == SELECT_ALL => String::new(),
+                None => old,
+            };
+            field.4 = format!(r#","value":"{new}","focused":true"#).leak();
         }
 
         fn handle(&mut self, line: &str) -> Result<Option<String>, String> {
@@ -286,7 +383,7 @@ mod scripts {
                             true => String::new(),
                             false => format!(r#","id":"{role}{name}{x}/{y}""#),
                         };
-                        format!(r#"{{"role":"{role}","text":"{name}","x":{x},"y":{y},"w":20,"h":10{more}{id}}}"#)
+                        format!(r#"{{"role":"{role}","text":"{name}","x":{x},"y":{y}{more}{id},"w":20,"h":10}}"#)
                     })
                     .collect();
                 return Ok(Some(format!(
@@ -309,6 +406,9 @@ mod scripts {
                 return Err("no such thing".into());
             }
             self.done.push(line.into());
+            if self.takes && line.starts_with("k ") {
+                self.type_in(line);
+            }
             if let Some(point) = line.strip_prefix("m ") {
                 let (x, y) = point.split_once(' ').unwrap();
                 self.pointer = (x.parse().unwrap(), y.parse().unwrap());
@@ -330,6 +430,10 @@ mod scripts {
     }
 
     fn play(window: Window, script: &str, stream: bool) -> Outcome {
+        play_from(window, script, stream, Start::default())
+    }
+
+    fn play_from(window: Window, script: &str, stream: bool, start: Start) -> Outcome {
         let endpoint = Endpoint::at(super::scratch("w"));
         let listener = tcp::Listener::bind(&endpoint).unwrap();
         let window = Arc::new(Mutex::new(window));
@@ -342,11 +446,12 @@ mod scripts {
         });
         let source = match stream {
             true => Source::Stream(Box::new(Cursor::new(script.to_owned()))),
-            false => Source::whole(script.as_bytes()).unwrap_or_else(|m| panic!("{m:?}")),
+            false => Source::whole(script.as_bytes(), &start.variables)
+                .unwrap_or_else(|m| panic!("{m:?}")),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let to = tcp::connect(&endpoint).unwrap();
-        let status = converse(to, None, source, &mut out, &mut err, "t");
+        let status = converse(to, start, source, &mut out, &mut err, "t");
         server.join().unwrap();
         let done = std::mem::take(&mut window.lock().unwrap().done);
         Outcome {
@@ -362,7 +467,7 @@ mod scripts {
     }
 
     fn mistake(script: &str) -> String {
-        match Source::whole(script.as_bytes()) {
+        match Source::whole(script.as_bytes(), &Variables::new()) {
             Ok(_) => panic!("understood: {script}"),
             Err(mistake) => format!("{}: {}", mistake.line, mistake.why),
         }
@@ -766,7 +871,7 @@ mod scripts {
         // The command lines come last.
         let scripts = examples.split("\n  clx-do '").next().unwrap();
         assert!(scripts.contains("click all") && scripts.contains("repeat 3"));
-        if let Err(mistake) = Source::whole(scripts.as_bytes()) {
+        if let Err(mistake) = Source::whole(scripts.as_bytes(), &Variables::new()) {
             panic!("line {}: {}: {}", mistake.line, mistake.why, mistake.text);
         }
     }
@@ -793,8 +898,23 @@ mod scripts {
         assert!(o.err.contains("no button \"button\""), "{}", o.err);
         let o = run(form(), "fill last inputbox \"City\" with \"old\"");
         assert_eq!((o.status, o.done.len()), (0, 4), "{}", o.err);
-        // Not understood yet, so nothing may be typed.
-        mistake("type \"tea\" into inputbox \"City\"");
+    }
+
+    #[test]
+    fn the_window_is_closed_only_by_its_role() {
+        let window = || {
+            Window::of(vec![
+                item("WindowButton", "Close", 0, 0),
+                item("Button", "Close", 0, 40),
+            ])
+        };
+        for line in ["find \"Close\"", "find button \"Close\""] {
+            let o = run(window(), line);
+            assert_eq!(o.out, "Button \"Close\"  at 10 45\n", "{line}: {}", o.err);
+        }
+        let o = run(window(), "find windowbutton \"Close\"");
+        assert_eq!(o.out, "WindowButton \"Close\"  at 10 5\n", "{}", o.err);
+        assert_eq!(run(window(), "find").out.matches("Close").count(), 2);
     }
 
     #[test]
@@ -889,7 +1009,7 @@ mod scripts {
         let o = run(form(), r#"type inputbox "Search \*" with "a \"b\"\\\n5*""#);
         assert_eq!(
             o.done,
-            ["m 10 25", "click", "k w-a", r#"k "a \"b\"\\\n5*""#]
+            ["m 10 25", "click", SELECT_ALL, r#"k "a \"b\"\\\n5*""#]
         );
         assert_eq!(o.status, 1);
         assert!(
@@ -911,6 +1031,210 @@ mod scripts {
             (1, vec!["m 10 45".into(), "click".into()])
         );
         assert!(o.err.contains("did not get the focus"), "{}", o.err);
+    }
+
+    #[test]
+    fn variables_go_where_a_text_can_stand() {
+        for stream in [false, true] {
+            let mut window = form();
+            window.takes = true;
+            let script = r#"
+                let $what = "tea"
+                let $what = $what " *2"
+                fill first inputbox "City" with "hot " $what
+                read value of inputbox "City" #1 into $got
+                print "got " $got "!"
+                if $got is "hot *"
+                  wait inputbox "City" #1 value $got 1s
+                  assert not $got is "tea"
+                end
+                k 'say "hi" ' $what
+            "#;
+            let o = play(window, script, stream);
+            assert_eq!((o.status, o.err.as_str()), (0, ""));
+            assert_eq!(o.out, "got hot tea *2!\n");
+            for line in [r#"k "hot tea *2""#, r#"k "say \"hi\" tea *2""#] {
+                assert!(o.done.iter().any(|done| done == line), "{:?}", o.done);
+            }
+        }
+        // A star in a variable is no wildcard.
+        let star = "let $n = \"M*\"\nassert not button $n\nassert button \"M*\"";
+        assert_eq!(run(table(), star).status, 0);
+        let start = Start {
+            variables: [("n".to_string(), "Memory".to_string())].into(),
+            ..Start::default()
+        };
+        let o = play_from(table(), "click button $n", false, start);
+        assert_eq!((o.status, o.done.len()), (0, 2), "{}", o.err);
+    }
+
+    #[test]
+    fn a_variable_without_a_value_is_an_error() {
+        assert!(mistake("k a\nprint $x").contains("2: $x has no value yet"));
+        assert!(mistake("let $x = $x").contains("1: $x has no value"));
+        assert!(mistake("read \"A\" into x").contains("into $name"));
+        assert!(mistake("let x = \"a\"").contains("let $name"));
+        assert!(mistake("let $x = \"a\"\nwait $x is \"b\"").contains("does not change"));
+        // It may have been skipped.
+        let o = run(table(), "if \"none\"\nlet $x = \"a\"\nend\nprint $x\nk a");
+        assert_eq!((o.status, o.done.len()), (1, 0));
+        assert!(o.err.contains("line 4: $x has no value"), "{}", o.err);
+        // `$5` is no variable, and within quotes nothing is.
+        let o = run(table(), "print \"$x costs $5\"");
+        assert_eq!(o.out, "$x costs $5\n");
+        // A tab could come from anywhere.
+        let mut window = form();
+        window.takes = true;
+        let o = run(window, "let $t = \"\\t\"\nfill first \"City\" with $t");
+        assert_eq!((o.status, o.done.len()), (1, 0), "{}", o.err);
+    }
+
+    #[test]
+    fn an_empty_variable_names_nothing() {
+        let window = || Window::of(vec![item("Button", "", 0, 0)]);
+        let o = run(window(), "let $x = \"\"\nclick button $x if exists");
+        assert_eq!((o.status, o.done.len()), (1, 0));
+        assert!(o.err.contains("$x is empty"), "{}", o.err);
+    }
+
+    #[test]
+    fn k_joins_texts_as_other_lines_do() {
+        let o = run(table(), "k \"a\" \"b\"\nk \"say \"hi\"\"");
+        assert_eq!(
+            (o.status, &o.done[..]),
+            (0, &["k \"ab\"".to_string(), "k \"say \"hi\"\"".into()][..])
+        );
+        // Not typed as it is.
+        assert!(mistake("let $n = \"5\"\nk \"size \" $n \" 5\" wide\"").contains("2: a closing"));
+    }
+
+    #[test]
+    fn an_empty_field_holds_nothing() {
+        let window = || {
+            Window::of(vec![
+                ("TextField", "City".into(), 0, 0, r#","label":"City""#),
+                (
+                    "TextField",
+                    "Key".into(),
+                    0,
+                    40,
+                    r#","label":"Key","secret":true"#,
+                ),
+                ("Button", "Mute".into(), 0, 80, r#","value":"1""#),
+                ("Button", "Save".into(), 0, 120, r#","covered":true"#),
+            ])
+        };
+        for (line, status) in [
+            ("assert inputbox \"City\" value \"\"", 0),
+            ("assert inputbox \"City\" value \"City\"", 1),
+            ("assert inputbox \"Key\" value \"\"", 1),
+            ("assert button \"Mute\" on", 0),
+            ("click button \"Save\"", 1),
+            ("click button \"Save\" if exists", 1),
+        ] {
+            let o = run(window(), line);
+            assert_eq!((o.status, o.done.len()), (status, 0), "{line}: {}", o.err);
+        }
+    }
+
+    #[test]
+    fn single_quotes_do_the_same() {
+        let o = run(table(), r"click button 'Memory'");
+        assert_eq!((o.status, o.done.len()), (0, 2), "{}", o.err);
+        let o = run(table(), r#"print 'it\'s "5" *'"#);
+        assert_eq!(o.out, "it's \"5\" *\n");
+        let quote = || Window::of(vec![item("Button", r#"Say \"hi\""#, 0, 0)]);
+        assert_eq!(run(quote(), r#"click 'Say "hi"'"#).status, 0);
+        assert!(run(quote(), "click 'Say'").err.contains(r#"no "Say""#));
+        assert!(mistake("click 'Memory").contains("a closing ' is missing"));
+        // That is for clx, as before.
+        let o = run(table(), "k \"it's\"");
+        assert_eq!(o.done, ["k \"it's\""]);
+    }
+
+    #[test]
+    fn type_into_adds_to_what_is_there() {
+        let mut window = form();
+        window.takes = true;
+        let o = run(window, "type ' tea' into inputbox 'Search *' 1s");
+        assert_eq!(o.status, 0, "{}", o.err);
+        assert_eq!(o.done, ["m 10 25", "click", TO_THE_END, "k \" tea\""]);
+        // Not taken by the field.
+        let o = run(form(), "type 'tea' into first 'City'");
+        assert!(o.err.contains("typed, but"), "{}", o.err);
+        assert!(mistake("fill 'tea' into 'City'").contains("with"));
+        assert!(mistake("type 'a\\t' into 'City'").contains("tab"));
+    }
+
+    #[test]
+    fn a_field_that_grows_is_still_the_same() {
+        let state = r#","value":"","id":"a""#;
+        let mut window = Window::of(vec![("TextArea", "Rich".into(), 0, 0, state)]);
+        window.on_click = Some(|items, _, _| {
+            items[0].4 = r#","value":"tea","id":"a","focused":true"#;
+        });
+        window.on_look = Some(|items, _| {
+            if items[0].4.contains("focused") {
+                items[0].2 += 3;
+            }
+        });
+        let o = run(window, "fill inputbox 'Rich' with 'tea'");
+        assert_eq!(o.status, 0, "{}", o.err);
+    }
+
+    #[test]
+    fn beside_means_the_same_row() {
+        let window = || {
+            let mut items = vec![];
+            for (n, name) in ["tea", "water", "milk"].into_iter().enumerate() {
+                let y = n as i64 * 30;
+                items.push(item("StaticText", name, 0, y));
+                items.push(item("Button", "Edit", 100, y + 3));
+                items.push(item("Button", "Remove", 200, y));
+            }
+            // Around all of them.
+            items.push(("Table", "list".into(), 0, 0, r#","w":300,"h":90"#));
+            Window::of(items)
+        };
+        let o = run(window(), "click button \"Remove\" beside text \"water\"");
+        assert_eq!((o.status, &o.done[0][..]), (0, "m 210 35"), "{}", o.err);
+        for (line, status) in [
+            ("click button beside text \"water\"", 1),
+            ("click first button beside text \"water\"", 0),
+            ("click button \"Remove\" beside button \"Edit\"", 1),
+            ("click button \"Remove\" beside button \"Edit\" #3", 0),
+            ("click button \"Remove\" beside \"juice\" if exists", 0),
+            ("assert not button \"Remove\" beside \"juice\"", 0),
+            ("assert button \"Remove\" beside \"milk\" enabled", 0),
+            ("assert Table \"list\" beside \"milk\"", 1),
+        ] {
+            let o = run(window(), line);
+            assert_eq!(o.status, status, "{line}: {}", o.err);
+        }
+    }
+
+    #[test]
+    fn reads_no_password_and_nothing_that_was_cut() {
+        let long = format!(r#","value":"{}""#, "a".repeat(200)).leak();
+        let window = || {
+            Window::of(vec![
+                ("TextField", "Code".into(), 0, 0, r#","secret":true"#),
+                ("TextField", "Long".into(), 0, 20, &*long),
+                ("CheckBox", "Wrap".into(), 0, 40, r#","value":"1""#),
+                item("TextField", "Empty", 0, 60),
+            ])
+        };
+        for (name, text) in [("Wrap", "on"), ("Empty", "")] {
+            let o = run(
+                window(),
+                &format!("read \"{name}\" into $x\nprint \"<\" $x \">\""),
+            );
+            assert_eq!(o.out, format!("<{text}>\n"), "{}", o.err);
+        }
+        for name in ["Code", "Long", "None"] {
+            let o = run(window(), &format!("read \"{name}\" into $x"));
+            assert_eq!(o.status, 1, "{name}");
+        }
     }
 
     #[test]

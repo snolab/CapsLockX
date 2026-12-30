@@ -25,6 +25,8 @@ Invoke-WebRequest -UseBasicParsing -Uri $Asset.browser_download_url -OutFile $Tm
 # hook, which a kill does not. An old clx that stays is killed after 5 seconds.
 $Exe = Join-Path $InstallDir $BinName
 function Get-Installed { @(Get-Process clx -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) }
+$Scripts = Get-Process clx-do -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $InstallDir "clx-do.exe") }
+if ($Scripts) { throw "clx-do is running a script (process $($Scripts.Id -join ', ')). Wait until it is done, or stop it, and install again. Nothing was changed." }
 if (Get-Installed) {
     Start-Process $Exe "quit" -WindowStyle Hidden
     for ($i = 0; $i -lt 20 -and (Get-Installed); $i++) { Start-Sleep -Milliseconds 250 }

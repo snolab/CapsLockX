@@ -1,14 +1,15 @@
 //! Performs steps on a connection to clx.
 
+use crate::clock::{sleep, Instant};
 use crate::json::Json;
 use crate::script::{
-    is_input, quoted, Condition, Fact, Pattern, State, Step, Target, What, Which, INPUTBOX,
+    can_be_typed, is_input, quoted, quoted_whole, Condition, Fact, Pattern, State, Step, Target,
+    Variables, What, Which, INPUTBOX, NO_TABS,
 };
 use crate::Conn;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Write};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Between two looks of a `wait`, and a quarter of the time that the last one took,
 /// so that waiting does not keep the other app busy.
@@ -92,24 +93,42 @@ pub struct Run<'a, S: Conn> {
     strict: bool,
     /// When the last line did something.
     acted: Option<Instant>,
+    pub variables: Variables,
     pub all_ok: bool,
+    /// Errors tell the line. At a prompt there is only one.
+    pub numbered: bool,
 }
 
 /// What is done to an element.
 enum Act<'a> {
     Click(&'a str),
-    Type(&'a str),
+    Type { text: &'a str, append: bool },
+    Read,
 }
+
+/// Replaces everything, or goes behind it.
+pub const SELECT_ALL: &str = match cfg!(target_os = "macos") {
+    true => "k w-a",
+    false => "k c-a",
+};
+pub const TO_THE_END: &str = match cfg!(target_os = "macos") {
+    true => "k w-down",
+    false => "k c-end",
+};
 
 impl Act<'_> {
     fn fits(&self, element: &Element) -> Result<(), &'static str> {
         match self {
+            Act::Click(_) | Act::Type { .. } if element.covered => {
+                Err("is covered by something else, so nothing was done")
+            }
             Act::Click(_) if element.disabled => Err("is disabled, so not clicked"),
-            Act::Type(_) if element.disabled => Err("is disabled, so nothing was typed"),
-            Act::Type(text) if text.contains('\n') && element.role != "TextArea" => {
+            Act::Type { .. } if element.disabled => Err("is disabled, so nothing was typed"),
+            Act::Type { text, .. } if text.contains('\n') && element.role != "TextArea" => {
                 Err("may have only one line, where a new line sends the form, so nothing was typed")
             }
-            Act::Type(_) if element.secret => Err("is a password field, so nothing was typed"),
+            Act::Type { .. } if element.secret => Err("is a password field, so nothing was typed"),
+            Act::Read if element.secret => Err("is a password field, so it was not read"),
             _ => Ok(()),
         }
     }
@@ -178,7 +197,9 @@ impl<'a, S: Conn> Run<'a, S> {
             prog,
             strict: false,
             acted: None,
+            variables: Variables::new(),
             all_ok: true,
+            numbered: true,
         }
     }
 
@@ -187,30 +208,54 @@ impl<'a, S: Conn> Run<'a, S> {
     }
 
     pub fn step(&mut self, step: &Step) -> Result<(), Stop> {
-        self.strict |= !matches!(step.what, What::Send(_) | What::Print(_) | What::Mode(_));
+        self.strict |= !matches!(
+            step.what,
+            What::Send(_) | What::Keys(_) | What::Print(_) | What::Mode(_) | What::Let(..)
+        );
         match &step.what {
-            What::Send(line) => match self.link.ask(line)? {
-                Ok(None) if line.starts_with(b"w ") => {}
-                Ok(None) => self.acted = Some(Instant::now()),
-                Ok(Some(data)) => writeln!(self.out, "{data}")?,
-                Err(why) => {
-                    self.report(step.line, &why)?;
-                    if self.strict {
-                        return Err(Stop::Failed);
-                    }
-                }
-            },
-            What::Print(text) => writeln!(self.out, "{text}")?,
-            What::Fail(text) => return self.fail(step, text),
+            What::Keys(text) => {
+                let text = self.fill_in(step, |known| text.with(known))?;
+                self.send_line(step, format!("k {}", for_clx(&text)).as_bytes())?;
+            }
+            What::Send(line) => self.send_line(step, line)?,
+            What::Let(name, text) => {
+                let text = self.fill_in(step, |known| text.with(known))?;
+                self.variables.insert(name.clone(), text);
+            }
+            What::Read {
+                target,
+                into,
+                patience,
+            } => {
+                let target = self.fill_in(step, |known| target.with(known))?;
+                let found =
+                    self.find_for(step, Which::Uniq, &target, &Act::Read, *patience, false)?;
+                let element = &found.expect("or an error")[0];
+                match element.content() {
+                    Ok(text) => self.variables.insert(into.clone(), text),
+                    Err(why) => return self.fail(step, &format!("{} {why}", element.call())),
+                };
+            }
+            What::Print(text) => {
+                let text = self.fill_in(step, |known| text.with(known))?;
+                writeln!(self.out, "{text}")?;
+            }
+            What::Fail(text) => {
+                let text = self.fill_in(step, |known| text.with(known))?;
+                return self.fail(step, &text);
+            }
             What::Mode(mode) => {
                 if let Err(why) = self.set_mode(mode)? {
                     return self.fail(step, &why);
                 }
             }
-            What::Find(target) => match self.look()?.and_then(|view| view.find(target)) {
-                Ok(list) => write!(self.out, "{list}")?,
-                Err(trouble) => return self.fail(step, &trouble.why()),
-            },
+            What::Find(target) => {
+                let target = self.fill_in(step, |known| target.with(known))?;
+                match self.look()?.and_then(|view| view.find(&target)) {
+                    Ok(list) => write!(self.out, "{list}")?,
+                    Err(trouble) => return self.fail(step, &trouble.why()),
+                }
+            }
             What::Click {
                 which,
                 target,
@@ -219,6 +264,7 @@ impl<'a, S: Conn> Run<'a, S> {
                 if_exists,
             } => {
                 let act = Act::Click(how);
+                let target = &self.fill_in(step, |known| target.with(known))?;
                 return match self.find_for(step, *which, target, &act, *patience, *if_exists)? {
                     Some(elements) => self.act(step, target, &act, &elements),
                     None => Ok(()),
@@ -228,17 +274,28 @@ impl<'a, S: Conn> Run<'a, S> {
                 which,
                 target,
                 text,
+                append,
                 patience,
                 if_exists,
             } => {
-                let act = Act::Type(text);
+                let text = &self.fill_in(step, |known| text.with(known))?;
+                if !can_be_typed(text) {
+                    return self.fail(step, NO_TABS);
+                }
+                let append = *append;
+                let act = Act::Type { text, append };
+                let target = &self.fill_in(step, |known| target.with(known))?;
                 return match self.find_for(step, *which, target, &act, *patience, *if_exists)? {
                     Some(elements) => self.act(step, target, &act, &elements),
                     None => Ok(()),
                 };
             }
-            What::Wait(condition, patience) => return self.wait(step, condition, *patience),
+            What::Wait(condition, patience) => {
+                let condition = self.fill_in(step, |known| condition.with(known))?;
+                return self.wait(step, &condition, *patience);
+            }
             What::Assert(condition) => {
+                let condition = &self.fill_in(step, |known| condition.with(known))?;
                 if let Err(why) = self.holds(condition)? {
                     return self.fail(step, &format!("{condition} is not true: {why}"));
                 }
@@ -272,9 +329,39 @@ impl<'a, S: Conn> Run<'a, S> {
         Ok(())
     }
 
+    fn send_line(&mut self, step: &Step, line: &[u8]) -> Result<(), Stop> {
+        match self.link.ask(line)? {
+            Ok(None) if line.starts_with(b"w ") => {}
+            Ok(None) => self.acted = Some(Instant::now()),
+            Ok(Some(data)) => writeln!(self.out, "{data}")?,
+            Err(why) => {
+                self.report(step.line, &why)?;
+                if self.strict {
+                    return Err(Stop::Failed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the values of variables in their places.
+    fn fill_in<T>(
+        &mut self,
+        step: &Step,
+        with: impl Fn(&Variables) -> Result<T, String>,
+    ) -> Result<T, Stop> {
+        match with(&self.variables) {
+            Ok(done) => Ok(done),
+            Err(why) => self.fail(step, &why),
+        }
+    }
+
     fn report(&mut self, line: usize, why: &str) -> io::Result<()> {
         self.all_ok = false;
-        writeln!(self.err, "{}: line {line}: {why}", self.prog)
+        match self.numbered {
+            true => writeln!(self.err, "{}: line {line}: {why}", self.prog),
+            false => writeln!(self.err, "! {why}"),
+        }
     }
 
     fn fail<T>(&mut self, step: &Step, why: &str) -> Result<T, Stop> {
@@ -297,6 +384,14 @@ impl<'a, S: Conn> Run<'a, S> {
     }
 
     fn judge(&mut self, condition: &Condition) -> Result<Verdict, Stop> {
+        // Needs no look at the window.
+        if let Fact::Variable(name, pattern) = &condition.fact {
+            let value = self.variables.get(name).cloned().unwrap_or_default();
+            return Ok(match pattern.matches(&value) != condition.not {
+                true => Verdict::Yes,
+                false => Verdict::No(format!("it is {}", quoted(&value))),
+            });
+        }
         Ok(match self.look()? {
             Ok(view) => view.judge(condition),
             Err(trouble) => trouble.into(),
@@ -305,6 +400,7 @@ impl<'a, S: Conn> Run<'a, S> {
 
     /// Whether it holds, and why not. Fails the step if that cannot be told.
     fn known(&mut self, step: &Step, condition: &Condition) -> Result<Result<(), String>, Stop> {
+        let condition = &self.fill_in(step, |known| condition.with(known))?;
         match self.judge(condition)? {
             Verdict::Yes => Ok(Ok(())),
             Verdict::No(why) => Ok(Err(why)),
@@ -338,7 +434,7 @@ impl<'a, S: Conn> Run<'a, S> {
                 self.report(step.line, &why)?;
                 return Err(Stop::RanOut);
             };
-            thread::sleep((PAUSE + looked.elapsed() / 4).min(left));
+            sleep((PAUSE + looked.elapsed() / 4).min(left));
         }
     }
 
@@ -360,7 +456,7 @@ impl<'a, S: Conn> Run<'a, S> {
             // Before the look: a slow one must not outlast the question.
             let restless = self.settling();
             let found = self.look()?.and_then(|view| match act {
-                Act::Type(_) if !view.states => Err(Trouble::Broken(OLD.into())),
+                Act::Type { .. } | Act::Read if !view.states => Err(Trouble::Broken(OLD.into())),
                 _ => view.pick(which, target),
             });
             let mut absent = false;
@@ -374,7 +470,7 @@ impl<'a, S: Conn> Run<'a, S> {
                     // and an app can be late to say so.
                     None if restless && before.as_ref() != Some(&elements) => {
                         before = Some(elements);
-                        thread::sleep(PAUSE);
+                        sleep(PAUSE);
                         continue;
                     }
                     None => return Ok(Some(elements)),
@@ -397,7 +493,7 @@ impl<'a, S: Conn> Run<'a, S> {
                 self.report(step.line, &format!("waited {patience:?} in vain: {why}"))?;
                 return Err(Stop::RanOut);
             }
-            thread::sleep((PAUSE + looked.elapsed() / 4).min(left));
+            sleep((PAUSE + looked.elapsed() / 4).min(left));
         }
     }
 
@@ -472,7 +568,8 @@ impl<'a, S: Conn> Run<'a, S> {
     ) -> Result<(), Stop> {
         match act {
             Act::Click(how) => self.click(step, target, how, element),
-            Act::Type(text) => self.type_into(step, target, text, element),
+            Act::Type { text, append } => self.type_into(step, target, text, *append, element),
+            Act::Read => Ok(()),
         }
     }
 
@@ -489,7 +586,9 @@ impl<'a, S: Conn> Run<'a, S> {
         // A hand needs its time. The target must still be there then.
         if seen.elapsed() > STALE {
             let still = match self.look()? {
-                Ok(view) => view.same(target, element).is_some_and(|now| !now.disabled),
+                Ok(view) => view
+                    .same(target, element)
+                    .is_some_and(|now| !now.disabled && !now.covered),
                 Err(trouble) => return self.fail(step, &trouble.why()),
             };
             if !still {
@@ -512,21 +611,27 @@ impl<'a, S: Conn> Run<'a, S> {
         self.send(step, format!("click {how}").trim_end())
     }
 
-    /// Replaces what is in a field. Types only while that field has the focus.
+    /// Replaces what is in a field, or adds to it. Types only while that field has the focus.
     fn type_into(
         &mut self,
         step: &Step,
         target: &Target,
         text: &str,
+        append: bool,
         element: &Element,
     ) -> Result<(), Stop> {
         self.click(step, target, "", element)?;
-        if self.follow(target, element, |now| now.focused)?.is_err() {
+        let Ok(focused) = self.follow(target, element, |now| now.focused)? else {
             let why = format!("{element} did not get the focus, so nothing was typed");
             return self.fail(step, &why);
-        }
-        self.send(step, "k w-a")?;
+        };
+        let whole = match append {
+            true => focused.value.unwrap_or_default() + text,
+            false => text.to_owned(),
+        };
+        self.send(step, if append { TO_THE_END } else { SELECT_ALL })?;
         match text {
+            "" if append => {}
             "" => self.send(step, "k backspace")?,
             // A hand takes so long that the focus can go elsewhere meanwhile.
             text if self.is_human()? => {
@@ -551,10 +656,13 @@ impl<'a, S: Conn> Run<'a, S> {
             }
             text => self.send(step, &format!("k {}", for_clx(text)))?,
         }
-        let is_in = |now: &Element| now.focused && holds_text(now.value.as_deref(), text);
+        let is_in = |now: &Element| now.focused && holds_text(now.value.as_deref(), &whole);
         if let Err(now) = self.follow(target, element, is_in)? {
             let now = now.map_or("cannot be found any more".into(), |now| {
-                format!("holds {}", quoted(now.value.as_deref().unwrap_or_default()))
+                format!(
+                    "holds {}",
+                    quoted_whole(now.value.as_deref().unwrap_or_default())
+                )
             });
             return self.fail(step, &format!("typed, but {} {now}", element.call()));
         }
@@ -568,20 +676,22 @@ impl<'a, S: Conn> Run<'a, S> {
         target: &Target,
         element: &Element,
         good: impl Fn(&Element) -> bool,
-    ) -> Result<Result<(), Option<Element>>, Stop> {
+    ) -> Result<Result<Element, Option<Element>>, Stop> {
         let start = Instant::now();
         loop {
             let now = self
                 .look()?
                 .ok()
-                .and_then(|view| view.same(target, element));
-            if now.as_ref().is_some_and(&good) {
-                return Ok(Ok(()));
-            }
+                // A field can grow with its text, and then its middle moves.
+                .and_then(|view| view.again(target, element));
+            let now = match now {
+                Some(now) if good(&now) => return Ok(Ok(now)),
+                now => now,
+            };
             if start.elapsed() > SETTLE {
                 return Ok(Err(now));
             }
-            thread::sleep(PAUSE);
+            sleep(PAUSE);
         }
     }
 
@@ -590,10 +700,10 @@ impl<'a, S: Conn> Run<'a, S> {
         let start = Instant::now();
         let mut before = None;
         loop {
-            thread::sleep(PAUSE * 2);
+            sleep(PAUSE * 2);
             let now = match self.look()? {
                 Ok(view) if view.truncated => Err(format!("the window changed{}", view.partly())),
-                Ok(view) => Ok(view.all(target)),
+                Ok(view) => view.all(target).map_err(Trouble::why),
                 Err(trouble) => Err(trouble.why()),
             };
             if before.as_ref() == Some(&now) && now.is_ok() || start.elapsed() > SETTLE {
@@ -652,6 +762,8 @@ pub struct Element {
     disabled: bool,
     focused: bool,
     secret: bool,
+    /// Another window lies on its middle.
+    covered: bool,
     /// The same in every look, for the same thing.
     id: Option<String>,
     /// Among those with the same role and name, from 1. 0 if it is alone.
@@ -700,6 +812,7 @@ impl Element {
             disabled: item.get("enabled") == Some(&Json::Bool(false)),
             focused: is("focused"),
             secret: is("secret"),
+            covered: is("covered"),
             id: text("id"),
             nth: 0,
         })
@@ -712,6 +825,35 @@ impl Element {
             let _ = write!(name, " #{}", self.nth);
         }
         name
+    }
+
+    /// What it holds, or else what it is called.
+    fn content(&self) -> Result<String, String> {
+        if let Some(on) = self.switch() {
+            return Ok(if on { "on" } else { "off" }.into());
+        }
+        let text = match &self.value {
+            Some(value) => value,
+            // An empty field has no value, and its name is only its label.
+            None if is_input(&self.role) => "",
+            None => &self.name,
+        };
+        match text.chars().count() < REPORTED {
+            true => Ok(text.to_owned()),
+            false => Err(format!(
+                "holds {REPORTED} characters or more, and clx tells only the first {REPORTED}, \
+                 so it was not read"
+            )),
+        }
+    }
+
+    /// The middle of one is within the height of the other.
+    fn in_row_of(&self, other: &Self) -> bool {
+        let covers = |a: &Self, b: &Self| {
+            let [_, y, _, h] = a.frame;
+            (y..=y + h).contains(&b.centre().1)
+        };
+        covers(self, other) || covers(other, self)
     }
 
     fn centre(&self) -> (i64, i64) {
@@ -730,7 +872,16 @@ impl Element {
     }
 
     fn switch(&self) -> Option<bool> {
-        let can = ["CheckBox", "RadioButton", "Switch", "MenuItem"].contains(&self.role.as_str());
+        // On Windows a button can stay pressed, and a tab can be the open one.
+        let can = [
+            "CheckBox",
+            "RadioButton",
+            "Switch",
+            "MenuItem",
+            "Button",
+            "TabItem",
+        ];
+        let can = can.contains(&self.role.as_str());
         match self.value.as_deref() {
             Some("1") if can => Some(true),
             Some("0") if can => Some(false),
@@ -755,6 +906,9 @@ impl Element {
             State::Focused => self.focused,
             State::Value(pattern) => match &self.value {
                 Some(value) => pattern.matches(value),
+                None if self.secret => return Err(format!("{self} is a password field")),
+                // Its name is only its label.
+                None if is_input(&self.role) => pattern.matches(""),
                 // Without a title, its value is what it is called by.
                 None => pattern.matches(&self.name),
             },
@@ -810,12 +964,23 @@ impl View {
     }
 
     /// All that match, without a look at `#n`, from top to bottom.
-    fn all(&self, target: &Target) -> Vec<Element> {
+    fn all(&self, target: &Target) -> Result<Vec<Element>, Trouble> {
+        let mut found = self.matching(target);
+        if let Some(anchor) = &target.beside {
+            let anchor = self.only(anchor)?;
+            // What it lies in, such as the whole row or list, is not beside it.
+            found.retain(|e| !e.holds(&anchor) && !anchor.holds(e) && e.in_row_of(&anchor));
+        }
+        Ok(found)
+    }
+
+    fn matching(&self, target: &Target) -> Vec<Element> {
         let role = |e: &Element| match &target.role {
             Some(role) if role.eq_ignore_ascii_case("StaticText") => e.role == "Text",
             Some(role) if role.eq_ignore_ascii_case(INPUTBOX) => is_input(&e.role),
             Some(role) => role.eq_ignore_ascii_case(&e.role),
-            None => true,
+            // Nobody means the window itself with only a name.
+            None => target.name.is_none() || e.role != "WindowButton",
         };
         let name = |e: &Element| target.name.as_ref().is_none_or(|n| n.matches(&e.name));
         let matching = self.elements.iter().filter(|e| role(e) && name(e));
@@ -828,14 +993,14 @@ impl View {
 
     /// `element` as it is now, if it is still in its place.
     fn same(&self, target: &Target, element: &Element) -> Option<Element> {
-        let mut now = self.all(target).into_iter();
+        let mut now = self.all(target).ok()?.into_iter();
         now.find(|now| now.same_name(element) && now.centre() == element.centre())
     }
 
     /// `element` as it is now, wherever it is now.
     fn again(&self, target: &Target, element: &Element) -> Option<Element> {
         let by_id = |now: &Element| now.id.is_some() && now.id == element.id;
-        let mut now = self.all(target).into_iter();
+        let mut now = self.all(target).ok()?.into_iter();
         now.find(by_id).or_else(|| self.same(target, element))
     }
 
@@ -872,7 +1037,7 @@ impl View {
 
     /// The one that is meant.
     pub fn only(&self, target: &Target) -> Result<Element, Trouble> {
-        let found = self.all(target);
+        let found = self.all(target)?;
         if let Some(nth) = target.nth {
             return match found.get(nth - 1) {
                 // Those before it may be among what was not read.
@@ -905,7 +1070,7 @@ impl View {
         if which == Which::Uniq {
             return self.only(target).map(|element| vec![element]);
         }
-        let mut found = self.all(target);
+        let mut found = self.all(target)?;
         if found.is_empty() {
             return Err(self.missing(target));
         }
@@ -925,7 +1090,7 @@ impl View {
     pub fn find(&self, target: &Target) -> Result<String, Trouble> {
         let mut found = match target == &Target::default() {
             true => self.elements.clone(),
-            false => self.all(target),
+            false => self.all(target)?,
         };
         let mut out = String::new();
         if target == &Target::default() {
@@ -955,7 +1120,12 @@ impl View {
                 format!("it is {}", self.place()),
             ),
             Fact::Element(target, None) => {
-                let found = self.all(target);
+                let found = match self.all(target) {
+                    Ok(found) => found,
+                    // Without the row there is nothing in it.
+                    Err(Trouble::Missing(_)) => Vec::new(),
+                    Err(trouble) => return trouble.into(),
+                };
                 let there = match target.nth {
                     Some(nth) => found.len() >= nth,
                     None => !found.is_empty(),
@@ -968,6 +1138,7 @@ impl View {
                     },
                 }
             }
+            Fact::Variable(..) => unreachable!("judged without a window"),
             Fact::Element(..) if !self.states => return Verdict::Broken(OLD.into()),
             Fact::Element(target, Some(state)) => match self.only(target) {
                 Ok(element) => match element.is(state) {

@@ -22,6 +22,9 @@ pub struct FullConfig {
     pub scroll_speed: f64,
     #[serde(default)]
     pub request_admin: bool,
+    /// Whoever can reach the control socket may read the front window.
+    #[serde(default)]
+    pub clx_do_read: bool,
     /// Auto-upgrade (git pull --ff-only) + rebuild on startup when running from
     /// a local git checkout and the binary is behind HEAD. See self_update.rs.
     #[serde(default = "default_auto_rebuild")]
@@ -93,6 +96,7 @@ impl Default for FullConfig {
             mouse_speed: 5900.0,
             scroll_speed: 1600.0,
             request_admin: false,
+            clx_do_read: false,
             auto_rebuild: true,
             stt_engine: "sherpa".to_string(),
             gemini_api_key: String::new(),
@@ -126,6 +130,7 @@ impl FullConfig {
             mouse_speed: cfg.speed.mouse_speed,
             scroll_speed: cfg.speed.scroll_speed,
             request_admin: false,
+            clx_do_read: clx_do_read(), // not in ClxConfig
             auto_rebuild: true,
             stt_engine: cfg.stt_engine.clone(),
             gemini_api_key: cfg.gemini_api_key.clone(),
@@ -201,6 +206,15 @@ pub fn config_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("CapsLockX")
         .join("config.json")
+}
+
+/// Read each time, so that switching it off counts at once.
+pub fn clx_do_read() -> bool {
+    std::fs::read(config_path())
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .and_then(|cfg| cfg.get("clx_do_read")?.as_bool())
+        .unwrap_or(false)
 }
 
 pub fn load() -> FullConfig {

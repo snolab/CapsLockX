@@ -24,8 +24,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -68,6 +69,25 @@ pub fn release_held_buttons() {
             send(&[mouse_inp(0, 0, 0, up.0)]);
         }
     }
+}
+
+/// The modifiers that a combo has put down, until it goes up. Nothing overlaps one.
+static COMBO_HOLDS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// All of a character at once, or the target sees two broken halves.
+fn units(one: &str, up: bool) -> Vec<INPUT> {
+    // Browsers ignore a new line that comes as a character.
+    if one == "\n" {
+        let flags = if up {
+            KEYEVENTF_KEYUP
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        };
+        return vec![kbd(keycode_to_vk(KeyCode::Enter), flags)];
+    }
+    one.encode_utf16()
+        .map(|unit| unicode_unit(unit, up))
+        .collect()
 }
 
 // ── WinPlatform ───────────────────────────────────────────────────────────────
@@ -577,9 +597,16 @@ impl Platform for WinPlatform {
         if text.is_empty() {
             return;
         }
-        let mut batch: Vec<INPUT> = Vec::with_capacity(text.len() * 2);
+        let mut batch: Vec<INPUT> = Vec::with_capacity(4);
         let mut buf = [0u16; 2];
         for ch in text.chars() {
+            if ch == '\n' {
+                batch.extend(units("\n", false));
+                batch.extend(units("\n", true));
+                send(&batch);
+                batch.clear();
+                continue;
+            }
             for unit in ch.encode_utf16(&mut buf) {
                 batch.push(unicode_unit(*unit, false));
                 batch.push(unicode_unit(*unit, true));
@@ -589,6 +616,47 @@ impl Platform for WinPlatform {
             send(&batch);
             batch.clear();
         }
+    }
+
+    fn text_down(&self, one: &str) {
+        // Of several code points only the last one stays down.
+        let last = one.char_indices().last().map_or(0, |(at, _)| at);
+        self.type_text(&one[..last]);
+        send(&units(&one[last..], false));
+    }
+
+    fn text_up(&self, one: &str) {
+        let last = one.char_indices().last().map_or(0, |(at, _)| at);
+        send(&units(&one[last..], true));
+    }
+
+    fn combo_down(&self, key: KeyCode, mods: &[KeyCode]) {
+        // One that somebody holds is not ours to let go.
+        let ours: Vec<u16> = mods
+            .iter()
+            .filter(|m| !modifier_held(**m))
+            .map(|m| keycode_to_vk(*m))
+            .collect();
+        let down = |vk: u16| kbd(vk, KEYBD_EVENT_FLAGS(0));
+        let mut inputs: Vec<INPUT> = ours.iter().map(|vk| down(*vk)).collect();
+        inputs.push(down(keycode_to_vk(key)));
+        *COMBO_HOLDS.lock().unwrap_or_else(|e| e.into_inner()) = ours;
+        send(&inputs);
+    }
+
+    fn combo_up(&self, key: KeyCode, _mods: &[KeyCode]) {
+        let ours = std::mem::take(&mut *COMBO_HOLDS.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut inputs = vec![kbd(keycode_to_vk(key), KEYEVENTF_KEYUP)];
+        inputs.extend(ours.iter().rev().map(|vk| kbd(*vk, KEYEVENTF_KEYUP)));
+        send(&inputs);
+    }
+
+    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
+        crate::screen_read::ocr(region)
+    }
+
+    fn read_tree(&self) -> Result<String, String> {
+        crate::screen_read::tree()
     }
 
     fn mouse_move(&self, dx: i32, dy: i32) {
@@ -1157,6 +1225,11 @@ const TOKEN_UI_ACCESS: TOKEN_INFORMATION_CLASS = TOKEN_INFORMATION_CLASS(26);
 /// cannot be opened, which for our purposes reads as "something we cannot see
 /// into" rather than as an error.
 fn process_image_name(pid: u32) -> Option<String> {
+    let full = process_image_path(pid)?;
+    Some(full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string())
+}
+
+pub(crate) fn process_image_path(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, BOOL(0), pid).ok()?;
         let mut buf = [0u16; 260];
@@ -1172,8 +1245,7 @@ fn process_image_name(pid: u32) -> Option<String> {
         if !ok {
             return None;
         }
-        let full = String::from_utf16_lossy(&buf[..len as usize]);
-        Some(full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string())
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 
@@ -1283,6 +1355,11 @@ fn process_reach(pid: u32) -> ProcessReach {
     }
     map.insert(pid, reach);
     reach
+}
+
+/// Whether Windows keeps this clx from reading and driving the windows of `pid`.
+pub(crate) fn is_out_of_reach(pid: u32) -> bool {
+    process_reach(pid).elevated && !process_reach(std::process::id()).elevated
 }
 
 /// Should this window be invisible to every window-management feature?
