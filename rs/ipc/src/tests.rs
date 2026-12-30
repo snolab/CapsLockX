@@ -110,6 +110,33 @@ fn tcp_without_the_token_performs_nothing() {
     });
 }
 
+/// What clx starts can live longer than clx.
+#[test]
+fn another_program_does_not_keep_the_connection() {
+    use crate::Conn;
+    use std::process::{Command, Stdio};
+
+    let endpoint = Endpoint::at(scratch("k"));
+    let listener = tcp::Listener::bind(&endpoint).unwrap();
+    let mut client = tcp::connect(&endpoint).unwrap();
+    let mut server = listener.accept().unwrap();
+    let copy = server.duplicate().unwrap();
+    assert!(server.read(&mut [0; 99]).unwrap() > 0, "the token");
+    let (program, how) = match cfg!(windows) {
+        true => ("ping", &["-n", "9", "127.0.0.1"][..]),
+        false => ("sleep", &["8"][..]),
+    };
+    let mut other = Command::new(program);
+    let mut other = other.args(how).stdout(Stdio::null()).spawn().unwrap();
+    drop((server, copy));
+    let limit = std::time::Duration::from_secs(4);
+    client.set_patience(Some(limit)).unwrap();
+    let end = client.read(&mut [0]);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(end.expect("the end of the connection"), 0);
+}
+
 #[test]
 fn a_question_does_not_wait_for_ever() {
     use crate::run::Link;
