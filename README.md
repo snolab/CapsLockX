@@ -71,11 +71,11 @@ irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 
 
 On a Mac, then start CapsLockX from the Applications folder and give it the Accessibility permission. On Linux, read [the Linux section](./docs/installation.md#linux) first.
 
-For the stable version 2.1.1, download a file as described below. npm and Chocolatey are not usable at the moment.
+For the stable version 2.1.2, download a file as described below. npm and Chocolatey are not usable at the moment.
 
 ### macOS
 
-1. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
+1. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-x86_64.pkg). macOS blocks it at first, because CapsLockX has no paid Apple certificate yet: choose **Open Anyway** in System Settings → Privacy & Security.
 2. Start CapsLockX from the Applications folder.
 
 Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). macOS 27 gives it [another name](./docs/installation.md#permissions). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
@@ -111,7 +111,7 @@ Ask a question, and the answer appears in an overlay panel. It needs [Ollama](ht
 
 ### `clx agent` — LLM agent
 
-`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.1 you must also have saved Preferences once; later versions take the key from Preferences too.
+`Space+M` only shows a message for now; use the command in a terminal. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.2 you must also have saved Preferences once; later versions take the key from Preferences too.
 
 Describe a task; the agent reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates the UI via the CLX command language:
 

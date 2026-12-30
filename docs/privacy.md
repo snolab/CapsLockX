@@ -1,6 +1,6 @@
 # Privacy
 
-CapsLockX sees every key you press, because that is how it finds its own keys. This page says what it does with them, what it stores, and what it sends. It describes version 2.1.1.
+CapsLockX sees every key you press, because that is how it finds its own keys. This page says what it does with them, what it stores, and what it sends. It describes version 2.1.2.
 
 **In short**
 
@@ -63,7 +63,7 @@ Nothing. Messages appear only in the terminal.
 
 ## Before you share a log
 
-Versions up to 2.2.0-beta.3 write your settings into the log when you save them, API keys included. So:
+Versions up to 2.1.1, and the pre-releases 2.2.0-beta.0 to beta.3, write your settings into the log when you save them, API keys included. So:
 
 - Do not send a log to anybody and do not attach it to an issue before you have looked through it.
 - If you have shared such a log, create a new API key at your provider and delete the old one.

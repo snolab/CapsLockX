@@ -1,6 +1,6 @@
 # CapsLockX Installation Guide
 
-This page is about version 2.1.1, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
+This page is about version 2.1.2, the newest stable release. All files are on the [releases page](https://github.com/snolab/CapsLockX/releases/latest).
 
 To install with one line instead, see [One-line install](#one-line-install). npm and Chocolatey are not usable at the moment.
 
@@ -8,8 +8,8 @@ To install with one line instead, see [One-line install](#one-line-install). npm
 |---|---|
 | Windows 10 or 11, 64 bit (x86_64) | [CapsLockX-setup-windows-x86_64.exe](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-windows-x86_64.exe) |
 | Windows, without installation | [CapsLockX-portable-windows-x86_64.zip](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-portable-windows-x86_64.zip) |
-| Mac with Apple chip | [CapsLockX-2.1.1-macos-arm64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-arm64.pkg) |
-| Mac with Intel chip | [CapsLockX-2.1.1-macos-x86_64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-x86_64.pkg) |
+| Mac with Apple chip | [CapsLockX-2.1.2-macos-arm64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-arm64.pkg) |
+| Mac with Intel chip | [CapsLockX-2.1.2-macos-x86_64.pkg](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-x86_64.pkg) |
 | Linux, x86_64 (experimental) | [CapsLockX-setup-linux-x86_64.deb](https://github.com/snolab/CapsLockX/releases/latest/download/CapsLockX-setup-linux-x86_64.deb) |
 
 The old AutoHotkey program (1.x, Windows only) is in the [release v1.35.0](https://github.com/snolab/CapsLockX/releases/tag/v1.35.0). It is no longer developed, so please take 2.x for a new installation.
@@ -41,10 +41,10 @@ irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 
 To choose a version, set `CLX_VERSION` to its tag. On macOS and Linux put it before `bash`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | CLX_VERSION=v2.1.1 bash
+curl -fsSL https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.sh | CLX_VERSION=v2.1.2 bash
 ```
 
-On Windows run `$env:CLX_VERSION = "v2.1.1"` first.
+On Windows run `$env:CLX_VERSION = "v2.1.2"` first.
 
 ## Windows
 

@@ -1,6 +1,6 @@
 # Keys
 
-This page lists the keys of CapsLockX 2.x, with a column for each system. It describes version 2.1.1, the newest stable release. "Not yet" means that the code has it, but no release. "Since 2.2 beta" means the key is only in the [pre-releases](https://github.com/snolab/CapsLockX/releases), which have files for macOS since 2.2.0-beta.4.
+This page lists the keys of CapsLockX 2.x, with a column for each system. It describes version 2.1.2, the newest stable release. "Not yet" means that the code has it, but no release. "Since 2.2 beta" means the key is only in the [pre-releases](https://github.com/snolab/CapsLockX/releases), which have files for macOS since 2.2.0-beta.4.
 
 For the AutoHotkey program (1.x, Windows) see the [1.x guide](README.en.md).
 

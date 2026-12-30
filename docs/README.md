@@ -28,11 +28,11 @@ irm https://raw.githubusercontent.com/snolab/CapsLockX/beta/scripts/install.ps1 
 
 On a Mac, then start CapsLockX from the Applications folder and give it the Accessibility permission. On Linux, read [the Linux section](installation.md#linux) first.
 
-For the stable version 2.1.1, download a file as described below. npm and Chocolatey are not usable at the moment.
+For the stable version 2.1.2, download a file as described below. npm and Chocolatey are not usable at the moment.
 
 ### macOS
 
-1. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.1/CapsLockX-2.1.1-macos-x86_64.pkg). macOS blocks it at first: choose **Open Anyway** in System Settings → Privacy & Security.
+1. Download and open the `.pkg` for [Apple chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-arm64.pkg) or [Intel chips](https://github.com/snolab/CapsLockX/releases/download/v2.1.2/CapsLockX-2.1.2-macos-x86_64.pkg). macOS blocks it at first: choose **Open Anyway** in System Settings → Privacy & Security.
 2. Start CapsLockX from the Applications folder.
 
 Grant **Accessibility** permission when prompted (System Settings → Privacy & Security → Accessibility). `Space+V` also needs **Microphone**: macOS asks when you speak for the first time.
@@ -122,7 +122,7 @@ A floating overlay panel for quick questions without context-switching to a brow
 
 ## LLM agent — `clx agent`
 
-Only on macOS. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.1 you must also have saved Preferences once; later versions take the key from Preferences too. `Ctrl+C` stops it.
+Only on macOS. It needs a Gemini key in `GEMINI_API_KEY`. Up to 2.1.2 you must also have saved Preferences once; later versions take the key from Preferences too. `Ctrl+C` stops it.
 
 Give the agent a task in natural language; it reads the front window (AX tree) and a small screenshot, sends both to Google Gemini, and operates your computer via the CLX command language:
 
