@@ -39,7 +39,7 @@ where
                     let Ok(watched) = stream.duplicate() else {
                         continue;
                     };
-                    let handler = factory(Peer::new(move || watched.peer_gone()));
+                    let handler = factory(Peer::of(watched));
                     let token = listener.token().map(str::to_owned);
                     let _ = thread::Builder::new()
                         .name("clx-ipc-conn".into())

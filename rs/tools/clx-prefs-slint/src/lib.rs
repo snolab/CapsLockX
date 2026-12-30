@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+pub mod agents;
+
 slint::include_modules!();
 
 fn config_path() -> PathBuf {
@@ -49,8 +51,12 @@ fn settings_in(text: &[u8]) -> Result<Value, String> {
     ))
 }
 
-fn load_config() -> Value {
-    read_config().unwrap_or_else(|_| json!({}))
+/// The settings, and why nothing can be saved, if so.
+fn load_config() -> (Value, String) {
+    match read_config() {
+        Ok(settings) => (settings, String::new()),
+        Err(why) => (json!({}), why),
+    }
 }
 
 fn cfg_bool(v: &Value, k: &str, d: bool) -> bool {
@@ -90,8 +96,22 @@ const CLX_DO: [&str; 4] = [
     "clx_do_whole_screen",
 ];
 
+/// In the order of [`CLX_DO`].
+fn switches(cfg: &Value) -> [bool; 4] {
+    CLX_DO.map(|key| cfg_bool(cfg, key, false))
+}
+
+/// One of [`CLX_DO`]. Everything else in the file stays.
+fn save_switch(key: &str, on: bool) {
+    // Else the window says why nothing is saved.
+    if let Ok(mut latest) = read_config() {
+        latest[key] = json!(on);
+        save_config(&latest);
+    }
+}
+
 fn show_clx_do(win: &PrefsWindow, cfg: &Value) {
-    let [act, read, capture, outside] = CLX_DO.map(|key| cfg_bool(cfg, key, false));
+    let [act, read, capture, outside] = switches(cfg);
     win.set_clx_do_act(act);
     win.set_clx_do_read(read);
     win.set_clx_do_capture(capture);
@@ -140,6 +160,60 @@ fn exit_with_parent() {
 #[cfg(not(windows))]
 fn exit_with_parent() {}
 
+/// Moves and shrinks the window of this thread, as soon as it shows, so that all of it is on its
+/// screen and none below the taskbar. By itself Windows puts a new one anywhere.
+fn fit_to_screen() {
+    #[cfg(windows)]
+    slint::Timer::single_shot(std::time::Duration::ZERO, || unsafe {
+        use windows::Win32::Foundation::LPARAM;
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(fit), LPARAM(0));
+    });
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fit(
+    window: windows::Win32::Foundation::HWND,
+    _: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use windows::Win32::Foundation::{RECT, TRUE};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsWindowVisible, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    let mut now = RECT::default();
+    let mut screen = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    if IsWindowVisible(window).as_bool()
+        && GetWindowRect(window, &mut now).is_ok()
+        && GetMonitorInfoW(monitor, &mut screen).as_bool()
+    {
+        let [left, top, right, bottom] = fitted(sides(now), sides(screen.rcWork));
+        let how = SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(window, None, left, top, right - left, bottom - top, how);
+    }
+    TRUE
+}
+
+/// The place nearest to `now` that is all within `room`: left, top, right and bottom.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fitted(now: [i32; 4], room: [i32; 4]) -> [i32; 4] {
+    let along = |from: usize, to: usize| {
+        let size = (now[to] - now[from]).min(room[to] - room[from]);
+        let start = now[from].min(room[to] - size).max(room[from]);
+        (start, start + size)
+    };
+    let ((left, right), (top, bottom)) = (along(0, 2), along(1, 3));
+    [left, top, right, bottom]
+}
+
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     exit_with_parent();
 
@@ -155,7 +229,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let win = PrefsWindow::new()?;
 
     {
-        let c = load_config();
+        let (c, problem) = load_config();
+        win.set_problem(problem.into());
         win.set_use_capslock(cfg_bool(&c, "use_capslock", true));
         win.set_use_space(cfg_bool(&c, "use_space", true));
         win.set_use_insert(cfg_bool(&c, "use_insert", false));
@@ -225,13 +300,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             save_config(&c);
         });
     }
-    win.on_clx_do_toggled(|key, on| {
-        let Ok(mut latest) = read_config() else {
-            return;
-        };
-        latest[key.as_str()] = json!(on);
-        save_config(&latest);
-    });
+    win.on_clx_do_toggled(|key, on| save_switch(&key, on));
 
     // Toggling autostart can raise a UAC prompt, so drive the checkbox from what
     // the system actually ends up as rather than from what was requested.
@@ -260,10 +329,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             std::time::Duration::from_millis(500),
             move || {
                 if let Some(w) = weak.upgrade() {
-                    let (latest, problem) = match read_config() {
-                        Ok(latest) => (latest, String::new()),
-                        Err(why) => (json!({}), why),
-                    };
+                    let (latest, problem) = load_config();
                     let side_by_side = cfg_bool(&latest, "window_arrange_side_by_side", false);
                     w.set_window_arrange_side_by_side(side_by_side);
                     show_clx_do(&w, &latest);
@@ -273,6 +339,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    fit_to_screen();
     win.run()?;
     Ok(())
 }
@@ -384,6 +451,20 @@ fn autostart_hint() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_stays_on_its_screen() {
+        // To the right of the main one, and with a taskbar.
+        let room = [1920, 0, 2944, 720];
+        for (now, wanted) in [
+            ([2000, 40, 2900, 600], [2000, 40, 2900, 600]),
+            ([2083, 156, 2725, 908], [2083, 0, 2725, 720]),
+            ([2400, 300, 3300, 900], [2044, 120, 2944, 720]),
+            ([1900, -20, 3000, 500], [1920, 0, 2944, 520]),
+        ] {
+            assert_eq!(fitted(now, room), wanted, "{now:?}");
+        }
+    }
 
     #[test]
     fn a_file_with_a_mistake_is_not_replaced() {

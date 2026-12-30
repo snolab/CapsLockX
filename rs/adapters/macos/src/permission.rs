@@ -235,8 +235,9 @@ struct Events;
 impl GuideEvents for Events {
     fn on_grant(&self, grant: Grant) {
         if grant.is_done() {
-            // Preferences may be showing the old answer.
+            // These may be showing the old answer.
             crate::prefs::report_screen_recording(false);
+            crate::agents::look_again();
         }
     }
 }

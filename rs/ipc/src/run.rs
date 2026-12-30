@@ -654,6 +654,15 @@ impl<'a, S: Conn> Run<'a, S> {
         }
         Ok(match self.look()? {
             Ok(view) => view.judge(condition),
+            // If there is none in front, that one is not either: it may have been the last.
+            Err(refusal)
+                if refusal.code == Code::NoWindow && matches!(condition.fact, Fact::Window(_)) =>
+            {
+                match condition.not {
+                    true => Verdict::Yes,
+                    false => Verdict::No(refusal),
+                }
+            }
             Err(refusal) => Verdict::Unclear(refusal),
         })
     }

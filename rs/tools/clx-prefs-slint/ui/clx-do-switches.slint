@@ -1,0 +1,58 @@
+import { CheckBox, VerticalBox } from "std-widgets.slint";
+
+component Note inherits Text {
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+// Below a box, and in line with its words.
+component About inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 28px;
+    Note { text: root.text; }
+}
+
+// What programs may do through clx-do, as `capslockx_core::access` names it.
+export component ClxDoSwitches inherits VerticalBox {
+    in-out property <bool> act;
+    in-out property <bool> read;
+    in-out property <bool> capture;
+    in-out property <bool> whole-screen;
+    // The key in config.json, and whether it is on now.
+    callback toggled(string, bool);
+
+    padding: 0px;
+
+    Note {
+        text: "What you turn on is for every program that runs as you. While something is on, the tray icon has a dot, and its menu can turn all of it off.";
+    }
+    CheckBox {
+        text: "Let clx-do type and click";
+        checked <=> root.act;
+        toggled => { root.toggled("clx_do_act", self.checked); }
+    }
+    CheckBox {
+        text: "Let clx-do read the screen";
+        checked <=> root.read;
+        toggled => { root.toggled("clx_do_read", self.checked); }
+    }
+    About {
+        text: "The names and texts in the front window, as in clx-do \"find button\".";
+    }
+    CheckBox {
+        text: "Let clx-do take pictures of the front window";
+        checked <=> root.capture;
+        toggled => { root.toggled("clx_do_capture", self.checked); }
+    }
+    About {
+        text: "As in clx-do \"capture to 'a.png'\". An orange frame shows each time what was taken.";
+    }
+    CheckBox {
+        text: "Let clx-do see the whole screen";
+        checked <=> root.whole-screen;
+        toggled => { root.toggled("clx_do_whole_screen", self.checked); }
+    }
+    About {
+        text: "Pictures, and texts in them, also beyond the front window. By itself this allows nothing.";
+    }
+}

@@ -20,7 +20,7 @@ mod release_state;
 mod screen_read;
 mod self_update;
 mod shm;
-mod taken_sign;
+mod sign;
 mod typed_text;
 mod vd_api;
 mod vk;
@@ -28,11 +28,16 @@ mod vk;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use windows::Win32::Foundation::HANDLE;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, MessageBoxW, PostMessageW, SetForegroundWindow, ShowWindow,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, SW_RESTORE, WM_CLOSE,
+};
 
 use capslockx_core::access::Allowed;
 use tauri::image::Image;
@@ -116,10 +121,6 @@ fn about_clx_do(allowed: Allowed) -> (String, bool) {
 
 /// Tell the user something that must not be missed, without waiting for an answer.
 fn tell(what: String) {
-    use windows::core::{w, HSTRING};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
-    };
     hook::crash_log_sync(&format!("[tray] {what}"));
     // Not on the thread of the icon, which must go on.
     std::thread::spawn(move || unsafe {
@@ -146,130 +147,161 @@ fn show_icon() {
     }
 }
 
-/// Open the preferences window — always as a SEPARATE process.
+/// A window of clx, always as a SEPARATE process: clx itself again, as `clx prefs-window`
+/// or `clx agents-window`. That shows a native Slint window, which starts in ~100ms.
 ///
-/// Runs clx itself again as `clx prefs-window`. That shows the native Slint
-/// prefs, which start in ~100ms instead of the WebView2 window's ~1-2s cold
-/// start, and falls back to the WebView2/Tauri prefs when they cannot start.
-///
-/// Either way it MUST be a separate process: an in-process WebView2 window makes
-/// Windows stop delivering WH_KEYBOARD_LL while focused, killing all hotkeys.
-///
-/// Used by the tray "Preferences…" menu, which focuses an already-open window.
-/// The Space+, hotkey uses [`toggle_prefs_window`] instead.
-pub fn open_prefs_window() {
-    let mut slot = PREFS_CHILD.lock().unwrap_or_else(|e| e.into_inner());
-    if prefs_alive(&mut slot) || prefs_window_exists() {
-        focus_prefs_window();
-        return;
-    }
-    *slot = spawn_prefs_window();
+/// It MUST be a separate process: an in-process WebView2 window makes Windows stop
+/// delivering WH_KEYBOARD_LL while focused, killing all hotkeys. It does not have to be a
+/// separate *file*, and a portable clx is one executable on a USB stick.
+pub struct OwnWindow {
+    /// The command of clx that shows it.
+    command: &'static str,
+    title: PCWSTR,
+    /// The process we spawned, while it's still running.
+    ///
+    /// Tracking the child — instead of only looking for its window — is what makes the
+    /// toggle reliable during the ~100ms (Slint) to ~2s (WebView2) before the window
+    /// actually exists: a quick second Space+, would otherwise find no window yet and spawn
+    /// a duplicate, which is exactly how prefs windows piled up.
+    child: Mutex<Option<Child>>,
 }
 
-/// Space+,: a toggle, not an "open another one" key. Closes the prefs window if
-/// it's already up, otherwise opens it.
-pub fn toggle_prefs_window() {
-    let mut slot = PREFS_CHILD.lock().unwrap_or_else(|e| e.into_inner());
-    // Close if we spawned it, OR if a prefs window is up that we did NOT spawn.
-    // The second check matters: a window survives a clx restart or self-update
-    // (and can be launched directly), leaving our tracked slot empty — without
-    // it, the next press cheerfully opens a second window beside the first,
-    // which is precisely the pile-up this toggle exists to prevent.
-    if prefs_alive(&mut slot) || prefs_window_exists() {
-        close_prefs_window(&mut slot);
-        return;
+// The title is static text.
+unsafe impl Sync for OwnWindow {}
+
+/// Falls back to the WebView2/Tauri prefs, with the same title, when Slint cannot start.
+pub static PREFS: OwnWindow = OwnWindow::new("prefs-window", w!("CapsLockX Preferences"));
+
+/// How to connect an agent.
+pub static AGENTS: OwnWindow = OwnWindow::new("agents-window", w!("Connect an agent"));
+
+impl OwnWindow {
+    const fn new(command: &'static str, title: PCWSTR) -> Self {
+        Self {
+            command,
+            title,
+            child: Mutex::new(None),
+        }
     }
-    *slot = spawn_prefs_window();
-}
 
-/// The prefs subprocess we spawned, while it's still running.
-///
-/// Tracking the child — instead of only looking for its window — is what makes
-/// the toggle reliable during the ~100ms (Slint) to ~2s (WebView2) before the
-/// window actually exists: a quick second Space+, would otherwise find no window
-/// yet and spawn a duplicate, which is exactly how prefs windows piled up.
-static PREFS_CHILD: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+    fn child(&self) -> MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-/// True if our prefs child is still running. Clears the slot when it has exited
-/// (e.g. the user closed the window), so the next press opens a fresh one.
-fn prefs_alive(slot: &mut Option<Child>) -> bool {
-    match slot {
-        Some(child) => match child.try_wait() {
-            Ok(None) => true,
-            _ => {
-                *slot = None;
-                false
+    /// Brings one to the front that is open already.
+    pub fn open(&self) {
+        let mut child = self.child();
+        match self.is_there(&mut child) {
+            true => self.focus(),
+            false => *child = self.spawn(),
+        }
+    }
+
+    /// Space+,: a toggle, not an "open another one" key.
+    pub fn toggle(&self) {
+        let mut child = self.child();
+        match self.is_there(&mut child) {
+            true => self.close(&mut child),
+            false => *child = self.spawn(),
+        }
+    }
+
+    /// Closes it only if the user has it in front.
+    pub fn show_or_close(&self) {
+        let front = unsafe { GetForegroundWindow() };
+        match self.find() == Some(front) {
+            true => self.close(&mut self.child()),
+            false => self.open(),
+        }
+    }
+
+    /// If we spawned it, OR if a window is up that we did NOT spawn. The second check
+    /// matters: a window survives a clx restart or self-update (and can be launched
+    /// directly), leaving our tracked slot empty — without it, the next press cheerfully
+    /// opens a second window beside the first.
+    fn is_there(&self, slot: &mut Option<Child>) -> bool {
+        let runs = |child: &mut Child| matches!(child.try_wait(), Ok(None));
+        if slot.as_mut().is_some_and(runs) {
+            return true;
+        }
+        // It has exited, e.g. the user closed the window.
+        *slot = None;
+        self.find().is_some()
+    }
+
+    fn spawn(&self) -> Option<Child> {
+        let exe = std::env::current_exe().ok()?;
+        Command::new(exe)
+            .arg(self.command)
+            // So that it ends with us, if we exit/crash/self-update while it's open —
+            // otherwise it orphans and lingers.
+            .env("CLX_PARENT_PID", std::process::id().to_string())
+            .spawn()
+            .ok()
+    }
+
+    fn find(&self) -> Option<HWND> {
+        let found = unsafe { FindWindowW(PCWSTR::null(), self.title) };
+        found.ok().filter(|window| !window.0.is_null())
+    }
+
+    fn close(&self, slot: &mut Option<Child>) {
+        let asked = self
+            .find()
+            .is_some_and(|it| unsafe { PostMessageW(it, WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok());
+        if let Some(mut child) = slot.take() {
+            if !asked {
+                // Window isn't up yet — kill the starting process instead.
+                let _ = child.kill();
             }
-        },
-        None => false,
+            // Deliberately no wait(): this can run on the WH_KEYBOARD_LL hook
+            // thread, and blocking there risks Windows silently dropping our hook.
+            // Dropping a Child on Windows just closes the handle — no zombie.
+        }
     }
-}
 
-fn spawn_prefs_window() -> Option<Child> {
-    let exe = std::env::current_exe().ok()?;
-    // Pass our PID so the prefs subprocess can self-terminate if we (the parent)
-    // exit/crash/self-update while it's open — otherwise it orphans and lingers.
-    let parent_pid = std::process::id().to_string();
-    // Re-execute ourselves. The window has to be a separate *process* — a UI
-    // toolkit inside the hook process kills the keyboard hook while it has
-    // focus — but it does not have to be a separate *file*, and a portable clx
-    // is one executable on a USB stick.
-    Command::new(exe)
-        .arg("prefs-window")
-        .env("CLX_PARENT_PID", &parent_pid)
-        .spawn()
-        .ok()
-}
-
-/// Both prefs UIs — native Slint and the Tauri/WebView2 fallback — use this
-/// exact window title, so one lookup covers either.
-fn find_prefs_window() -> Option<windows::Win32::Foundation::HWND> {
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    unsafe {
-        match FindWindowW(PCWSTR::null(), w!("CapsLockX Preferences")) {
-            Ok(hwnd) if !hwnd.0.is_null() => Some(hwnd),
-            _ => None,
+    fn focus(&self) {
+        if let Some(window) = self.find() {
+            unsafe {
+                let _ = ShowWindow(window, SW_RESTORE);
+                let _ = SetForegroundWindow(window);
+            }
         }
     }
 }
 
-fn prefs_window_exists() -> bool {
-    find_prefs_window().is_some()
-}
-
-/// Ask the prefs window to close. Returns false if no window was found — which
-/// means the spawn is still in flight and the caller should kill the process.
-fn post_close_to_prefs_window() -> bool {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-    let Some(hwnd) = find_prefs_window() else {
-        return false;
-    };
-    unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
-}
-
-fn close_prefs_window(slot: &mut Option<Child>) {
-    let closed = post_close_to_prefs_window();
-    if let Some(mut child) = slot.take() {
-        if !closed {
-            // Window isn't up yet — kill the starting process instead.
-            let _ = child.kill();
-        }
-        // Deliberately no wait(): this can run on the WH_KEYBOARD_LL hook
-        // thread, and blocking there risks Windows silently dropping our hook.
-        // Dropping a Child on Windows just closes the handle — no zombie.
+/// `clx agents-window`.
+fn show_agents_window() {
+    let prompt = clx_ipc::prompt(&clx_ipc::clx_do());
+    let shown = clx_prefs_slint::agents::run(clx_prefs_slint::agents::Clx {
+        prompt: prompt.clone(),
+        elevated: is_elevated(),
+        copy: Box::new(output::copy),
+        listening: Box::new(listening),
+    });
+    if let Err(error) = shown {
+        eprintln!("[CLX] native agents window failed: {error}");
+        let next = match output::copy(&prompt) {
+            true => {
+                "What your agent needs to know is on the clipboard now: paste it into the agent."
+            }
+            false => &format!("Give this to your agent:\n\n{prompt}"),
+        };
+        let what = format!("CapsLockX could not open its window.\n\n{next}");
+        let how = MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST;
+        unsafe { MessageBoxW(None, &HSTRING::from(what), w!("CapsLockX"), how) };
     }
 }
 
-fn focus_prefs_window() {
-    use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
-    let Some(hwnd) = find_prefs_window() else {
-        return;
-    };
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_RESTORE);
-        let _ = SetForegroundWindow(hwnd);
+/// For CLX+M, in the clx that runs.
+fn listening() -> clx_prefs_slint::agents::Listening {
+    let caps = clx_ipc::ask("? caps").ok().flatten().unwrap_or_default();
+    let caps: serde_json::Value = serde_json::from_str(&caps).unwrap_or_default();
+    let name = |name: &serde_json::Value| name.as_str().map(str::to_owned);
+    let names = caps["agents"].as_array().into_iter().flatten();
+    clx_prefs_slint::agents::Listening {
+        names: names.filter_map(name).collect(),
+        last: name(&caps["last_agent"]),
     }
 }
 
@@ -402,6 +434,11 @@ fn main() {
                     eprintln!("[CLX] native prefs window failed ({error}); using WebView2");
                     prefs_window::run();
                 }
+                return;
+            }
+            // The same for the window that shows how to connect an agent.
+            "agents-window" => {
+                show_agents_window();
                 return;
             }
             // Out-of-process brainstorm prompt window. Like prefs-window, this
@@ -780,6 +817,7 @@ fn main() {
             }
 
             let prefs_item = MenuItemBuilder::with_id("prefs", "Preferences…").build(app)?;
+            let agents_item = MenuItemBuilder::with_id("agents", "Connect an Agent…").build(app)?;
             let config_item =
                 MenuItemBuilder::with_id("config_dir", "Open Config Folder…").build(app)?;
             let restart_item =
@@ -793,6 +831,7 @@ fn main() {
                 .items(&[
                     &prefs_item,
                     &clx_do_item,
+                    &agents_item,
                     &config_item,
                     &restart_item,
                     &quit_item,
@@ -813,7 +852,8 @@ fn main() {
                         match event.id().as_ref() {
                             // Single code path: builds (with hide-on-close
                             // handler) or re-shows the prefs window.
-                            "prefs" => open_prefs_window(),
+                            "prefs" => PREFS.open(),
+                            "agents" => AGENTS.open(),
                             "clx_do_off" => {
                                 let saved = config_store::turn_off_clx_do(clx_do());
                                 show_clx_do(config_store::clx_do());

@@ -30,7 +30,9 @@ mod hud;
 #[cfg(windows)]
 #[path = "hud_windows.rs"]
 mod hud;
+mod invite;
 mod json;
+mod listen;
 mod place;
 mod repl;
 mod run;
@@ -45,9 +47,11 @@ mod web;
 #[cfg(windows)]
 mod windows;
 
-pub use client::{cli, cli_run, ABOUT};
+use client::kept_out;
+pub use client::{ask, cli, cli_run, ABOUT};
 pub use code::Code;
 pub use endpoint::Endpoint;
+pub use invite::{clx_do, prompt};
 pub use place::clicked_part;
 pub use server::{serve, serve_at};
 
@@ -73,21 +77,52 @@ pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
     fn peer_gone(&self) -> bool;
     /// How long a read may take before it is an error. `None`: for ever.
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()>;
+    /// The peer has finished writing, or is gone. Only for the thread that also reads.
+    fn peer_finished(&self) -> bool;
 }
 
+type Question = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// The other end of a connection, for a handler that works for a long time.
-pub struct Peer(Box<dyn Fn() -> bool + Send + Sync>);
+pub struct Peer {
+    gone: Question,
+    finished: Question,
+}
 
 impl Peer {
     /// Reports `gone()` as the state of the client.
     pub fn new(gone: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Box::new(gone))
+        let gone = std::sync::Arc::new(gone);
+        Self {
+            gone: Box::new({
+                let gone = gone.clone();
+                move || gone()
+            }),
+            finished: Box::new(move || gone()),
+        }
+    }
+
+    fn of(stream: impl Conn + Sync) -> Self {
+        let stream = std::sync::Arc::new(stream);
+        Self {
+            gone: Box::new({
+                let stream = stream.clone();
+                move || stream.peer_gone()
+            }),
+            finished: Box::new(move || stream.peer_finished()),
+        }
     }
 
     /// Nobody waits for the answer any more. Known on macOS only; elsewhere
     /// this is `false`, and the end of the connection shows it later.
     pub fn is_gone(&self) -> bool {
-        (self.0)()
+        (self.gone)()
+    }
+
+    /// No more lines will come. For a client that stays, this is when it leaves. To be
+    /// asked by the handler itself, not by another thread.
+    pub fn has_finished(&self) -> bool {
+        (self.finished)()
     }
 }
 

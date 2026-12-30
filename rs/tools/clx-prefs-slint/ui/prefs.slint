@@ -1,80 +1,10 @@
-import { Button, CheckBox, Slider, GroupBox, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { Button, CheckBox, Slider, GroupBox, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ScrollArea } from "scroll-area.slint";
+import { ClxDoSwitches } from "clx-do-switches.slint";
+import { AgentsWindow } from "agents.slint";
 
-// Vertical scroll container with an ALWAYS-VISIBLE scrollbar.
-//
-// Deliberately not std-widgets' ScrollView: its Fluent scrollbar rests at 2px
-// and only grows on hover, so on a window too small for its content it reads as
-// "the page is just cut off" rather than "there is more below". This draws a
-// plain 10px track + draggable thumb that shows up the moment the content
-// overflows, and hides itself when it doesn't.
-//
-// The Flickable's `viewport-height` is filled in by the compiler as
-// `max(own height, min-height of its builtin-layout children)` — which is why
-// the single child must be a VerticalLayout (a VerticalBox works too, it is
-// inlined down to one) and not, say, a Rectangle. See i-slint-compiler
-// `passes/flickable.rs::fixup_geometry`.
-component ScrollArea inherits Rectangle {
-    // How much taller the content is than the visible area; 0 = fits, no bar.
-    private property <length> overflow: max(0px, fl.viewport-height - fl.height);
-    private property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-
-    fl := Flickable {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        // Drag-to-flick is a touch idiom and would fight the sliders; the mouse
-        // wheel is handled by Flickable itself regardless of this flag.
-        interactive: false;
-        @children
-    }
-
-    if root.overflow > 0px : Rectangle {
-        width: 10px;
-        x: parent.width - self.width - 3px;
-        y: 4px;
-        height: parent.height - 8px;
-        border-radius: self.width / 2;
-        background: root.dark ? #ffffff1a : #0000001a;
-
-        thumb := Rectangle {
-            x: 0;
-            width: parent.width;
-            // Proportional, but never so small it can't be grabbed.
-            height: max(28px, parent.height * (fl.height / fl.viewport-height));
-            y: (parent.height - self.height) * (-fl.viewport-y / root.overflow);
-            border-radius: parent.width / 2;
-            background: ta.pressed || ta.has-hover
-                ? (root.dark ? #ffffff99 : #00000099)
-                : (root.dark ? #ffffff59 : #00000059);
-        }
-
-        ta := TouchArea {
-            // Scroll offset when the drag started, so the thumb tracks the
-            // pointer instead of jumping by the delta on every move event.
-            private property <length> pressed-offset;
-
-            width: parent.width;
-            height: parent.height;
-
-            pointer-event(e) => {
-                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                    self.pressed-offset = -fl.viewport-y;
-                }
-            }
-            moved => {
-                fl.viewport-y = -max(0px, min(root.overflow, self.pressed-offset
-                    + (self.mouse-y - self.pressed-y)
-                      * (root.overflow / max(1px, parent.height - thumb.height))));
-            }
-            // Wheeling over the bar itself should scroll too, not do nothing.
-            scroll-event(e) => {
-                fl.viewport-y = -max(0px, min(root.overflow, -fl.viewport-y - e.delta-y));
-                accept
-            }
-        }
-    }
-}
+// The build knows only this file.
+export { AgentsWindow }
 
 // One labelled slider row: "Label  [====o====]  value"
 component SpeedRow inherits HorizontalBox {
@@ -250,44 +180,16 @@ export component PrefsWindow inherits Window {
                 title: "Agents and scripts";
                 VerticalBox {
                     Text {
-                        text: "With clx-do, an AI agent or a script can use this computer as you do. What you turn on here is for every program that runs as you. While something is on, the tray icon has a dot, and its menu can turn all of it off.";
+                        text: "With clx-do, an AI agent or a script can use this computer as you do. CLX+Shift+M shows how to connect one.";
                         font-size: 11px;
                         wrap: word-wrap;
                     }
-                    CheckBox {
-                        text: "Let clx-do type and click";
-                        checked <=> root.clx-do-act;
-                        toggled => { root.clx-do-toggled("clx_do_act", self.checked); }
-                    }
-                    CheckBox {
-                        text: "Let clx-do read the screen";
-                        checked <=> root.clx-do-read;
-                        toggled => { root.clx-do-toggled("clx_do_read", self.checked); }
-                    }
-                    Text {
-                        text: "The names and texts in the front window, as in clx-do \"find button\".";
-                        font-size: 11px;
-                        wrap: word-wrap;
-                    }
-                    CheckBox {
-                        text: "Let clx-do take pictures of the front window";
-                        checked <=> root.clx-do-capture;
-                        toggled => { root.clx-do-toggled("clx_do_capture", self.checked); }
-                    }
-                    Text {
-                        text: "As in clx-do \"capture to 'a.png'\". An orange frame shows each time what was taken.";
-                        font-size: 11px;
-                        wrap: word-wrap;
-                    }
-                    CheckBox {
-                        text: "Let clx-do see the whole screen";
-                        checked <=> root.clx-do-whole-screen;
-                        toggled => { root.clx-do-toggled("clx_do_whole_screen", self.checked); }
-                    }
-                    Text {
-                        text: "Pictures, and texts in them, also beyond the front window. By itself this allows nothing.";
-                        font-size: 11px;
-                        wrap: word-wrap;
+                    ClxDoSwitches {
+                        act <=> root.clx-do-act;
+                        read <=> root.clx-do-read;
+                        capture <=> root.clx-do-capture;
+                        whole-screen <=> root.clx-do-whole-screen;
+                        toggled(key, on) => { root.clx-do-toggled(key, on); }
                     }
                 }
             }

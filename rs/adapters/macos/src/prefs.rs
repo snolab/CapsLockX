@@ -6,11 +6,21 @@
 
 use std::ffi::{c_void, CString};
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::Once;
 
-use crate::config_store;
 use crate::hook::ENGINE;
+use crate::{config_store, permission};
+use block2::RcBlock;
 use capslockx_core::access::Allowed;
+use objc2::runtime::AnyObject;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSRunningApplication, NSWindowWillCloseNotification, NSWorkspace,
+    NSWorkspaceDidActivateApplicationNotification,
+};
+use objc2_foundation::NSNotificationCenter;
 
 // ── Embedded HTML ────────────────────────────────────────────────────────────
 
@@ -311,7 +321,11 @@ unsafe extern "C" fn handle_script_message(
         "open_setup" => {
             crate::setup::open();
         }
+        "open_agents" => {
+            crate::agents::open();
+        }
         _ if crate::setup::handle(cmd, &parsed) => {}
+        _ if crate::agents::handle(cmd, &parsed) => {}
         _ => {
             eprintln!("[CLX] prefs: unknown command: {}", cmd);
         }
@@ -451,6 +465,15 @@ unsafe extern "C" fn action_troubleshoot(
     _sender: *mut c_void,
 ) {
     crate::tray::troubleshoot();
+}
+
+/// Action handler for the "Connect an Agent…" menu item.
+unsafe extern "C" fn action_connect_agent(
+    _this: *mut c_void,
+    _cmd: *mut c_void,
+    _sender: *mut c_void,
+) {
+    crate::agents::open();
 }
 
 /// Action handler for the menu item that turns off everything programs may do.
@@ -602,6 +625,16 @@ unsafe fn ensure_action_class() {
             eprintln!("[CLX] prefs: failed to add turnOffClxDo: method");
         }
 
+        let added = class_addMethod(
+            new_cls,
+            sel(b"connectAgent:\0"),
+            action_connect_agent as *const c_void,
+            b"v@:@\0".as_ptr() as *const _,
+        );
+        if !added {
+            eprintln!("[CLX] prefs: failed to add connectAgent: method");
+        }
+
         let sel_help = sel(b"troubleshoot:\0");
         let added = class_addMethod(
             new_cls,
@@ -647,15 +680,28 @@ pub unsafe fn get_action_target() -> *mut c_void {
 /// Create and show the preferences window, or bring it to front if already open.
 /// Check if prefs window is currently visible.
 fn is_prefs_visible() -> bool {
-    unsafe {
-        let existing = PREFS_WINDOW.load(Ordering::Acquire);
-        if existing.is_null() {
-            return false;
-        }
-        let f: extern "C" fn(*mut c_void, *mut c_void) -> bool =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(existing, sel(b"isVisible\0"))
-    }
+    unsafe { is_visible(PREFS_WINDOW.load(Ordering::Acquire)) }
+}
+
+/// Main thread, as all that asks a window something.
+pub unsafe fn is_visible(window: *mut c_void) -> bool {
+    is(window, b"isVisible\0")
+}
+
+/// Also while it is only in the Dock, from where the user can get it back.
+pub unsafe fn is_open(window: *mut c_void) -> bool {
+    is_visible(window) || is(window, b"isMiniaturized\0")
+}
+
+/// It is in front, and gets the keys.
+pub unsafe fn has_the_focus(window: *mut c_void) -> bool {
+    is(window, b"isKeyWindow\0")
+}
+
+unsafe fn is(window: *mut c_void, question: &[u8]) -> bool {
+    let f: extern "C" fn(*mut c_void, *mut c_void) -> bool =
+        std::mem::transmute(objc_msgSend as *const ());
+    !window.is_null() && f(window, sel(question))
 }
 
 /// Close the prefs window (hide it).
@@ -664,7 +710,7 @@ pub fn close_preferences() {
         let existing = PREFS_WINDOW.load(Ordering::Acquire);
         if !existing.is_null() {
             eprintln!("[CLX] prefs: closing window");
-            msg1(existing, sel(b"orderOut:\0"), ptr::null_mut());
+            hide_window(existing);
         }
     }
 }
@@ -683,13 +729,7 @@ pub fn open_preferences() {
             }
 
             eprintln!("[CLX] prefs: reusing existing window");
-            msg1(existing, sel(b"makeKeyAndOrderFront:\0"), ptr::null_mut());
-
-            // Also activate our app so the window comes to front
-            let nsapp = msg0(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
-            let f: extern "C" fn(*mut c_void, *mut c_void, i64) -> bool =
-                std::mem::transmute(objc_msgSend as *const ());
-            f(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
+            show_window(existing);
 
             // Reload config into the webview
             let full = config_store::load_to_show();
@@ -835,7 +875,62 @@ pub unsafe fn web_window(
 
     // Retain the window
     msg0(window, sel(b"retain\0"));
+
+    // For its close button. The center keeps the observer.
+    let closes = RcBlock::new(|_| permission::on_main(give_the_focus_back));
+    NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+        Some(NSWindowWillCloseNotification),
+        (window as *const AnyObject).as_ref(),
+        None,
+        &closes,
+    );
     Some((window, webview))
+}
+
+/// The app that was in front last, other than clx, by the number of its process.
+static BEFORE: AtomicI32 = AtomicI32::new(0);
+
+/// Keeps `BEFORE` right from now on: the user can go to other apps while a window is open.
+fn watch_the_front() {
+    fn look() {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+        let front = front.map(|app| app.processIdentifier());
+        if let Some(other) = front.filter(|pid| *pid != std::process::id() as i32) {
+            BEFORE.store(other, Ordering::Relaxed);
+        }
+    }
+    static WATCHES: Once = Once::new();
+    look();
+    WATCHES.call_once(|| {
+        let changes = RcBlock::new(|_| look());
+        // SAFETY: the name is a constant of the system. The center keeps the observer.
+        unsafe {
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                None,
+                &changes,
+            );
+        }
+    });
+}
+
+/// macOS leaves the focus with clx when its last window goes, and then all keys go nowhere.
+fn give_the_focus_back(mtm: MainThreadMarker) {
+    let clx = NSApplication::sharedApplication(mtm);
+    if !clx.isActive() || clx.keyWindow().is_some() {
+        return;
+    }
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier;
+    let before = app(BEFORE.load(Ordering::Relaxed));
+    // One that lives in the menu bar may have no window any more.
+    let before =
+        before.filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
+    let next = before.or_else(|| app(crate::screen_read::next_program()?));
+    if let Some(app) = next {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
 }
 
 /// Bring a window to the front, and clx with it.
@@ -843,6 +938,7 @@ pub unsafe fn show_window(window: *mut c_void) {
     if window.is_null() {
         return;
     }
+    watch_the_front();
     msg1(window, sel(b"makeKeyAndOrderFront:\0"), ptr::null_mut());
     let nsapp = msg0(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
     let f_activate: extern "C" fn(*mut c_void, *mut c_void, i64) -> bool =
@@ -850,8 +946,10 @@ pub unsafe fn show_window(window: *mut c_void) {
     f_activate(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
 }
 
+/// Takes a window away, and the app goes on that was in front before.
 pub unsafe fn hide_window(window: *mut c_void) {
     if !window.is_null() {
         msg1(window, sel(b"orderOut:\0"), ptr::null_mut());
+        permission::on_main(give_the_focus_back);
     }
 }

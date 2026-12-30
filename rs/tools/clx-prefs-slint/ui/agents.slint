@@ -1,0 +1,141 @@
+import { Button, GroupBox, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { ScrollArea } from "scroll-area.slint";
+import { ClxDoSwitches } from "clx-do-switches.slint";
+
+// How to connect an agent: a text to copy, what it may do, and whether one listens.
+export component AgentsWindow inherits Window {
+    in property <string> prompt;
+    // On the button: what it does, or did.
+    in property <string> copy-says: "Copy";
+    // Only for agents that run as administrator too.
+    in property <bool> elevated;
+    // Who listens, or that nobody does, and then what the keys do.
+    in property <string> agents;
+    in property <string> call;
+    // Why nothing is saved, or nothing.
+    in property <string> problem;
+    in-out property <bool> clx-do-act;
+    in-out property <bool> clx-do-read;
+    in-out property <bool> clx-do-capture;
+    in-out property <bool> clx-do-whole-screen;
+
+    callback copy();
+    callback clx-do-toggled(string, bool);
+
+    title: "Connect an agent";
+    preferred-width: 940px;
+    preferred-height: 640px;
+    min-width: 640px;
+    min-height: 180px;
+
+    ScrollArea {
+        VerticalLayout {
+            padding: 16px;
+            padding-right: 28px;
+            spacing: 14px;
+            alignment: start;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Let your agent use this computer";
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Claude Code, Codex, or any other agent that can run commands.";
+                    wrap: word-wrap;
+                }
+            }
+
+            // Side by side, so that all of it is in view on a small screen too.
+            HorizontalLayout {
+                spacing: 20px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+
+                    GroupBox {
+                        title: "1. Give it this";
+                        VerticalBox {
+                            Text {
+                                text: "Paste it into the agent. It learns the rest from the first command.";
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                background: Palette.alternate-background;
+                                border-radius: 4px;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    TextInput {
+                                        text: root.prompt;
+                                        read-only: true;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        font-family: "Consolas";
+                                        font-size: 12px;
+                                        color: Palette.alternate-foreground;
+                                        selection-background-color: Palette.selection-background;
+                                        selection-foreground-color: Palette.selection-foreground;
+                                    }
+                                }
+                            }
+                            HorizontalBox {
+                                padding: 0px;
+                                alignment: start;
+                                Button {
+                                    text: root.copy-says;
+                                    primary: true;
+                                    clicked => { root.copy(); }
+                                }
+                            }
+                            if root.elevated : Text {
+                                text: "CapsLockX runs as administrator now. So only an agent that runs as administrator too can connect.";
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    GroupBox {
+                        title: "2. Call it with CapsLock+M";
+                        VerticalBox {
+                            Text {
+                                text: root.agents;
+                                font-weight: root.call == "" ? 400 : 700;
+                                wrap: word-wrap;
+                            }
+                            if root.call != "" : Text {
+                                text: root.call;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    width: 330px;
+                    alignment: start;
+
+                    GroupBox {
+                        title: "What it may do";
+                        VerticalBox {
+                            if root.problem != "" : Text {
+                                text: root.problem;
+                                color: #d13438;
+                                wrap: word-wrap;
+                            }
+                            ClxDoSwitches {
+                                act <=> root.clx-do-act;
+                                read <=> root.clx-do-read;
+                                capture <=> root.clx-do-capture;
+                                whole-screen <=> root.clx-do-whole-screen;
+                                toggled(key, on) => { root.clx-do-toggled(key, on); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

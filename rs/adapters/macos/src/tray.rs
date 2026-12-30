@@ -371,6 +371,11 @@ pub fn setup_tray() {
         CLX_DO_ITEM.store(clx_do_item, Ordering::Release);
         refresh_clx_do_item();
         msg1_ptr(menu, sel(b"addItem:\0"), clx_do_item);
+        let connect_item = new_item("Connect an Agent\u{2026}", sel(b"connectAgent:\0"));
+        if !help_target.is_null() {
+            msg1_ptr(connect_item, sel(b"setTarget:\0"), help_target);
+        }
+        msg1_ptr(menu, sel(b"addItem:\0"), connect_item);
 
         // ── "Preferences…" menu item ────────────────────────────────────
         let prefs_alloc = msg0(menuitem_cls, sel(b"alloc\0"));

@@ -1,7 +1,10 @@
 //! `clx-do`: send lines, print answers, exit.
 
 use crate::answers;
+use crate::clock::now;
 use crate::code::Code;
+use crate::invite::how_to_write;
+use crate::listen::{End, Listener};
 use crate::repl::{Heard, Repl};
 use crate::run::{Link, Refusal, Run, Stop};
 use crate::script::{assignment, settings, Mistake, Parser, Step, Variables};
@@ -28,11 +31,13 @@ pub(crate) fn status_of(stop: &Stop) -> i32 {
 
 /// `text`, which speaks of `clx-do`, for a program of another name.
 fn as_called(text: &str, prog: &str) -> String {
-    // The names of the settings stay as they are.
-    let setting = "Let clx-do ";
-    let parts: Vec<_> = text.split(setting).collect();
-    let parts: Vec<_> = parts.iter().map(|t| t.replace("clx-do", prog)).collect();
-    parts.join(setting)
+    // The names of the settings stay as they are, and so does what only `clx-do` can do.
+    let stays = |line: &str| line.contains("Let clx-do ") || line.contains("--listen");
+    let lines = text.split_inclusive('\n').map(|line| match stays(line) {
+        true => line.to_owned(),
+        false => line.replace("clx-do", prog),
+    });
+    lines.collect()
 }
 
 const HELP: &str = include_str!("help.txt");
@@ -132,14 +137,41 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
             };
         }
         [flag] if flag == "-i" && !json => return at_a_prompt(prog, start),
+        [flag, rest @ ..] if flag == "--listen" => {
+            let (once, rest) = match rest {
+                [first, rest @ ..] if first == "--once" => (true, rest),
+                _ => (false, rest),
+            };
+            let how = "it is `clx-do --listen \"your name\"`, with `--once` in front of the name";
+            let name = match rest {
+                [] => "",
+                [name] if !name.starts_with('-') => name,
+                _ => return misused(how.into()),
+            };
+            if prog != "clx-do" {
+                return misused(
+                    "write it with a hyphen, `clx-do --listen`: a clx that is started ends all \
+                     others, and this one too"
+                        .into(),
+                );
+            }
+            let since = now();
+            return listen(
+                prog,
+                &Listener {
+                    name,
+                    since,
+                    once,
+                    json,
+                },
+            );
+        }
         [flag, ..] if flag == "-h" || flag == "--help" => {
             let _ = writeln!(io::stdout(), "{}", as_called(HELP, prog));
             return OK;
         }
         [flag] if flag == "--skill" => {
-            // What stands in front is for the agent that keeps it, and has its own rules.
-            let (head, guide) = SKILL.split_once("\n---\n").unwrap_or_default();
-            let _ = write!(io::stdout(), "{head}\n---\n{}", as_called(guide, prog));
+            let _ = write!(io::stdout(), "{}", guide(prog));
             return OK;
         }
         [flag] if flag == "-V" || flag == "--version" => {
@@ -165,6 +197,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         [flag, ..] if flag.starts_with('-') => {
             let why = match (flag.as_str(), json) {
                 ("-i", true) => "`-i` is for people; for a program it is `--json -`".into(),
+                ("--once", _) => "it is `clx-do --listen --once`".into(),
                 ("-i" | "-f" | "-" | "--skill" | "-V" | "--version", _) => {
                     format!("`{flag}` does not fit with what follows")
                 }
@@ -228,19 +261,80 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
     }
 }
 
+/// `--skill`: what an agent reads first.
+fn guide(prog: &str) -> String {
+    // What stands in front is for the agent that keeps it, and has its own rules.
+    let (head, guide) = SKILL.split_once("\n---\n").unwrap_or_default();
+    let mut guide = as_called(guide, prog);
+    let me = std::env::current_exe().ok().filter(|_| prog == "clx-do");
+    let path = std::env::var_os("PATH");
+    if let Some(how) = me.and_then(|me| how_to_write(&me, path.as_deref())) {
+        // Before the first command.
+        guide = guide.replacen("\n## ", &format!("\n{how}\n## "), 1);
+    }
+    format!("{head}\n---\n{guide}")
+}
+
+/// There is a clx, and the system does not let this program connect to it.
+pub(crate) fn kept_out(e: &io::Error) -> Refusal {
+    let why = match cfg!(windows) {
+        true => "clx runs as administrator — run this from an administrator terminal".into(),
+        false => format!(
+            "this program may not connect to clx ({e}). If it runs in a sandbox, as the commands \
+             of some agents do, run it outside of that"
+        ),
+    };
+    Refusal::new(Code::NoPermission, why)
+}
+
 /// The clx that runs, or why not.
 fn reach() -> Result<transport::Stream, Refusal> {
     let endpoint =
         Endpoint::from_env().map_err(|e| Refusal::new(Code::NotRunning, e.to_string()))?;
     transport::connect(&endpoint).map_err(|e| {
-        if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
-            let why = "clx runs as administrator — run this from an administrator terminal";
-            return Refusal::new(Code::NoPermission, why);
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            return kept_out(&e);
         }
         let why = "clx is not running, or predates `clx-do` — start it with `clx`";
         let path = endpoint.path.display();
         Refusal::new(Code::NotRunning, format!("{why} ({path}: {e})"))
     })
+}
+
+/// The answer of the clx that runs to one line.
+pub fn ask(line: &str) -> Result<Option<String>, String> {
+    let mut link = reach()
+        .and_then(|stream| Link::new(stream).map_err(|e| Refusal::new(Code::Lost, e.to_string())))
+        .map_err(|refusal| refusal.why)?;
+    match link.ask(line.as_bytes()) {
+        Ok(answer) => answer.map_err(|refusal| refusal.why),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `--listen`: a line for each time that the user presses CLX+M.
+fn listen(prog: &str, listener: &Listener) -> i32 {
+    let refused = |refusal: &Refusal, status: i32| {
+        match listener.json {
+            true => {
+                let _ = writeln!(io::stdout(), "{}", answers::refused(None, refusal));
+            }
+            false => eprintln!("{prog}: {}", refusal.why),
+        }
+        status
+    };
+    let stream = match reach() {
+        Ok(stream) => stream,
+        Err(refusal) => return refused(&refusal, unreached(&refusal)),
+    };
+    // Not on stdout: there every line is a call.
+    eprintln!("{prog}: listening. The user calls you with CLX+M (CapsLock+M or Space+M)");
+    let again = || transport::connect(&Endpoint::from_env()?);
+    match listener.listen(stream, &mut io::stdout(), again) {
+        End::Called => OK,
+        End::Unread => FAILED,
+        End::Refused(refusal) => refused(&refusal, FAILED),
+    }
 }
 
 fn unreached(refusal: &Refusal) -> i32 {

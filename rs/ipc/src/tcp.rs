@@ -28,6 +28,20 @@ impl Conn for TcpStream {
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(limit)
     }
+    fn peer_finished(&self) -> bool {
+        // The other handles of this socket do not block now either, which is why only the
+        // thread that reads may ask.
+        let look = || {
+            self.set_nonblocking(true)?;
+            let seen = self.peek(&mut [0]);
+            self.set_nonblocking(false)?;
+            seen
+        };
+        match look() {
+            Ok(count) => count == 0,
+            Err(e) => e.kind() != io::ErrorKind::WouldBlock,
+        }
+    }
 }
 
 /// `<port> <token>`

@@ -14,7 +14,7 @@ fn vars<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<PathBuf> +
 }
 
 /// Short, because a Unix socket path has about 100 bytes to live in.
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("clxipc-{}-{n}", std::process::id()));
@@ -336,6 +336,7 @@ mod unix {
     }
 }
 
+mod calls;
 mod programs;
 
 /// Scripts against a window that is made up here.
@@ -956,6 +957,25 @@ mod scripts {
         assert!(o.err.contains("no button \"button\""), "{}", o.err);
         let o = run(form(), "fill last inputbox \"City\" with \"old\"");
         assert_eq!((o.status, o.done.len()), (0, 4), "{}", o.err);
+    }
+
+    #[test]
+    fn the_last_window_is_gone_too() {
+        for (script, status) in [
+            ("wait not window \"Demo\" 100ms", 0),
+            ("assert not window \"Demo\"", 0),
+            ("assert window \"Demo\"", 1),
+            ("if window \"Demo\"\nfail \"no\"\nend", 0),
+            // Without a window nobody knows about these.
+            ("assert not app \"Demo\"", 1),
+            ("assert not button \"Save\"", 1),
+            ("wait not button \"Save\" 100ms", 3),
+        ] {
+            let mut window = table();
+            window.error = Some("no_window: the application in front has no window");
+            let o = run(window, script);
+            assert_eq!(o.status, status, "{script}: {}", o.err);
+        }
     }
 
     #[test]

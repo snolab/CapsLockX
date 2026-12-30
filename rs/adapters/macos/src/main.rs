@@ -8,6 +8,7 @@
 
 #[cfg(target_os = "macos")]
 mod agent_cmd;
+mod agents;
 #[cfg(target_os = "macos")]
 mod audio_tap;
 #[cfg(target_os = "macos")]
@@ -33,7 +34,7 @@ mod launch_at_login;
 #[cfg(target_os = "macos")]
 mod marked_icon;
 #[cfg(target_os = "macos")]
-mod taken_sign;
+mod sign;
 #[cfg(target_os = "macos")]
 mod mic_mode;
 #[cfg(target_os = "macos")]

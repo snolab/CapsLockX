@@ -19,12 +19,14 @@ use core_graphics::window::{
     kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
     kCGWindowOwnerPID,
 };
+use objc2::MainThreadMarker;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -52,6 +54,19 @@ extern "C" {
 
 /// The window that `? tree` reads, with the menus and lists that are open on it.
 pub fn front() -> Result<Front, String> {
+    match front_here() {
+        Err(why) if why == OWN => {}
+        seen => return seen,
+    }
+    let (done, seen) = channel();
+    crate::permission::on_main(move |_| {
+        let _ = done.send(front_here());
+    });
+    let busy = |_| Err("unclear: clx is busy, and does not tell about its window".into());
+    seen.recv_timeout(HELPER_BUDGET).unwrap_or_else(busy)
+}
+
+fn front_here() -> Result<Front, String> {
     let (app, window) = front_window()?;
     let id = window_id(&window).ok_or("no_window: the front window is not on the screen")?;
     let windows = on_screen();
@@ -127,6 +142,13 @@ fn on_screen() -> Vec<Shown> {
     shown.collect()
 }
 
+/// The program with the first window behind those of clx.
+pub fn next_program() -> Option<i32> {
+    let clx = std::process::id() as i32;
+    let is_next = |it: &&Shown| it.pid != clx && it.layer == 0 && it.visible;
+    on_screen().iter().find(is_next).map(|it| it.pid)
+}
+
 /// The window, and the menus, lists and dialogs of its program that lie on it, or beside one
 /// of them. From front to back.
 fn parts(windows: &[Shown], id: u32) -> Vec<&Shown> {
@@ -139,7 +161,7 @@ fn parts(windows: &[Shown], id: u32) -> Vec<&Shown> {
     let (mut parts, mut all) = (vec![window], window.area);
     // The orange frame is not part of a window of clx.
     let is_sign =
-        |it: &Shown| it.layer == crate::taken_sign::ON_TOP && it.pid == std::process::id() as i32;
+        |it: &Shown| it.layer == crate::sign::ON_TOP && it.pid == std::process::id() as i32;
     for other in windows[..at].iter().rev() {
         let (x, y, w, h) = other.area;
         // A menu that opens from another one can begin just beside it.
@@ -182,7 +204,7 @@ fn look(how: &str, of: Scene, area: Area) -> Result<String, String> {
             if !screens.into_iter().any(on) {
                 return Err("not_found: that is on no screen".into());
             }
-            crate::taken_sign::hide();
+            crate::sign::hide();
             "screen".to_owned()
         }
         Scene::Window(front) => {
@@ -293,16 +315,39 @@ fn run(mut command: Command, budget: Duration) -> Result<String, Failure> {
 
 // ── ? tree ───────────────────────────────────────────────────────────────────
 
+/// The system answers questions about clx on the thread that asks. Only the main one may touch
+/// the windows, or WebKit ends the program. A look at a whole page takes too long there,
+/// because the keys wait for that thread too.
+const OWN: &str = "no_window: a window of CapsLockX itself is in front, and clx-do does not \
+                   read those. Bring the window to the front that you want to use";
+
 /// The application in front, and its window that has the focus.
 fn front_window() -> Result<(CFType, CFType), String> {
     // Without the grant these calls can hang in the kernel, beyond any kill.
     crate::permission::able(Access::Read)?;
     let app = front_app().ok_or("no_window: no application is in front")?;
+    let own = crate::ax::pid(&app) == Some(std::process::id() as i32);
+    if own && MainThreadMarker::new().is_none() {
+        return Err(OWN.into());
+    }
     let window = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
-        .find_map(|name| attribute(&app, name))
-        .ok_or("no_window: the front application has no window accessibility can see")?;
-    Ok((app, window))
+        .find_map(|name| attribute(&app, name));
+    match window {
+        Some(window) => Ok((app, window)),
+        None => Err(without_a_window(&app)),
+    }
+}
+
+/// Why nothing can be said about the window of the application in front.
+fn without_a_window(app: &CFType) -> String {
+    let pid = crate::ax::pid(app);
+    let has_one = |it: &Shown| Some(it.pid) == pid && it.layer == 0 && it.visible;
+    match on_screen().iter().any(has_one) {
+        true => "unclear: the application in front does not tell about its window; it may be busy",
+        false => "no_window: the application in front has no window",
+    }
+    .to_owned()
 }
 
 fn title_of(element: &CFType) -> String {
@@ -441,7 +486,7 @@ impl Walk {
         let value = |i: isize| values.get(i).map(|v| (*v).clone());
         let text = |i: isize| value(i).map(|v| text_of(&v)).unwrap_or_default();
 
-        let role = text(0);
+        let mut role = text(0);
         let secret = is_secret(&role, &text(1));
         let frame = value(5)
             .and_then(|v| point_of(&v))
@@ -451,12 +496,17 @@ impl Walk {
             Some(frame) if depth == 0 || role == "AXScrollArea" => Some(overlap(frame, visible)),
             _ => visible,
         };
-        let label = [2, 3, 4]
+        let mut label = [2, 3, 4]
             .into_iter()
             .filter(|i| !(secret && *i == 4))
             .map(text)
             .find(|t| !t.trim().is_empty())
             .unwrap_or_default();
+        // As on Windows, so that `click all button "Close"` leaves the window alone.
+        if let Some(name) = window_button(&text(1)).filter(|_| depth == 1) {
+            role = "AXWindowButton".into();
+            label = name.into();
+        }
         if let Some(frame) = frame {
             let is_there = || reachable(clicked(&role, frame), visible);
             if depth > 0 && worth_listing(&role, &label) && is_there() {
@@ -506,6 +556,16 @@ impl Walk {
                 }
             }
         }
+    }
+}
+
+/// What the button does with the window. The system has no name for it.
+fn window_button(subrole: &str) -> Option<&'static str> {
+    match subrole {
+        "AXCloseButton" => Some("Close"),
+        "AXMinimizeButton" => Some("Minimize"),
+        "AXZoomButton" | "AXFullScreenButton" => Some("Maximize"),
+        _ => None,
     }
 }
 
@@ -667,7 +727,7 @@ mod tests {
         assert_eq!(ids(&windows, 6), [6]);
         // The orange frame around a window of clx itself.
         let me = std::process::id() as i32;
-        let sign = crate::taken_sign::ON_TOP;
+        let sign = crate::sign::ON_TOP;
         let of_clx = [
             shown(1, me, sign, (100, 100, 200, 200)),
             shown(2, me, 101, (120, 120, 50, 50)),

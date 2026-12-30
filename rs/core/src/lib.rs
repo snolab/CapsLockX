@@ -5,6 +5,7 @@ pub mod access;
 pub mod agent;
 pub mod audio_capture;
 pub mod bindings;
+pub mod calls;
 pub mod cloud_stt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;

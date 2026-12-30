@@ -66,7 +66,7 @@ pub fn take(window: Option<u64>, area: Area) -> Result<Picture, String> {
         if unsafe { MonitorFromRect(&place, MONITOR_DEFAULTTONULL) }.is_invalid() {
             return Err("not_found: that is on no screen".into());
         }
-        crate::taken_sign::hide();
+        crate::sign::hide();
         return Picture::of_screen(area).map_err(failed);
     };
     let window = HWND(window as *mut _);

@@ -223,6 +223,11 @@ pub trait Platform: Send + Sync + 'static {
     }
     /// Tell the user that a program has taken a picture of `area`, without being in the next.
     fn show_taken(&self, _area: Area) {}
+    /// A few words for a moment, without taking the focus.
+    fn show_note(&self, _text: &str) {}
+    /// Show how to connect an agent to `clx-do`. `may_close`: or close that again, if it is in
+    /// front. Not on the thread of the keys.
+    fn introduce_agents(&self, _may_close: bool) {}
     /// Controls and texts of the front window, from accessibility, as one JSON
     /// object.
     fn read_tree(&self) -> Result<String, String> {

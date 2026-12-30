@@ -52,9 +52,13 @@ macos-permission-guide = "0.1"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
-    "std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSBezierPath",
-    "NSBox", "NSColor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSResponder",
-    "NSView", "NSWindow",
+    "std", "block2", "libc", "objc2-core-foundation", "NSAppearance", "NSApplication",
+    "NSBezierPath", "NSBox", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics",
+    "NSGraphicsContext", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen",
+    "NSTextField", "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "NSArray", "NSBundle", "NSData", "NSDate", "NSNotification", "NSObjCRuntime",
+    "NSOperation", "NSRunLoop", "NSString",
+] }

@@ -1934,7 +1934,15 @@ impl Platform for MacPlatform {
     }
 
     fn show_taken(&self, area: Area) {
-        crate::taken_sign::show(area);
+        crate::sign::frame(area);
+    }
+
+    fn show_note(&self, text: &str) {
+        crate::sign::note(text);
+    }
+
+    fn introduce_agents(&self, may_close: bool) {
+        crate::agents::introduce(may_close);
     }
 
     fn read_tree(&self) -> Result<String, String> {

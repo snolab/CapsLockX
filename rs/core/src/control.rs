@@ -11,7 +11,12 @@
 //! | `? mode` | the mode that counts for this connection |
 //! | `? tree` | JSON: controls and texts of the front window |
 //! | `? ocr`, `? ocr x y w h` | JSON: texts seen in the front window, or a region |
+//! | `? call`, `? call <since> <name>` | JSON, when the user presses CLX+M: what is in front then. Without data if nobody has for a while |
 //! | `? capture`, `? capture x y w h`, `? capture screen` | JSON: a picture of it, as PNG in base64 |
+//!
+//! `? call` makes the client one that listens, for as long as it is connected, see
+//! [`crate::calls`]. It needs no permission, and nothing of the window is told without one.
+//! The call counts as heard when another line comes on the same connection.
 //!
 //! A region that is within the front window shows only that window, whatever else lies on it.
 //! Anything more shows what is on the screen, and is for the user to allow on its own. `window`
@@ -40,6 +45,7 @@ use clx_ipc::{Code, Peer};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::access::Access;
+use crate::calls::{Calls, Listener, News};
 use crate::effects::{self, Effect, Point, Runner};
 use crate::hold::{self, Hold, Keyboard, Pace, Pointer};
 use crate::human::Dice;
@@ -154,6 +160,8 @@ struct Session {
     pace: Arc<Mutex<Pace>>,
     /// For this connection. Nothing has to put it back.
     own: Manner,
+    /// It waits for the user to call it.
+    listener: Option<Listener>,
     shared: Arc<Shared>,
 }
 
@@ -455,6 +463,7 @@ impl Session {
             runner: Runner::new(),
             pace,
             own: Manner::default(),
+            listener: None,
             shared: Arc::new(Shared {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 platform,
@@ -477,8 +486,14 @@ impl Session {
     fn answer(&mut self, line: &str) -> Result<Option<String>, String> {
         // Queries inject nothing, so they never wait for a turn.
         let words: Vec<&str> = line.split_whitespace().collect();
-        let answer = match (line.trim().strip_prefix('?'), &words[..]) {
-            (Some(query), _) => Some(self.query(query.trim()).map(Some)),
+        if let Some(listener) = &self.listener {
+            listener.heard();
+        }
+        let answer = match (line.trim().strip_prefix('?').map(str::trim), &words[..]) {
+            (Some(query), _) => Some(match query.strip_prefix("call") {
+                Some(name) if !name.starts_with(char::is_alphanumeric) => self.next_call(name),
+                _ => self.query(query).map(Some),
+            }),
             (None, ["cfg", settings @ ..]) => Some(self.configure(settings)),
             (None, settings @ [first, ..]) if is_setting(first) => {
                 Some(match self.own.with(settings) {
@@ -593,6 +608,27 @@ impl Session {
         }
     }
 
+    /// Waits until the user presses CLX+M, but not for ever, or until the client has left.
+    /// `who`: since when it listens, in seconds since 1970, and its name.
+    fn next_call(&mut self, who: &str) -> Result<Option<String>, String> {
+        let listener = self.listener.get_or_insert_with(|| {
+            let who = who.trim();
+            let (first, name) = who.split_once(' ').unwrap_or((who, ""));
+            match first.parse() {
+                Ok(since) => Calls::shared().listen(Some(since), name),
+                Err(_) => Calls::shared().listen(None, who),
+            }
+        });
+        match listener.next(|| self.shared.peer.has_finished()) {
+            News::Call(call) => Ok(Some(call.json())),
+            News::None => Ok(None),
+            News::Left => {
+                self.listener = None;
+                Err("lost: the client does not listen any more".into())
+            }
+        }
+    }
+
     /// `ok`, or why not, for each kind of line.
     fn caps(&self) -> String {
         let state = |may: Result<(), String>| may.map_or_else(|why| why, |()| "ok".into());
@@ -613,6 +649,8 @@ impl Session {
             "ocr": state(self.shared.may(Access::Ocr)),
             "capture": state(self.shared.may(Access::Capture)),
             "whole_screen": state(self.shared.may(Access::Outside)),
+            "agents": Calls::shared().names(),
+            "last_agent": Calls::shared().last(),
         })
         .to_string()
     }
@@ -690,8 +728,8 @@ impl Session {
                 })
             }
             _ => Err(
-                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree`, `? ocr` and \
-                 `? capture`"
+                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree`, `? ocr`, \
+                 `? capture` and `? call`"
                     .into(),
             ),
         }
