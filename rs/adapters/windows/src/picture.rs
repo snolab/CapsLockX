@@ -1,13 +1,12 @@
 //! A picture of a window or of a part of the screen. Points are pixels.
 
-use std::mem::size_of;
-use std::ptr::null_mut;
+use std::mem::{size_of, MaybeUninit};
 
 use crate::screen_read::BUSY;
 use capslockx_core::access::Access;
 use capslockx_core::platform::Area;
 use windows::core::{Error, Result as ComResult};
-use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
@@ -113,11 +112,13 @@ impl Picture {
             },
             ..Default::default()
         };
-        let mut pixels = null_mut();
-        // SAFETY: a bitmap of its own, with room for the pixels until it is deleted.
+        let mut pixels = MaybeUninit::uninit();
+        // SAFETY: a bitmap of its own, with room for the pixels until it is deleted. Where they
+        // are is written by the time that there is a bitmap.
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, None, 0);
+            let to = pixels.as_mut_ptr();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, to, None, 0);
             let bitmap = bitmap.inspect_err(|_| {
                 let _ = DeleteDC(dc);
             })?;
@@ -125,14 +126,11 @@ impl Picture {
                 dc,
                 bitmap,
                 before: SelectObject(dc, bitmap),
-                pixels: pixels.cast(),
+                pixels: pixels.assume_init().cast(),
                 width,
                 height,
             };
-            if pixels.is_null() {
-                return Err(E_OUTOFMEMORY.into());
-            }
-            pixels.cast::<u8>().write_bytes(0x80, picture.size());
+            picture.pixels.write_bytes(0x80, picture.size());
             Ok(picture)
         }
     }
