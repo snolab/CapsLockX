@@ -1,5 +1,5 @@
 /**
- * .clx — draft language, JS prototype.
+ * clx-keys — draft of a language for key bindings, JS prototype.
  *
  *   pattern  =>  action            one binding per line; '#' comments
  *
@@ -14,7 +14,7 @@
  *
  * Deliberately a hand-written lexer + recursive-descent parser with spans on
  * every node: it is small enough to port to Rust line-for-line, and the
- * conformance corpus (planned: lab/clx-lang/corpus/) is what will keep the
+ * conformance corpus (planned: lab/clx-keys/corpus/) is what will keep the
  * two in step once the design settles.
  *
  * Pipeline:  source -> tokens -> AST -> {edge IR, diagnostics}

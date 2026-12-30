@@ -73,7 +73,7 @@
 <div class="wrap">
 
 <p class="crumb"><a href="/lab/">lab</a> / script-store &nbsp;·&nbsp;
-  see also: <a href="/lab/plugins/">plugins</a>, <a href="/lab/clx-lang/">clx-lang</a></p>
+  see also: <a href="/lab/plugins/">plugins</a>, <a href="/lab/clx-keys/">clx-keys</a></p>
 
 <h1>Script store</h1>
 <p class="sub">
@@ -169,7 +169,7 @@
     the output format a script would emit, already parsed, already performed,
     already tested.</li>
   <li><strong>The <code>js { … }</code> escape hatch</strong>, already designed in
-    <a href="/lab/clx-lang/">clx-lang</a> and described there as opaque to the
+    <a href="/lab/clx-keys/">clx-keys</a> and described there as opaque to the
     <code>.clx</code> around it.</li>
 </ul>
 
@@ -221,7 +221,7 @@ space+m    plugin  ay pi              # an existing program, unchanged
   Two verbs, because the difference is real: <code>script</code> runs in-process in
   the JS context with the host API; <code>plugin</code> spawns a program and reads
   its stdout, exactly as today. Everything else — which gestures are legal, how a
-  chord is written — is <a href="/lab/clx-lang/">clx-lang</a>'s problem, already
+  chord is written — is <a href="/lab/clx-keys/">clx-keys</a>'s problem, already
   designed.
 </p>
 
@@ -378,7 +378,7 @@ export default function (args) {
 <div class="q">
   <h4>JS, or the declarative <code>.clx</code> first?</h4>
   <p>
-    <a href="/lab/clx-lang/">clx-lang</a> proposes both, with JS as the escape
+    <a href="/lab/clx-keys/">clx-keys</a> proposes both, with JS as the escape
     hatch. Most of the AHK hotstrings this replaces are one line and need no
     logic — a date format, a fixed string. Those may not want a JS engine at all,
     which would make the declarative layer the more valuable half to build first.

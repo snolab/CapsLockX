@@ -1,4 +1,4 @@
-/** node lab/clx-lang/parse.test.cjs
+/** node lab/clx-keys/parse.test.cjs
  *
  * clx.js is a browser IIFE, and this repo is "type":"module", so it is loaded
  * by evaluating the very same source rather than importing a second copy —
