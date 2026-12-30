@@ -9,7 +9,7 @@
 !define PRODUCT_WEB_SITE "https://github.com/snolab/CapsLockX"
 ; VERSION is injected by CI via /DVERSION=...
 !ifndef VERSION
-  !define VERSION "2.1.1"
+  !define VERSION "2.1.2"
 !endif
 
 Name "${PRODUCT_NAME} ${VERSION}"
