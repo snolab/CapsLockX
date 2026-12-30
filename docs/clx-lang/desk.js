@@ -320,7 +320,5 @@
     return { line: give("line"), script: give("script") };
   }
 
-  const api = { Desk, start, WIDTH, HEIGHT };
-  if (typeof module === "object") module.exports = api;
-  else root.ClxDesk = api;
+  root.ClxDesk = { Desk, start };
 })(globalThis);

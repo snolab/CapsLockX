@@ -4,9 +4,12 @@
 const { createHash } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { Desk, start } = require("./desk.js");
+const { runInThisContext } = require("node:vm");
 
 const here = (name) => join(__dirname, name);
+// As the page does it. `require` would take it for a module, see package.json.
+runInThisContext(readFileSync(here("desk.js"), "utf8"));
+const { Desk, start } = globalThis.ClxDesk;
 const source = () => {
   const hash = createHash("sha256");
   for (const name of ["clock.rs", "json.rs", "repl.rs", "run.rs", "script.rs", "web.rs"]) {
