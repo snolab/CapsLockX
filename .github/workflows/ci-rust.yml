@@ -145,7 +145,12 @@ jobs:
       # Full release build to catch LTO / codegen-units issues early.
       - name: cargo build --release (windows adapter)
         working-directory: rs
-        run: cargo build -p capslockx-windows --release
+        run: cargo build -p capslockx-windows -p clx-ipc --release
+
+      # In a window of its own: what a program may do through clx-do, and that it works.
+      - name: clx-do on the desktop
+        timeout-minutes: 8
+        run: rs/adapters/windows/tests/clx-do.ps1 rs/target/release -Lock
 
   build-linux:
     name: Build & Test (ubuntu-latest / x86_64-unknown-linux-gnu)

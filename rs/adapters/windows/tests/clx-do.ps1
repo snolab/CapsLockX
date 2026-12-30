@@ -1,0 +1,271 @@
+# Can a program use Windows through clx-do, and only as far as the user allows it?
+#
+# usage: powershell -ExecutionPolicy Bypass -File clx-do.ps1 <folder with clx.exe and clx-do.exe>
+#
+# Opens a small window, starts clx, and lets clx-do read the window and fill it in. It needs
+# the desktop for itself, because it types and clicks. A clx that runs is asked to quit, and
+# the settings of clx are put back at the end. With -Lock it also locks the screen.
+
+param([Parameter(Mandatory)][string]$Programs, [switch]$Lock)
+
+$ErrorActionPreference = 'Stop'
+$folder = (Resolve-Path $Programs).Path
+$settings = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'CapsLockX\config.json'
+$before = if (Test-Path $settings) { [IO.File]::ReadAllText($settings) }
+$work = Join-Path ([IO.Path]::GetTempPath()) "clx-do-test-$PID"
+New-Item -ItemType Directory $work | Out-Null
+$saved = Join-Path $work 'saved.json'
+$script:failed = @()
+
+function Check([string]$what, $got, $want) {
+    if ("$got" -ceq "$want") {
+        Write-Host "ok   $what"
+        return
+    }
+    Write-Host "BAD  $what"
+    Write-Host "       got   $got"
+    Write-Host "       want  $want"
+    $script:failed += $what
+}
+
+function Start-Quietly([string]$program, [string]$arguments, [bool]$talks) {
+    $start = New-Object Diagnostics.ProcessStartInfo $program, $arguments
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    if ($talks) {
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    }
+    [Diagnostics.Process]::Start($start)
+}
+
+# Performs the lines, and gives an object for each. `$script:status` is how clx-do ended.
+function Invoke-Lines([string]$lines) {
+    $file = Join-Path $work 'lines.clx'
+    [IO.File]::WriteAllText($file, $lines)
+    $run = Start-Quietly (Join-Path $folder 'clx-do.exe') "--json -f `"$file`"" $true
+    $run.StandardInput.Close()
+    $said = $run.StandardOutput.ReadToEndAsync()
+    if (-not $run.WaitForExit(60000)) {
+        $run.Kill()
+        throw "clx-do does not end: $lines"
+    }
+    $script:status = $run.ExitCode
+    foreach ($line in $said.Result.Trim() -split "`n") {
+        if ($line) { ConvertFrom-Json $line }
+    }
+}
+
+# What came of the last line: ok, or the code of its failure.
+function Get-End($answers) {
+    $last = @($answers)[-1]
+    if ($last.ok) { 'ok' } else { $last.code }
+}
+
+# All of it has to go well. If not, tells what is in the window.
+function Check-Lines([string]$what, [string]$lines) {
+    $answers = Invoke-Lines $lines
+    $why = (@($answers)[-1]).why
+    Check $what "$(Get-End $answers) $why".Trim() 'ok'
+    if (-not (@($answers)[-1]).ok) {
+        $seen = @(Invoke-Lines 'find')[-1]
+        Write-Host "       in front: $($seen.app), $($seen.window)"
+        $seen.elements | ForEach-Object { Write-Host "       $($_ | ConvertTo-Json -Compress)" }
+    }
+}
+
+# As the user does it in the preferences. Everything else in the file stays.
+function Set-Switches([bool]$act, [bool]$read) {
+    $now = if (Test-Path $settings) { [IO.File]::ReadAllText($settings) | ConvertFrom-Json }
+    if (-not $now) { $now = New-Object PSObject }
+    $now | Add-Member -Force clx_do_act $act
+    $now | Add-Member -Force clx_do_read $read
+    New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+    [IO.File]::WriteAllText($settings, ($now | ConvertTo-Json -Depth 20))
+}
+
+$source = @'
+param([string]$Saved)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$form = New-Object Windows.Forms.Form
+$form.Text = 'clx-do test'
+$form.StartPosition = 'Manual'
+$form.Location = New-Object Drawing.Point 80, 80
+$form.ClientSize = New-Object Drawing.Size 420, 340
+$form.TopMost = $true
+
+function Put([string]$kind, [int]$top, [int]$height, [string]$text) {
+    $control = New-Object "Windows.Forms.$kind"
+    if ($text) { $control.Text = $text }
+    $control.SetBounds(20, $top, 380, $height)
+    $form.Controls.Add($control)
+    $control
+}
+$name = Put TextBox 20 24
+$name.AccessibleName = 'Name'
+$notes = Put TextBox 60 80
+$notes.AccessibleName = 'Notes'
+$notes.Multiline = $true
+$notes.AcceptsReturn = $true
+$notes.Height = 80
+$remember = Put CheckBox 150 24 'Remember me'
+$later = Put Button 180 28 'Later'
+$later.Enabled = $false
+$save = Put Button 215 28 'Save'
+$more = Put Button 250 28 'More'
+$status = Put Label 290 24 'Nothing yet'
+
+$save.Add_Click({
+    $all = @{ name = $name.Text; notes = $notes.Text; remember = $remember.Checked }
+    [IO.File]::WriteAllText($Saved, ($all | ConvertTo-Json))
+    $status.Text = 'Saved'
+})
+$menu = New-Object Windows.Forms.ContextMenuStrip
+$menu.Items.Add('Details').Add_Click({ $status.Text = 'Details' })
+$more.Add_Click({ $menu.Show($more, 0, $more.Height) })
+$form.Add_Shown({ $form.Activate() })
+[Windows.Forms.Application]::Run($form)
+'@
+
+$window = $null
+$clx = $null
+$stream = $null
+try {
+    Set-Switches $false $false
+    $clx = Start-Quietly (Join-Path $folder 'clx.exe') '' $false
+    $until = (Get-Date).AddSeconds(60)
+    do {
+        Start-Sleep -Milliseconds 300
+        $hello = Invoke-Lines '? ping'
+    } until ($script:status -eq 0 -or (Get-Date) -gt $until)
+    Check 'clx answers' $script:status 0
+    Write-Host "     $($hello.data)"
+
+    $file = Join-Path $work 'window.ps1'
+    [IO.File]::WriteAllText($file, $source)
+    $how = "-NoProfile -STA -ExecutionPolicy Bypass -File `"$file`" `"$saved`""
+    $window = Start-Quietly 'powershell.exe' $how $false
+
+    # -- Off until the user turns it on
+    $caps = (Invoke-Lines '? caps').data
+    Write-Host "     $($caps | ConvertTo-Json -Compress)"
+    foreach ($line in 'find', 'k a', 'm 10 10', 'click button "Save"', '? tree', '? ocr') {
+        Check "off at first: $line" (Get-End (Invoke-Lines $line)) 'not_allowed'
+    }
+    Check 'and that is a failure' $script:status 1
+
+    # -- Reading only
+    Set-Switches $false $true
+    Check-Lines 'reading is on at once' 'wait window "clx-do test" 30s'
+    $button = (Invoke-Lines 'find button "Save"').elements
+    Check 'finds one button' "$(@($button).Count) $($button.role) $($button.name)" '1 Button Save'
+    foreach ($line in 'k a', 'm 10 10', 'click button "Save"', 'fill inputbox "Name" with "x"') {
+        Check "still off: $line" (Get-End (Invoke-Lines $line)) 'not_allowed'
+    }
+    Check 'nothing was clicked' (Test-Path $saved) 'False'
+
+    # -- Both
+    Set-Switches $true $true
+    $odd = -join [char[]](0x4f60, 0x597d, 0x20, 0xe9, 0x20, 0x25, 0x20, 0x7b)
+    Check-Lines 'fills in the window' @"
+fill inputbox "Name" with "$odd"
+fill inputbox "Notes" with "one\ntwo"
+type ", three" into inputbox "Notes"
+assert checkbox "Remember me" off
+click checkbox "Remember me"
+wait checkbox "Remember me" on 3s
+assert button "Later" disabled
+click button "Save"
+wait text "Saved" 5s
+"@
+    if (Test-Path $saved) {
+        $got = [IO.File]::ReadAllText($saved) | ConvertFrom-Json
+        Check 'the text has arrived' $got.name $odd
+        Check 'both lines too' ($got.notes -replace "`r`n", '|') 'one|two, three'
+        Check 'and the choice' $got.remember 'True'
+    }
+    $answer = Invoke-Lines 'click button "Later"'
+    Check 'does not click what is disabled' (Get-End $answer) 'disabled'
+    $answer = Invoke-Lines 'click button "Nowhere" 300ms'
+    Check 'the time runs out' "$($answer.code) $($answer.cause) $($script:status)" 'timeout not_found 3'
+    Check-Lines 'an open menu belongs to the window' @'
+click button "More"
+click menuitem "Details" 5s
+wait text "Details" 5s
+'@
+    Check-Lines 'keys go where the focus is' @'
+click inputbox "Name"
+k home
+k s-end
+k "typed"
+wait inputbox "Name" value "typed" 3s
+k backspace
+k "D"
+wait inputbox "Name" value "typeD" 3s
+'@
+    Check-Lines 'like a hand' @'
+mode=human
+fill inputbox "Name" with "by hand"
+assert inputbox "Name" value "by hand"
+'@
+    Check 'the pointer goes to its point' (@(Invoke-Lines "m 300 200`n? pos")[-1]).data '300 200'
+    $texts = Invoke-Lines '? ocr'
+    Write-Host "     ? ocr: $(Get-End $texts) $($texts.why)"
+    if ($texts.ok) {
+        $words = ($texts.data.items | ForEach-Object { $_.text }) -join ' '
+        Check 'reads a picture of the window' ($words -match 'Remember me') 'True'
+    }
+
+    # -- Line by line, and turned off meanwhile
+    $stream = Start-Quietly (Join-Path $folder 'clx-do.exe') '--json -' $true
+    function Ask([string]$line) {
+        $stream.StandardInput.WriteLine($line)
+        $stream.StandardInput.Flush()
+        $answer = $stream.StandardOutput.ReadLineAsync()
+        if (-not $answer.Wait(20000)) { throw "no answer to: $line" }
+        ConvertFrom-Json $answer.Result
+    }
+    Check 'an answer for a line' (Ask 'click checkbox "Remember me"').ok 'True'
+    Set-Switches $false $true
+    Check 'off at once' (Ask 'click checkbox "Remember me"').code 'not_allowed'
+    Check 'then nothing more' (Ask 'find button "Save"').code 'skipped'
+    Check 'until' (Ask 'resume').ok 'True'
+    Check 'reading goes on' (Ask 'find button "Save"').ok 'True'
+    $stream.StandardInput.Close()
+    Check 'the stream ends' $stream.WaitForExit(10000) 'True'
+
+    # -- Where keys would go into the password field
+    if ($Lock) {
+        Set-Switches $true $true
+        rundll32.exe 'user32.dll,LockWorkStation'
+        Start-Sleep 4
+        $caps = (Invoke-Lines '? caps').data
+        Write-Host "     $($caps | ConvertTo-Json -Compress)"
+        foreach ($line in 'k a', 'm 10 10', 'find', '? ocr') {
+            Check "not while the screen is locked: $line" (Get-End (Invoke-Lines $line)) 'locked'
+        }
+    }
+
+    # -- Without clx
+    (Start-Quietly (Join-Path $folder 'clx.exe') 'quit' $false).WaitForExit(10000) | Out-Null
+    Check 'clx ends when it is asked to' $clx.WaitForExit(15000) 'True'
+    Invoke-Lines '? ping' | Out-Null
+    Check 'and clx-do says so' $script:status 2
+} finally {
+    foreach ($program in $stream, $window, $clx) {
+        if ($program -and -not $program.HasExited) { $program.Kill() }
+    }
+    if ($null -ne $before) {
+        [IO.File]::WriteAllText($settings, $before)
+    } else {
+        Remove-Item $settings -ErrorAction SilentlyContinue
+    }
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}
+
+if ($script:failed) {
+    Write-Host "$($script:failed.Count) of these are wrong: $($script:failed -join '; ')"
+    exit 1
+}
+Write-Host 'all good'
