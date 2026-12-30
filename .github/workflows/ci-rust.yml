@@ -186,7 +186,14 @@ jobs:
       # Full release build of the Linux adapter.
       - name: cargo build --release (linux adapter)
         working-directory: rs
-        run: cargo build -p capslockx-linux --release
+        run: cargo build -p capslockx-linux -p clx-ipc --release
+
+      # clx takes the keyboard for itself and gives its keys on through a device of its own.
+      # For years that one had no digits, and nothing here noticed.
+      - name: every key comes through clx
+        run: |
+          [ -e /dev/uinput ] || sudo modprobe uinput
+          sudo python3 rs/adapters/linux/tests/keys.py rs/target/release
 
   build-macos:
     name: Build & Test (macos-15 / aarch64-apple-darwin)

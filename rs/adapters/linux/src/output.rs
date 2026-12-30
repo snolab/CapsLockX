@@ -3,14 +3,18 @@
 //! Call `init()` once at startup before any hook threads are spawned.
 //! All output methods are thread-safe via the global `Mutex<VirtualDevice>`.
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use evdev::{
     uinput::VirtualDeviceBuilder, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
 };
 use once_cell::sync::OnceCell;
 
-use capslockx_core::platform::{ArrangeMode, MouseButton};
+use capslockx_core::access::{Access, Allowed};
+use capslockx_core::platform::{typed_key, ArrangeMode, MouseButton};
 use capslockx_core::{KeyCode, Platform};
 
 use crate::key_map::keycode_to_evdev_key;
@@ -19,64 +23,27 @@ use crate::key_map::keycode_to_evdev_key;
 
 static VDEV: OnceCell<Mutex<evdev::uinput::VirtualDevice>> = OnceCell::new();
 
+/// The name of the virtual device.
+pub const NAME: &str = "CapsLockX";
+
+/// The last key before the buttons of mice and game pads.
+const KEY_MICMUTE: u16 = 248;
+
+/// After each character of a text. What a program has not read is kept for it, but only
+/// about a hundred events, and then all of them are lost.
+const PACE: Duration = Duration::from_millis(2);
+
+/// `Platform` counts in pixels, and a wheel in notches of three lines.
+const PIXELS_PER_NOTCH: i32 = 48;
+
 // ── Initialisation ────────────────────────────────────────────────────────────
 
 /// Create the uinput virtual device.  Must be called once before any
 /// `LinuxPlatform` methods are invoked.
 pub fn init() {
-    let mut keys = AttributeSet::<Key>::new();
-
-    // Trigger keys
-    keys.insert(Key(58)); // KEY_CAPSLOCK
-    keys.insert(Key(57)); // KEY_SPACE
-    keys.insert(Key(110)); // KEY_INSERT
-    keys.insert(Key(70)); // KEY_SCROLLLOCK
-
-    // Modifiers
-    keys.insert(Key(42)); // KEY_LEFTSHIFT
-    keys.insert(Key(54)); // KEY_RIGHTSHIFT
-    keys.insert(Key(29)); // KEY_LEFTCTRL
-    keys.insert(Key(97)); // KEY_RIGHTCTRL
-    keys.insert(Key(56)); // KEY_LEFTALT
-    keys.insert(Key(100)); // KEY_RIGHTALT
-    keys.insert(Key(125)); // KEY_LEFTMETA
-    keys.insert(Key(126)); // KEY_RIGHTMETA
-
-    // Navigation / editing
-    keys.insert(Key(28)); // KEY_ENTER
-    keys.insert(Key(15)); // KEY_TAB
-    keys.insert(Key(111)); // KEY_DELETE
-    keys.insert(Key(14)); // KEY_BACKSPACE
-    keys.insert(Key(105)); // KEY_LEFT
-    keys.insert(Key(103)); // KEY_UP
-    keys.insert(Key(106)); // KEY_RIGHT
-    keys.insert(Key(108)); // KEY_DOWN
-    keys.insert(Key(104)); // KEY_PAGEUP
-    keys.insert(Key(109)); // KEY_PAGEDOWN
-    keys.insert(Key(102)); // KEY_HOME
-    keys.insert(Key(107)); // KEY_END
-
-    // Alpha A–Z
-    for code in [
-        30u16, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,
-        17, 45, 21, 44,
-    ] {
-        keys.insert(Key(code));
-    }
-
-    // Function F1–F12
-    for code in [59u16, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88] {
-        keys.insert(Key(code));
-    }
-
-    // Media / volume
-    keys.insert(Key(164)); // KEY_PLAYPAUSE
-    keys.insert(Key(165)); // KEY_PREVIOUSSONG
-    keys.insert(Key(163)); // KEY_NEXTSONG
-    keys.insert(Key(166)); // KEY_STOPCD
-    keys.insert(Key(115)); // KEY_VOLUMEUP
-    keys.insert(Key(114)); // KEY_VOLUMEDOWN
-    keys.insert(Key(113)); // KEY_MUTE
+    // Every key of a keyboard. The keys of the user come through here too, because clx has
+    // grabbed the real keyboard, and the kernel drops what is not declared.
+    let mut keys: AttributeSet<Key> = (1..=KEY_MICMUTE).map(Key).collect();
 
     // Mouse buttons
     keys.insert(Key(0x110)); // BTN_LEFT
@@ -92,7 +59,7 @@ pub fn init() {
 
     let vdev = VirtualDeviceBuilder::new()
         .expect("failed to open /dev/uinput (is the uinput module loaded?)")
-        .name("CapsLockX")
+        .name(NAME)
         .with_keys(&keys)
         .expect("failed to declare keys on virtual device")
         .with_relative_axes(&axes)
@@ -138,6 +105,24 @@ pub fn passthrough(event: InputEvent) {
     });
 }
 
+/// Turn a wheel. `rest` keeps the pixels that do not make a whole notch yet.
+fn turn(wheel: RelativeAxisType, rest: &AtomicI32, pixels: i32) {
+    let all = rest.fetch_add(pixels, Ordering::Relaxed) + pixels;
+    let notches = all / PIXELS_PER_NOTCH;
+    if notches == 0 {
+        return;
+    }
+    rest.fetch_sub(notches * PIXELS_PER_NOTCH, Ordering::Relaxed);
+    with_vdev(|dev| {
+        let events = [
+            InputEvent::new_now(EventType::RELATIVE, wheel.0, notches),
+            InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
+        ];
+        dev.emit(&events)
+            .unwrap_or_else(|e| eprintln!("[CLX] scroll error: {e}"));
+    });
+}
+
 // ── LinuxPlatform ─────────────────────────────────────────────────────────────
 
 pub struct LinuxPlatform;
@@ -148,7 +133,32 @@ impl LinuxPlatform {
     }
 }
 
+/// Written by hand, there is no page for it yet.
+fn settings() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+    config
+        .unwrap_or_else(|| "/etc".into())
+        .join("CapsLockX/config.json")
+}
+
 impl Platform for LinuxPlatform {
+    // ── What programs may do ──────────────────────────────────────────────────
+
+    fn allows(&self, what: Access) -> Result<(), String> {
+        match what {
+            Access::Keys | Access::Pointer => {
+                let file = settings();
+                Allowed::from_settings(&file).check(what, Some(&file))
+            }
+            Access::Read | Access::Ocr => {
+                Err("not_supported: reading the screen is not available on Linux yet".into())
+            }
+        }
+    }
+
     // ── Keyboard output ───────────────────────────────────────────────────────
 
     fn key_down(&self, key: KeyCode) {
@@ -160,6 +170,16 @@ impl Platform for LinuxPlatform {
     fn key_up(&self, key: KeyCode) {
         if let Some(k) = keycode_to_evdev_key(key) {
             emit_key(k, false);
+        }
+    }
+
+    fn type_text(&self, text: &str) {
+        for (key, shift) in text.chars().filter_map(typed_key) {
+            match shift {
+                true => self.key_tap_shifted(key),
+                false => self.key_tap(key),
+            }
+            std::thread::sleep(PACE);
         }
     }
 
@@ -178,25 +198,13 @@ impl Platform for LinuxPlatform {
     }
 
     fn scroll_v(&self, delta: i32) {
-        with_vdev(|dev| {
-            let events = [
-                InputEvent::new_now(EventType::RELATIVE, RelativeAxisType::REL_WHEEL.0, delta),
-                InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
-            ];
-            dev.emit(&events)
-                .unwrap_or_else(|e| eprintln!("[CLX] scroll_v error: {e}"));
-        });
+        static REST: AtomicI32 = AtomicI32::new(0);
+        turn(RelativeAxisType::REL_WHEEL, &REST, delta);
     }
 
     fn scroll_h(&self, delta: i32) {
-        with_vdev(|dev| {
-            let events = [
-                InputEvent::new_now(EventType::RELATIVE, RelativeAxisType::REL_HWHEEL.0, delta),
-                InputEvent::new_now(EventType::SYNCHRONIZATION, 0, 0),
-            ];
-            dev.emit(&events)
-                .unwrap_or_else(|e| eprintln!("[CLX] scroll_h error: {e}"));
-        });
+        static REST: AtomicI32 = AtomicI32::new(0);
+        turn(RelativeAxisType::REL_HWHEEL, &REST, delta);
     }
 
     fn mouse_button(&self, button: MouseButton, pressed: bool) {
