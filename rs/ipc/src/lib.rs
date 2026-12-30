@@ -20,10 +20,15 @@
 //! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file: the user, or only administrators when clx is elevated |
 
 mod client;
+mod clock;
 mod endpoint;
 #[cfg(target_os = "macos")]
 mod hud;
+#[cfg(windows)]
+#[path = "hud_windows.rs"]
+mod hud;
 mod json;
+mod repl;
 mod run;
 mod script;
 mod server;
@@ -31,6 +36,8 @@ mod server;
 mod tcp;
 #[cfg(unix)]
 mod unix;
+#[cfg(target_arch = "wasm32")]
+mod web;
 #[cfg(windows)]
 mod windows;
 

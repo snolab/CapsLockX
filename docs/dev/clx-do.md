@@ -10,6 +10,7 @@ clx-do 'm 400 300' 'w 100ms' 'click'    # several, in order
 clx-do -f demo.clx                      # a file of lines
 echo 'k "water bottle\n"' | clx-do      # stdin, performed as it arrives
 clx-do '? pos'                          # prints: 400 300
+clx-do -i                               # a prompt, goes on after a mistake
 ```
 
 `clx do …` and `clx run <file>` do the same from the main binary, which is
@@ -25,6 +26,15 @@ larger and slower to start.
 
 A failed line does not stop the ones after it, except in a drag and in a script
 that works with elements, see below.
+
+## The manual
+
+<https://capslockx.com/clx-lang/> teaches the language. Its source is `docs/clx-lang/`, and
+its examples run in the page: `clx-do.wasm` is the interpreter in `rs/ipc/src`, and
+`desk.js` answers in the place of clx, for one made-up window with a made-up clock.
+After a change in `rs/ipc/src` run `docs/clx-lang/build.sh` and commit the result.
+`node docs/clx-lang/check.cjs` runs every example and fails if the page says something
+else, or if `clx-do.wasm` is older than the source.
 
 ## Lines
 
@@ -70,8 +80,14 @@ clx-do 'type inputbox "Search" with "water bottle"'
 - `click … 5s` looks until the element is there and enabled, and clicks what that
   very look has found.
 - `--hud` is a panel of `clx-do` itself. It does not need clx, and passes signals on.
-- `type` clicks the field, waits until that field has the focus, presses Cmd+A,
-  types, and reads the field again. An app without "Select All" fails there.
+- `type` clicks the field, waits until that field has the focus, presses Cmd+A
+  (Ctrl+A on Windows), types, and reads the field again. An app without "Select All" fails there.
+- Variables live in `clx-do`, for one run. The parser finds one that never gets a value;
+  one that was given a value only in a branch that was not taken fails when it is used.
+- `'single quotes'` exist for Windows: PowerShell 5 drops double quotes within an
+  argument. `k 'text'` is rewritten to `k "text"` before it goes to clx.
+- `beside` compares frames only: the middle of one lies within the height of the other,
+  and neither contains the other.
 - If `? tree` was cut off, a missing element counts as unknown, not as absent.
 
 ## Dragging
@@ -150,11 +166,11 @@ send either: a rhythm can identify a person.
 
 What is planned is more than what the system gets:
 
-| | Planned | macOS | Windows, Linux |
-|---|---|---|---|
-| Key down and up, overlaps | yes | yes | both at the time of the down |
-| Modifier before and after its key | yes | the key waits; modifiers travel inside its events | the same |
-| Key codes | no | for combos and named keys; typed characters carry only themselves | as the platform does |
+| | Planned | macOS | Windows | Linux |
+|---|---|---|---|---|
+| Key down and up, overlaps | yes | yes | yes | both at the time of the down |
+| Modifier before and after its key | yes | the key waits; modifiers travel inside its events | the key waits; modifiers go down and up right around it | like Windows |
+| Key codes | no | for combos and named keys; typed characters carry only themselves | the same | as the platform does |
 
 ### Pointer
 
@@ -180,7 +196,7 @@ without any pause before the release; write it as
 ## Reading the screen
 
 `? tree` and `? ocr` are off until you tick **Let clx-do read the screen** in
-the preferences, and work on macOS only. Each item has `text`, a frame `x y w h`
+the preferences, and work on macOS and Windows. Each item has `text`, a frame `x y w h`
 and its centre `cx cy`, which `m` takes as is. Where it applies there are also `value`
 (`1` and `0` for a switch), `sort` (`ascending`, `descending`), `enabled: false`,
 `focused: true`, `secret: true` for password fields, and for text fields `label`, which
@@ -194,8 +210,15 @@ clx-do '? ocr' | jq -r '.items[] | select(.text == "Save") | "m \(.cx) \(.cy)", 
 `? tree` uses the Accessibility permission clx already has and is exact, but
 some apps, many Electron ones among them, expose little. It lists password
 fields without their contents, and stops after 2 seconds or 5000 elements with
-`"truncated": true`. `? ocr` sees whatever is visible, takes longer, and needs
-Screen Recording for clx.
+`"truncated": true`. `? ocr` sees whatever is visible, takes longer, and on macOS
+needs Screen Recording for clx.
+
+On Windows (`rs/adapters/windows/src/screen_read.rs`) the tree comes from UI Automation,
+in one question for the whole window, or element by element if that takes over 2
+seconds. `? ocr` uses the text recognition of Windows, which knows the languages that
+are installed for the user. Both see nothing of a program that runs as administrator
+unless clx does too. `covered: true` marks an element with another
+window on its middle; `clx-do` does not click or type there.
 
 ## Two clients at once
 

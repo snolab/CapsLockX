@@ -121,6 +121,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         win.set_mouse_speed(cfg_f32(&c, "mouse_speed", 5900.0));
         win.set_scroll_speed(cfg_f32(&c, "scroll_speed", 1500.0));
         win.set_window_arrange_side_by_side(cfg_bool(&c, "window_arrange_side_by_side", false));
+        win.set_clx_do_read(cfg_bool(&c, "clx_do_read", false));
     }
 
     // About: which build this is and where it lives, so it's obvious when prefs
@@ -175,6 +176,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             c["mouse_speed"] = json!(w.get_mouse_speed() as f64);
             c["scroll_speed"] = json!(w.get_scroll_speed() as f64);
             c["window_arrange_side_by_side"] = json!(w.get_window_arrange_side_by_side());
+            c["clx_do_read"] = json!(w.get_clx_do_read());
             save_config(&c);
         });
     }

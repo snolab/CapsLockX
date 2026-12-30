@@ -75,7 +75,7 @@ jobs:
         # without stt by default (whisper-rs doesn't compile on Windows).
         # Both portable and setup ship the same binary on Windows for now —
         # the variants differ only in packaging (zip vs NSIS installer).
-        run: cargo build -p capslockx-windows -p clx-screen-reader -p clx-prefs-slint -p clx-prompt-slint --release
+        run: cargo build -p capslockx-windows -p clx-ipc -p clx-screen-reader -p clx-prefs-slint -p clx-prompt-slint --release
 
       - name: Package Windows zip
         shell: pwsh
@@ -85,6 +85,9 @@ jobs:
           # cargo builds the windows adapter as `clx.exe` (the bin name
           # in capslockx-windows/Cargo.toml).
           Copy-Item rs\target\release\clx.exe "$STAGE\clx.exe"
+          # For scripts. A program of its own, because clx.exe has no console:
+          # a terminal neither shows what it prints nor waits for it.
+          Copy-Item rs\target\release\clx-do.exe "$STAGE\clx-do.exe"
           # One executable, deliberately. The native Slint preference and
           # prompt windows are linked into clx.exe and rendered by
           # re-executing it (`clx prefs-window`), so the portable build is a
@@ -134,6 +137,7 @@ jobs:
           # Stage binaries + runtime DLLs next to .nsi (NSIS File resolves
           # relative to script dir)
           Copy-Item rs\target\release\clx.exe scripts\clx.exe
+          Copy-Item rs\target\release\clx-do.exe scripts\clx-do.exe
           Get-ChildItem rs\target\release -Filter *.dll -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName "scripts\"
           }

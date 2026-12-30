@@ -16,6 +16,7 @@ mod prefs_window;
 mod prompt_window;
 mod raw_input;
 mod release_state;
+mod screen_read;
 mod self_update;
 mod shm;
 mod typed_text;

@@ -1,6 +1,7 @@
 //! The lines that `clx-do` understands itself: find, click by name, wait,
 //! assert, if, repeat. Everything else goes to clx as it is.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -36,7 +37,9 @@ pub enum What {
     Type {
         which: Which,
         target: Target,
-        text: String,
+        text: Text,
+        /// After what is there, instead of in its place.
+        append: bool,
         patience: Duration,
         if_exists: bool,
     },
@@ -52,10 +55,52 @@ pub enum What {
         until: Option<Condition>,
         body: Vec<Step>,
     },
-    Print(String),
-    Fail(String),
+    Print(Text),
+    Fail(Text),
+    Let(String, Text),
+    /// What an element holds, into a variable.
+    Read {
+        target: Target,
+        into: String,
+        patience: Duration,
+    },
+    /// `k` with a text that clx does not know how to read.
+    Keys(Text),
     /// `mode=human kbd=laptop`, for this script only.
     Mode(String),
+}
+
+pub type Variables = HashMap<String, String>;
+
+/// Texts and variables, one after the other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text(Vec<Piece>);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Piece {
+    Plain(String),
+    Variable(String),
+}
+
+impl Text {
+    pub fn with(&self, known: &Variables) -> Result<String, String> {
+        let text = |piece: &Piece| match piece {
+            Piece::Plain(text) => Ok(text.clone()),
+            Piece::Variable(name) => value_of(name, known),
+        };
+        self.0.iter().map(text).collect()
+    }
+
+    fn check(&self, good: impl Fn(&str) -> bool) -> bool {
+        self.0
+            .iter()
+            .all(|p| !matches!(p, Piece::Plain(text) if !good(text)))
+    }
+}
+
+fn value_of(name: &str, known: &Variables) -> Result<String, String> {
+    let value = known.get(name).cloned();
+    value.ok_or(format!("${name} has no value yet"))
 }
 
 /// Which of several matches `click` takes.
@@ -78,6 +123,8 @@ pub enum Fact {
     App(Pattern),
     Window(Pattern),
     Element(Target, Option<State>),
+    /// `$name is "pattern"`
+    Variable(String, Pattern),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -86,6 +133,8 @@ pub struct Target {
     pub name: Option<Pattern>,
     /// The how-manieth of several, from 1.
     pub nth: Option<usize>,
+    /// In the same row as this one.
+    pub beside: Option<Box<Target>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +155,8 @@ pub struct Pattern {
     source: String,
     /// The texts between the stars. One text: no star.
     parts: Vec<String>,
+    /// Then the rest comes from there, once it is known.
+    variable: Option<String>,
 }
 
 impl Pattern {
@@ -123,6 +174,37 @@ impl Pattern {
         Self {
             source: source.to_owned(),
             parts,
+            variable: None,
+        }
+    }
+
+    fn variable(name: String) -> Self {
+        Self {
+            source: String::new(),
+            parts: vec![String::new()],
+            variable: Some(name),
+        }
+    }
+
+    /// A star in a variable is just a star.
+    fn with(&self, known: &Variables) -> Result<Self, String> {
+        Ok(match &self.variable {
+            Some(name) => {
+                let source = quoted(&value_of(name, known)?);
+                Self::new(&source[1..source.len() - 1])
+            }
+            None => self.clone(),
+        })
+    }
+
+    /// For what something is called: many things have no name, and an empty
+    /// variable must not pick one of them.
+    fn naming(&self, known: &Variables) -> Result<Self, String> {
+        match &self.variable {
+            Some(name) if value_of(name, known)?.trim().is_empty() => {
+                Err(format!("${name} is empty, so it names nothing"))
+            }
+            _ => self.with(known),
         }
     }
 
@@ -152,8 +234,13 @@ impl Pattern {
 
 /// `text` as it has to be written between quotes to mean itself.
 pub fn quoted(text: &str) -> String {
+    quoted_whole(text.trim())
+}
+
+/// With the spaces and empty lines around it.
+pub fn quoted_whole(text: &str) -> String {
     let mut out = String::from("\"");
-    for c in text.trim().chars() {
+    for c in text.chars() {
         match c {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
@@ -169,14 +256,47 @@ fn escaped(c: Option<char>) -> String {
     match c {
         Some('n') => "\n".into(),
         Some('t') => "\t".into(),
-        Some(c @ ('"' | '\\' | '*')) => c.into(),
+        Some(c @ ('"' | '\'' | '\\' | '*')) => c.into(),
         Some(c) => format!("\\{c}"),
         None => "\\".into(),
     }
 }
 
+impl Target {
+    pub fn with(&self, known: &Variables) -> Result<Self, String> {
+        let beside = self.beside.as_ref().map(|b| b.with(known)).transpose()?;
+        Ok(Self {
+            role: self.role.clone(),
+            name: self.name.as_ref().map(|n| n.naming(known)).transpose()?,
+            nth: self.nth,
+            beside: beside.map(Box::new),
+        })
+    }
+}
+
+impl Condition {
+    pub fn with(&self, known: &Variables) -> Result<Self, String> {
+        let fact = match &self.fact {
+            Fact::App(name) => Fact::App(name.naming(known)?),
+            Fact::Window(name) => Fact::Window(name.naming(known)?),
+            Fact::Element(target, Some(State::Value(value))) => {
+                Fact::Element(target.with(known)?, Some(State::Value(value.with(known)?)))
+            }
+            Fact::Element(target, state) => Fact::Element(target.with(known)?, state.clone()),
+            Fact::Variable(name, value) => Fact::Variable(name.clone(), value.with(known)?),
+        };
+        Ok(Self {
+            not: self.not,
+            fact,
+        })
+    }
+}
+
 impl fmt::Display for Pattern {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if let Some(name) = &self.variable {
+            return write!(f, "${name}");
+        }
         write!(f, "\"{}\"", self.source)
     }
 }
@@ -187,6 +307,7 @@ impl fmt::Display for Target {
         words.extend(self.role.clone());
         words.extend(self.name.as_ref().map(|n| n.to_string()));
         words.extend(self.nth.map(|n| format!("#{n}")));
+        words.extend(self.beside.as_ref().map(|b| format!("beside {b}")));
         write!(f, "{}", words.join(" "))
     }
 }
@@ -216,6 +337,7 @@ impl fmt::Display for Condition {
             Fact::Window(name) => write!(f, "window {name}"),
             Fact::Element(target, None) => write!(f, "{target}"),
             Fact::Element(target, Some(state)) => write!(f, "{target} {state}"),
+            Fact::Variable(name, value) => write!(f, "${name} is {value}"),
         }
     }
 }
@@ -227,6 +349,16 @@ enum Token {
     Word(String),
     /// Without the quotes, escapes still in it.
     Quoted(String),
+    /// Without the `$`.
+    Variable(String),
+}
+
+/// The name in `$name`.
+fn variable(word: &str) -> Option<&str> {
+    let name = word.strip_prefix('$')?;
+    let first = name.chars().next()?;
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (!first.is_ascii_digit() && name.chars().all(fits)).then_some(name)
 }
 
 fn tokens(line: &str) -> Result<Vec<Token>, String> {
@@ -235,13 +367,15 @@ fn tokens(line: &str) -> Result<Vec<Token>, String> {
     while let Some(&c) = chars.peek() {
         if c.is_whitespace() {
             chars.next();
-        } else if c == '"' {
+        } else if c == '"' || c == '\'' {
+            // Windows PowerShell drops " from what it hands to a program.
             chars.next();
             let mut text = String::new();
             loop {
                 match chars.next() {
-                    None => return Err("a closing \" is missing".into()),
-                    Some('"') => break,
+                    None => return Err(format!("a closing {c} is missing")),
+                    Some(end) if end == c => break,
+                    Some('"') => text.push_str("\\\""),
                     Some('\\') => {
                         text.push('\\');
                         text.extend(chars.next());
@@ -255,7 +389,10 @@ fn tokens(line: &str) -> Result<Vec<Token>, String> {
             while let Some(c) = chars.next_if(|c| !c.is_whitespace() && *c != '"') {
                 word.push(c);
             }
-            out.push(Token::Word(word));
+            out.push(match variable(&word) {
+                Some(name) => Token::Variable(name.to_owned()),
+                None => Token::Word(word),
+            });
         }
     }
     Ok(out)
@@ -275,7 +412,7 @@ impl Words {
     fn read<T>(&mut self, read: impl Fn(&str) -> Option<T>) -> Option<T> {
         let found = match self.0.peek()? {
             Token::Word(word) => read(word)?,
-            Token::Quoted(_) => return None,
+            _ => return None,
         };
         self.0.next();
         Some(found)
@@ -284,21 +421,57 @@ impl Words {
     fn quoted(&mut self) -> Option<String> {
         match self.0.next_if(|t| matches!(t, Token::Quoted(_)))? {
             Token::Quoted(text) => Some(text),
-            Token::Word(_) => None,
+            _ => None,
         }
     }
 
+    fn variable(&mut self) -> Option<String> {
+        match self.0.next_if(|t| matches!(t, Token::Variable(_)))? {
+            Token::Variable(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// `"found " $n`
+    fn text(&mut self, after: &str) -> Result<Text, String> {
+        let mut pieces = Vec::new();
+        loop {
+            if let Some(text) = self.quoted() {
+                pieces.push(Piece::Plain(unescape(&text)));
+            } else if let Some(name) = self.variable() {
+                pieces.push(Piece::Variable(name));
+            } else if pieces.is_empty() {
+                return Err(format!("`{after}` needs a text in quotes"));
+            } else {
+                return Ok(Text(pieces));
+            }
+        }
+    }
+
+    fn name(&mut self) -> Option<Pattern> {
+        let text = self.quoted().map(|text| Pattern::new(&text));
+        text.or_else(|| self.variable().map(Pattern::variable))
+    }
+
     fn pattern(&mut self, after: &str) -> Result<Pattern, String> {
-        self.quoted()
-            .map(|text| Pattern::new(&text))
+        self.name()
             .ok_or(format!("`{after}` needs a name in quotes"))
     }
 
     fn target(&mut self) -> Result<Target, String> {
+        let mut target = self.plain_target()?;
+        if self.word("beside") {
+            target.beside = Some(Box::new(self.plain_target()?));
+        }
+        Ok(target)
+    }
+
+    fn plain_target(&mut self) -> Result<Target, String> {
         let target = Target {
             role: self.read(|w| role(w).then(|| full_role(w).to_owned())),
-            name: self.quoted().map(|text| Pattern::new(&text)),
+            name: self.name(),
             nth: self.read(|w| w.strip_prefix('#')?.parse().ok().filter(|n| *n > 0)),
+            beside: None,
         };
         if target.role.is_none() && target.name.is_none() {
             return Err("name an element, such as `Button \"Save\"`".into());
@@ -312,11 +485,31 @@ impl Words {
             Fact::App(self.pattern("app")?)
         } else if self.word("window") {
             Fact::Window(self.pattern("window")?)
+        } else if self.comes_is() {
+            let name = self.variable().expect("just seen");
+            self.0.next();
+            Fact::Variable(name, self.pattern("is")?)
         } else {
             let target = self.target()?;
             Fact::Element(target, self.state()?)
         };
         Ok(Condition { not, fact })
+    }
+
+    /// `$name is`
+    fn comes_is(&self) -> bool {
+        let mut next = self.0.clone();
+        matches!(next.next(), Some(Token::Variable(_)))
+            && next.next() == Some(Token::Word("is".into()))
+    }
+
+    /// Whether `word` comes before `other`.
+    fn comes_first(&self, word: &str, other: &str) -> bool {
+        let mut words = self.0.clone().filter_map(|t| match t {
+            Token::Word(w) if w == word || w == other => Some(w),
+            _ => None,
+        });
+        words.next().is_some_and(|w| w == word)
     }
 
     fn state(&mut self) -> Result<Option<State>, String> {
@@ -348,12 +541,18 @@ impl Words {
         match self.0.next() {
             None => Ok(()),
             Some(Token::Word(word)) => Err(format!(
-                "`{word}` is not understood here; names go in \"quotes\""
+                "`{word}` is not understood here; names go in {QUOTES}"
             )),
             Some(Token::Quoted(text)) => Err(format!("\"{text}\" is not understood here")),
+            Some(Token::Variable(name)) => Err(format!("`${name}` is not understood here")),
         }
     }
 }
+
+const QUOTES: &str = match cfg!(windows) {
+    true => "'quotes' (Windows PowerShell drops the other kind, \"\")",
+    false => "\"quotes\"",
+};
 
 fn which(word: &str) -> Option<Which> {
     Some(match word {
@@ -386,7 +585,16 @@ fn role(word: &str) -> bool {
         && which(word).is_none()
         && !matches!(
             word,
-            "not" | "app" | "window" | "value" | "exist" | "exists" | "until" | "with" | "if"
+            "not"
+                | "app"
+                | "window"
+                | "value"
+                | "exist"
+                | "exists"
+                | "until"
+                | "with"
+                | "into"
+                | "beside"
         )
         && button(word).is_none()
 }
@@ -421,7 +629,7 @@ fn button(word: &str) -> Option<String> {
 }
 
 /// `500ms`, `2.5s`
-fn duration(word: &str) -> Option<Duration> {
+pub fn duration(word: &str) -> Option<Duration> {
     if let Some(ms) = word.strip_suffix("ms") {
         return ms.parse().ok().map(Duration::from_millis);
     }
@@ -438,6 +646,8 @@ pub struct Parser {
     open: Vec<Open>,
     /// A word that nobody knows is a mistake, not a line for clx to refuse later.
     pub picky: bool,
+    /// Variables that have been given a value further up.
+    pub variables: HashSet<String>,
 }
 
 struct Open {
@@ -462,6 +672,13 @@ pub struct Mistake {
 }
 
 impl Parser {
+    pub fn knowing(known: &Variables) -> Self {
+        Self {
+            variables: known.keys().cloned().collect(),
+            ..Self::default()
+        }
+    }
+
     /// A step, once the line completes one.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Option<Step>, Mistake> {
         self.line += 1;
@@ -480,7 +697,27 @@ impl Parser {
             text: text.clone(),
             what,
         };
-        let done = match read(&text).map_err(mistake)? {
+        let understood = read(&text).map_err(mistake)?;
+        let mut needed = used(&text);
+        let given = match &understood {
+            Some(Line::Step(What::Let(name, _))) => {
+                needed.remove(0);
+                Some(name)
+            }
+            Some(Line::Step(What::Read { into, .. })) => {
+                needed.pop();
+                Some(into)
+            }
+            _ => None,
+        };
+        let unknown = needed.iter().find(|name| !self.variables.contains(*name));
+        if let (Some(name), Some(_)) = (unknown, &understood) {
+            return Err(mistake(format!(
+                "${name} has no value yet; `let ${name} = \"text\"` gives it one"
+            )));
+        }
+        self.variables.extend(given.cloned());
+        let done = match understood {
             None => {
                 let verb = text.split_whitespace().next().unwrap_or_default();
                 let known = verb.is_empty() || verb.starts_with(['#', '?']);
@@ -522,6 +759,15 @@ impl Parser {
             _ => unreachable!("only blocks are open"),
         }
         Ok(None)
+    }
+
+    /// An `if` or `repeat` waits for its `end`.
+    pub fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    pub fn cancel(&mut self) {
+        self.open.clear();
     }
 
     /// No more lines.
@@ -584,15 +830,51 @@ pub fn settings(line: &str) -> Option<Result<String, String>> {
     Some(Ok(known.join(" ")))
 }
 
+/// The variables that are in a line.
+pub(crate) fn used(line: &str) -> Vec<String> {
+    let tokens = tokens(line).unwrap_or_default().into_iter();
+    let name = |token| match token {
+        Token::Variable(name) => Some(name),
+        _ => None,
+    };
+    tokens.filter_map(name).collect()
+}
+
+/// `name=value`, as after `--let`.
+pub fn assignment(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once('=')?;
+    variable(&format!("${name}")).map(|name| (name.to_owned(), value.to_owned()))
+}
+
 /// `None` if the line is for clx.
 fn read(line: &str) -> Result<Option<Line>, String> {
     let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let known = [
         "find", "click", "wait", "waitfor", "assert", "if", "else", "end", "repeat", "print",
-        "fail", "type", "fill",
+        "fail", "type", "fill", "let", "read",
     ];
     if let Some(settings) = settings(line) {
         return Ok(Some(Line::Step(What::Mode(settings?))));
+    }
+    if verb == "k" {
+        // clx reads `k "text"` itself, but knows no variables and no 'text'.
+        let single = rest.trim_start().starts_with('\'');
+        let names_one = || rest.split_whitespace().any(|word| variable(word).is_some());
+        let tokens = match tokens(rest) {
+            // clx takes a stray quote for a text, but would type `$name` as it is.
+            Err(_) if !single && !names_one() => return Ok(None),
+            tokens => tokens?,
+        };
+        let is_text = |t: &Token| matches!(t, Token::Quoted(_));
+        let several = tokens.len() > 1 && tokens.iter().all(is_text);
+        let varies = tokens.iter().any(|t| matches!(t, Token::Variable(_)));
+        if !single && !several && !varies {
+            return Ok(None);
+        }
+        let mut words = Words(tokens.into_iter().peekable());
+        let text = words.text("k")?;
+        words.end()?;
+        return Ok(Some(Line::Step(What::Keys(text))));
     }
     if !known.contains(&verb) {
         return Ok(None);
@@ -619,28 +901,56 @@ fn read(line: &str) -> Result<Option<Line>, String> {
                 if_exists: words.if_exists()?,
             })
         }
+        "let" => {
+            let how = "write `let $name = \"text\"`";
+            let name = words.variable().ok_or(how)?;
+            if !words.word("=") {
+                return Err(how.into());
+            }
+            Line::Step(What::Let(name, words.text("let")?))
+        }
+        "read" => {
+            if words.word("value") && !words.word("of") {
+                return Err("write `read value of inputbox \"Name\" into $name`".into());
+            }
+            let target = words.target()?;
+            let into = match words.word("into") {
+                true => words.variable(),
+                false => None,
+            };
+            Line::Step(What::Read {
+                target,
+                into: into.ok_or("write `read inputbox \"Name\" into $name`")?,
+                patience: words.read(duration).unwrap_or_default(),
+            })
+        }
         "type" | "fill" => {
+            let append = verb == "type" && words.comes_first("into", "with");
+            let before = match append {
+                true => Some(words.text(verb)?),
+                false => None,
+            };
+            if append && !words.word("into") {
+                return Err("write `type \"text\" into inputbox \"Name\"`".into());
+            }
             let (which, mut target) = words.choice()?;
             let role = target.role.get_or_insert_with(|| INPUTBOX.into());
             if !is_input(role) && !role.eq_ignore_ascii_case(INPUTBOX) {
                 return Err(format!("`{verb}` needs an inputbox, not a {role}"));
             }
-            if !words.word("with") {
-                return Err("write `fill inputbox \"Name\" with \"text\"`".into());
-            }
-            let text = words
-                .quoted()
-                .ok_or("`with` needs a text in quotes".to_string())?;
-            let text = unescape(&text);
-            if text.chars().any(|c| c.is_control() && c != '\n') {
-                return Err(format!(
-                    "a tab would leave the field, so `{verb}` does not type it; use `k tab`"
-                ));
+            let text = match before {
+                Some(text) => text,
+                None if words.word("with") => words.text("with")?,
+                None => return Err("write `fill inputbox \"Name\" with \"text\"`".into()),
+            };
+            if !text.check(can_be_typed) {
+                return Err(NO_TABS.into());
             }
             Line::Step(What::Type {
                 which,
                 target,
                 text,
+                append,
                 patience: words.read(duration).unwrap_or_default(),
                 if_exists: words.if_exists()?,
             })
@@ -649,6 +959,9 @@ fn read(line: &str) -> Result<Option<Line>, String> {
             let condition = words
                 .condition()
                 .map_err(|why| format!("{why}. To only pause: `w 500ms`"))?;
+            if matches!(condition.fact, Fact::Variable(..)) {
+                return Err("a variable does not change while `wait` waits".into());
+            }
             let patience = words.read(duration).unwrap_or(PATIENCE);
             Line::Step(What::Wait(condition, patience))
         }
@@ -676,10 +989,7 @@ fn read(line: &str) -> Result<Option<Line>, String> {
             })
         }
         text => {
-            let said = words
-                .quoted()
-                .ok_or(format!("`{text}` needs a text in quotes"))?;
-            let said = unescape(&said);
+            let said = words.text(text)?;
             Line::Step(match text {
                 "print" => What::Print(said),
                 _ => What::Fail(said),
@@ -688,6 +998,12 @@ fn read(line: &str) -> Result<Option<Line>, String> {
     };
     words.end()?;
     Ok(Some(line))
+}
+
+pub const NO_TABS: &str = "a tab would leave the field, so it is not typed; use `k tab`";
+
+pub fn can_be_typed(text: &str) -> bool {
+    !text.chars().any(|c| c.is_control() && c != '\n')
 }
 
 fn unescape(text: &str) -> String {

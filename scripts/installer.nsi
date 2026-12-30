@@ -37,6 +37,12 @@ Section "Install"
 
   ; Copy files
   File "clx.exe"
+  ; One that runs a script cannot be replaced, but it can be renamed.
+  Delete "$INSTDIR\clx-do.old"
+  Rename "$INSTDIR\clx-do.exe" "$INSTDIR\clx-do.old"
+  Delete "$INSTDIR\clx-do.old"
+  ClearErrors
+  File "clx-do.exe"
   ; The Slint prefs/prompt windows are linked into clx.exe (97e5f914).
   ; sherpa-rs runtime DLLs — only present when the `stt` feature is
   ; enabled (currently disabled on Windows because whisper-rs doesn't
@@ -81,6 +87,8 @@ Section "Uninstall"
 
   ; Remove files
   Delete "$INSTDIR\clx.exe"
+  Delete "$INSTDIR\clx-do.exe"
+  Delete "$INSTDIR\clx-do.old"
   ; shipped by installers that predate the single-executable build
   Delete "$INSTDIR\clx-screen-reader.exe"
   Delete "$INSTDIR\clx-prefs-slint.exe"

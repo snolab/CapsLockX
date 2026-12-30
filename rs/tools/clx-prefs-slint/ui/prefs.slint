@@ -116,6 +116,7 @@ export component PrefsWindow inherits Window {
     in-out property <bool> use-insert;
     in-out property <bool> use-scroll-lock;
     in-out property <bool> use-ralt;
+    in-out property <bool> clx-do-read;
     in-out property <bool> window-arrange-side-by-side;
     // Speeds
     in-out property <float> cursor-speed;
@@ -226,6 +227,22 @@ export component PrefsWindow inherits Window {
                     }
                     Text {
                         text: "CLX+Shift+C uses the opposite mode.\nCLX+Alt+C swaps and saves, then arranges once.";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            GroupBox {
+                title: "Scripting";
+                VerticalBox {
+                    CheckBox {
+                        text: "Let clx-do read the screen";
+                        checked <=> root.clx-do-read;
+                        toggled => { root.changed(); }
+                    }
+                    Text {
+                        text: "For scripts that find, click and type by name (clx-do --help).\nAny program running as you can then read the front window through CapsLockX.";
                         font-size: 11px;
                         wrap: word-wrap;
                     }
