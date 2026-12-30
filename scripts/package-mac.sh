@@ -17,7 +17,7 @@
 #   CapsLockX.app                       signed app bundle
 #   CapsLockX-<ver>-macos-arm64.zip     ditto archive (preserves signature)
 #   CapsLockX-<ver>-macos-arm64.pkg     installer (drops the app in /Applications)
-# With --terminal (dist/), a bare `clx` instead of an app:
+# With --terminal (dist/), a bare `clx` and `clx-do` instead of an app:
 #   CapsLockX-setup-macos-arm64.dmg         with voice input and AI
 #   CapsLockX-portable-macos-arm64.tar.gz   without them
 set -euo pipefail
@@ -66,6 +66,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
     echo "[pkg] building release binaries (--features full, path-remapped)…"
     ( cd rs && cargo build -p capslockx-macos --release --features full \
         --bin capslockx --bin clx-agent --bin clx-prompt --bin clx-media )
+    ( cd rs && cargo build -p clx-ipc --release --bin clx-do )
 fi
 
 # Vision OCR helper (Swift). Rebuild if source is newer. Do not take the one that build.sh
@@ -89,6 +90,13 @@ copy_program() { # <program> <copy>
     done
 }
 
+# clx-do is what scripts and agents call, so a package without a working one is broken.
+add_clx_do() { # <folder with clx>
+    copy_program "$TARGET/clx-do" "$1/clx-do"
+    codesign -s - --force --timestamp=none --identifier "$APP_ID.clx-do" "$1/clx-do"
+    [ "$("$1/clx-do" --version)" = "clx-do $VERSION" ]
+}
+
 # ── The two packages for the terminal ────────────────────────────────────────
 if [ "$TERMINAL" -eq 1 ]; then
     STAGE="$(mktemp -d)"
@@ -100,6 +108,7 @@ if [ "$TERMINAL" -eq 1 ]; then
     mkdir "$DIR"
     copy_program "$TARGET/capslockx" "$DIR/clx"
     copy_program "$OCR_BIN" "$DIR/clx-ocr"
+    add_clx_do "$DIR"
     git archive HEAD:scripts install.sh | tar -xf - -C "$DIR"
     codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
     codesign -s - --force --identifier "$APP_ID.ocr" "$DIR/clx-ocr"
@@ -115,6 +124,7 @@ if [ "$TERMINAL" -eq 1 ]; then
     DIR="$STAGE/$NAME"
     mkdir "$DIR"
     copy_program "$TARGET/capslockx" "$DIR/clx"
+    add_clx_do "$DIR"
     git archive HEAD:scripts install.sh | tar -xf - -C "$DIR"
     codesign -s - --force --identifier "$APP_ID" "$DIR/clx"
     scripts/check-mac-libs.sh "$DIR"
@@ -151,6 +161,7 @@ for b in clx-agent clx-prompt clx-media; do
     [ -x "$TARGET/$b" ] && copy_program "$TARGET/$b" "$APP/Contents/MacOS/$b"
 done
 [ -x "$OCR_BIN" ] && copy_program "$OCR_BIN" "$APP/Contents/MacOS/clx-ocr"
+add_clx_do "$APP/Contents/MacOS"
 
 # Skills (agent system prompt) — read-only, resolved via ../skills from the exe. Taken from
 # the last commit: an editor or the Finder may have left something private in the folder.

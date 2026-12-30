@@ -45,16 +45,22 @@ if [ "$OS" = "Darwin" ]; then
     as_owner "${APP%/*}" mv "$TMP/new/CapsLockX.app" "$APP"
     # Not a link: clx finds its libraries and skills from its own place in the app.
     printf '#!/bin/bash\nexec "%s/Contents/MacOS/clx" "$@"\n' "$APP" >"$TMP/clx"
+    ln -s "$APP/Contents/MacOS/clx-do" "$TMP/clx-do"
 else
     tar xzf "$TMP/package" -C "$TMP" --strip-components=1
 fi
 chmod 755 "$TMP/clx"
-as_owner "${BIN%/*}" rm -f "$BIN"
-as_owner "${BIN%/*}" mv "$TMP/clx" "$BIN"
+for program in clx clx-do; do
+    # Also if the new release has none: an old one would not fit it.
+    as_owner "${BIN%/*}" rm -f "${BIN%/*}/$program"
+    # Releases up to 2.2.0-beta.8 have no clx-do for this system.
+    [ -e "$TMP/$program" ] || [ -L "$TMP/$program" ] || continue
+    as_owner "${BIN%/*}" mv "$TMP/$program" "${BIN%/*}/$program"
+done
 
 echo "Installed ${BIN}. Run 'clx' to start CapsLockX."
 if [ "$OS" = "Darwin" ]; then
     echo "Then allow CapsLockX in System Settings → Privacy & Security → Accessibility."
 else
-    echo "clx needs access to input devices: run it as root, or see docs/installation.md."
+    echo "clx needs access to input devices, see docs/installation.md."
 fi

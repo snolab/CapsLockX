@@ -88,6 +88,8 @@ jobs:
           # For scripts. A program of its own, because clx.exe has no console:
           # a terminal neither shows what it prints nor waits for it.
           Copy-Item rs\target\release\clx-do.exe "$STAGE\clx-do.exe"
+          & "$STAGE\clx-do.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           # One executable, deliberately. The native Slint preference and
           # prompt windows are linked into clx.exe and rendered by
           # re-executing it (`clx prefs-window`), so the portable build is a
@@ -193,7 +195,7 @@ jobs:
         working-directory: rs
         # Linux adapter has no `full` feature yet — same binary serves both
         # variants. Difference is packaging only (tar.gz vs .deb).
-        run: cargo build -p capslockx-linux --release
+        run: cargo build -p capslockx-linux -p clx-ipc --release
 
       - name: Package tar.gz
         run: |
@@ -201,6 +203,8 @@ jobs:
           STAGE="CapsLockX-${VERSION}-linux-x86_64"
           mkdir -p "$STAGE"
           cp rs/target/release/capslockx "$STAGE/clx"
+          cp rs/target/release/clx-do "$STAGE/clx-do"
+          "$STAGE/clx-do" --version
           cp scripts/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/clx" "$STAGE/install.sh"
           # Another Linux may have another OpenSSL, so clx must bring its own.
@@ -215,7 +219,8 @@ jobs:
           mkdir -p "$PKG/DEBIAN"
           mkdir -p "$PKG/usr/local/bin"
           cp rs/target/release/capslockx "$PKG/usr/local/bin/clx"
-          chmod 755 "$PKG/usr/local/bin/clx"
+          cp rs/target/release/clx-do "$PKG/usr/local/bin/clx-do"
+          chmod 755 "$PKG/usr/local/bin/clx" "$PKG/usr/local/bin/clx-do"
           cat > "$PKG/DEBIAN/control" << 'CTRL'
           Package: capslockx
           Version: DEB_VERSION_PLACEHOLDER
@@ -223,9 +228,9 @@ jobs:
           Priority: optional
           Architecture: amd64
           Maintainer: snomiao <snomiao@gmail.com>
-          Description: CapsLockX — keyboard productivity tool + LLM agent
-           Uses CapsLock and Space as trigger keys for hotkey combos.
-           Vim-style cursor, mouse control, window management, voice input, and AI agent.
+          Description: CapsLockX — keyboard productivity tool
+           Uses CapsLock and Space as trigger keys for hotkey combos:
+           Vim-style cursor and mouse control without leaving the home row.
           Homepage: https://github.com/snolab/CapsLockX
           CTRL
           sed -i 's/^          //' "$PKG/DEBIAN/control"
