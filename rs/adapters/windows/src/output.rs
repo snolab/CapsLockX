@@ -6,7 +6,8 @@
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, WPARAM,
 };
@@ -23,29 +24,32 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
-    VIRTUAL_KEY,
+    GetAsyncKeyState, GetDoubleClickTime, MapVirtualKeyW, SendInput, INPUT, INPUT_0,
+    INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow,
-    IsWindowVisible, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS,
+    EnumWindows, FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsHungAppWindow, IsWindowVisible, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT,
+    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
+    SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_SWAPBUTTON, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE,
     WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 use windows::core::{w, PCWSTR};
 
+use crate::layout::{self, Key};
 use crate::vd_api;
 use crate::vk::keycode_to_vk;
 use capslockx_core::access::Access;
-use capslockx_core::platform::{Area, ArrangeMode, Front, MouseButton, Scene};
+use capslockx_core::hit::Hit;
+use capslockx_core::platform::{no_key_gives, Area, ArrangeMode, Front, MouseButton, Scene};
 use capslockx_core::{KeyCode, Platform};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -56,6 +60,11 @@ pub const CLX_EXTRA_INFO: usize = 0x434C_5800;
 const WS_CAPTION_RAW: u32 = 0x00C0_0000;
 const WS_EX_TOOLWINDOW_RAW: u32 = 0x0000_0080;
 const WM_CLOSE: u32 = 0x0010;
+/// So long a click waits at most for what gives way to the pointer. Browsers take half a second.
+const GIVES_WAY: Duration = Duration::from_millis(800);
+
+/// Where the last button went down, and when.
+static LAST_PRESS: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
 
 /// Mouse buttons this process holds down, one bit per [`MouseButton`].
 static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
@@ -74,19 +83,35 @@ pub fn copy(text: &str) -> bool {
 /// Let go of every button this process holds. A press outlives its process.
 pub fn release_held_buttons() {
     let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
-    for (button, up) in [
-        (MouseButton::Left, MOUSEEVENTF_LEFTUP),
-        (MouseButton::Right, MOUSEEVENTF_RIGHTUP),
-        (MouseButton::Middle, MOUSEEVENTF_MIDDLEUP),
-    ] {
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
         if held & (1 << button as u8) != 0 {
-            send(&[mouse_inp(0, 0, 0, up.0)]);
+            send(&[mouse_inp(0, 0, 0, button_flag(button, false).0)]);
         }
     }
 }
 
-/// The modifiers that a combo has put down, until it goes up. Nothing overlaps one.
-static COMBO_HOLDS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+/// Windows takes the buttons of the mouse itself. If the user has exchanged the left and the right
+/// one, it does that with those of a program as well.
+fn button_flag(button: MouseButton, pressed: bool) -> MOUSE_EVENT_FLAGS {
+    let are_exchanged = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let (down, up) = match (button, are_exchanged) {
+        (MouseButton::Left, false) | (MouseButton::Right, true) => {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        }
+        (MouseButton::Right, false) | (MouseButton::Left, true) => {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        }
+        (MouseButton::Middle, _) => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
+    if pressed {
+        down
+    } else {
+        up
+    }
+}
+
+/// What a combo has put down, until it goes up. Nothing overlaps one.
+static COMBO: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
 
 /// All of a character at once, or the target sees two broken halves.
 fn units(one: &str, up: bool) -> Vec<INPUT> {
@@ -149,6 +174,10 @@ fn is_extended_vk(vk: u16) -> bool {
 /// our injected arrow without the OS "isolating" (lifting) the Shift.
 fn kbd(vk: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    key_event(Key { vk, scan }, flags)
+}
+
+fn key_event(Key { vk, scan }: Key, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     let mut f = flags | KEYEVENTF_SCANCODE;
     if is_extended_vk(vk) {
         f |= KEYEVENTF_EXTENDEDKEY;
@@ -399,6 +428,12 @@ fn modifier_held(key: KeyCode) -> bool {
         .unwrap_or(false)
 }
 
+/// With only those modifiers that nobody holds: the others are not ours to let go.
+fn without_held((key, mods): (Key, Vec<KeyCode>)) -> (Key, Vec<Key>) {
+    let ours = mods.into_iter().filter(|m| !modifier_held(*m));
+    (key, ours.map(Key::by_place).collect())
+}
+
 fn mouse_inp(dx: i32, dy: i32, data: i32, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
@@ -562,29 +597,29 @@ impl Platform for WinPlatform {
     }
 
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
-        let vk = keycode_to_vk(key);
+        let Some((key, ours)) = layout::find(key, mods).map(without_held) else {
+            return;
+        };
         let n = n.clamp(0, 128) as usize;
-        let mod_states: Vec<(u16, bool)> = mods
-            .iter()
-            .map(|m| (keycode_to_vk(*m), modifier_held(*m)))
-            .collect();
-
-        let mut inputs = Vec::with_capacity(mod_states.len() * 2 + n * 2);
-        for (mvk, held) in &mod_states {
-            if !held {
-                inputs.push(kbd(*mvk, KEYBD_EVENT_FLAGS(0)));
-            }
-        }
+        let mut inputs = Vec::with_capacity(ours.len() * 2 + n * 2);
+        inputs.extend(ours.iter().map(|m| key_event(*m, KEYBD_EVENT_FLAGS(0))));
         for _ in 0..n {
-            inputs.push(kbd(vk, KEYBD_EVENT_FLAGS(0)));
-            inputs.push(kbd(vk, KEYEVENTF_KEYUP));
+            inputs.push(key_event(key, KEYBD_EVENT_FLAGS(0)));
+            inputs.push(key_event(key, KEYEVENTF_KEYUP));
         }
-        for (mvk, held) in mod_states.iter().rev() {
-            if !held {
-                inputs.push(kbd(*mvk, KEYEVENTF_KEYUP));
-            }
-        }
+        inputs.extend(ours.iter().rev().map(|m| key_event(*m, KEYEVENTF_KEYUP)));
         send(&inputs);
+    }
+
+    fn can_tap(&self, key: KeyCode, mods: &[KeyCode]) -> Result<(), String> {
+        let missing = key.character();
+        let missing = missing.filter(|_| layout::find(key, mods).is_none());
+        let why = missing.map(|c| no_key_gives(c, !mods.is_empty(), true));
+        why.map_or(Ok(()), Err)
+    }
+
+    fn key_tap_cmd_or_ctrl(&self, key: KeyCode) {
+        self.key_tap_with_mods(key, &[KeyCode::LCtrl], 1);
     }
 
     /// Reads the hardware state, so it stays correct even when our own hook
@@ -648,24 +683,21 @@ impl Platform for WinPlatform {
     }
 
     fn combo_down(&self, key: KeyCode, mods: &[KeyCode]) {
-        // One that somebody holds is not ours to let go.
-        let ours: Vec<u16> = mods
-            .iter()
-            .filter(|m| !modifier_held(**m))
-            .map(|m| keycode_to_vk(*m))
-            .collect();
-        let down = |vk: u16| kbd(vk, KEYBD_EVENT_FLAGS(0));
-        let mut inputs: Vec<INPUT> = ours.iter().map(|vk| down(*vk)).collect();
-        inputs.push(down(keycode_to_vk(key)));
-        *COMBO_HOLDS.lock().unwrap_or_else(|e| e.into_inner()) = ours;
+        let Some((key, mut all)) = layout::find(key, mods).map(without_held) else {
+            return;
+        };
+        all.push(key);
+        let down = all.iter().map(|key| key_event(*key, KEYBD_EVENT_FLAGS(0)));
+        let inputs: Vec<INPUT> = down.collect();
+        *COMBO.lock().unwrap_or_else(|e| e.into_inner()) = all;
         send(&inputs);
     }
 
-    fn combo_up(&self, key: KeyCode, _mods: &[KeyCode]) {
-        let ours = std::mem::take(&mut *COMBO_HOLDS.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut inputs = vec![kbd(keycode_to_vk(key), KEYEVENTF_KEYUP)];
-        inputs.extend(ours.iter().rev().map(|vk| kbd(*vk, KEYEVENTF_KEYUP)));
-        send(&inputs);
+    fn combo_up(&self, _: KeyCode, _: &[KeyCode]) {
+        // What went down, also if a window with another layout is in front now.
+        let all = std::mem::take(&mut *COMBO.lock().unwrap_or_else(|e| e.into_inner()));
+        let up = all.iter().rev().map(|key| key_event(*key, KEYEVENTF_KEYUP));
+        send(&up.collect::<Vec<INPUT>>());
     }
 
     fn front(&self) -> Result<Front, String> {
@@ -694,8 +726,9 @@ impl Platform for WinPlatform {
         crate::sign::frame(area);
     }
 
-    fn show_note(&self, text: &str) {
-        crate::sign::note(text);
+    fn show_note(&self, text: &str, time: Duration) -> Result<(), String> {
+        crate::sign::note(text, time);
+        Ok(())
     }
 
     fn introduce_agents(&self, may_close: bool) {
@@ -705,8 +738,45 @@ impl Platform for WinPlatform {
         }
     }
 
-    fn read_tree(&self) -> Result<String, String> {
-        in_time(crate::screen_read::tree)
+    fn read_tree(&self, beyond: bool) -> Result<String, String> {
+        in_time(move || crate::screen_read::tree(beyond))
+    }
+
+    fn hit(&self, id: &str, x: i32, y: i32) -> Result<Hit, String> {
+        let id = id.to_owned();
+        in_time(move || crate::screen_read::hit(&id, POINT { x, y }))
+    }
+
+    fn reveal(&self, id: &str) -> Result<(), String> {
+        let id = id.to_owned();
+        in_time(move || crate::screen_read::reveal(&id))
+    }
+
+    fn pick(&self, id: &str) -> Result<(), String> {
+        let id = id.to_owned();
+        in_time(move || crate::screen_read::pick(&id))
+    }
+
+    fn windows(&self) -> Result<Vec<Front>, String> {
+        in_time(crate::programs::windows)
+    }
+
+    fn bring_to_front(&self, window: &Front) -> Result<(), String> {
+        let id = window.id;
+        in_time(move || crate::programs::bring_to_front(id))
+    }
+
+    fn is_in_front(&self, window: &Front) -> bool {
+        unsafe { GetForegroundWindow() }.0 as u64 == window.id
+    }
+
+    fn open_app(&self, name: &str) -> Result<Box<dyn Fn() -> bool>, String> {
+        let name = name.to_owned();
+        match in_time(move || crate::programs::open(&name)) {
+            Ok(is_there) => Ok(is_there),
+            // It can wait there because Windows asks for administrator rights.
+            Err(why) => Err(able(Access::Read).err().unwrap_or(why)),
+        }
     }
 
     fn allows(&self, what: Access) -> Result<(), String> {
@@ -773,21 +843,49 @@ impl Platform for WinPlatform {
             MOUSEEVENTF_HWHEEL.0,
         )]);
     }
-    fn mouse_button(&self, button: MouseButton, pressed: bool) {
-        let flag = match (button, pressed) {
-            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN.0,
-            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP.0,
-            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN.0,
-            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP.0,
-            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN.0,
-            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP.0,
+    fn ready_to_press(&self) {
+        let start = Instant::now();
+        while start.elapsed() < GIVES_WAY && crate::screen_read::is_giving_way() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let last = *LAST_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((((x, y), when), here)) = last.zip(self.cursor_pos()) else {
+            return;
         };
+        let (wide, high, time) = unsafe {
+            (
+                GetSystemMetrics(SM_CXDOUBLECLK),
+                GetSystemMetrics(SM_CYDOUBLECLK),
+                GetDoubleClickTime(),
+            )
+        };
+        if (x - here.0).abs() <= wide && (y - here.1).abs() <= high {
+            // Programs compare the times of the messages, which are less exact.
+            let time = Duration::from_millis(u64::from(time) + 20);
+            std::thread::sleep(time.saturating_sub(when.elapsed()));
+        }
+    }
+    fn can_point_here(&self) -> Result<(), String> {
+        let Some((x, y)) = self.cursor_pos() else {
+            return Ok(());
+        };
+        let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        if !top.is_invalid() && is_out_of_reach(crate::programs::pid_of(top)) {
+            return Err(crate::screen_read::PROTECTED.into());
+        }
+        Ok(())
+    }
+    fn mouse_button(&self, button: MouseButton, pressed: bool) {
+        let flag = button_flag(button, pressed).0;
         let bit = 1 << button as u8;
         if pressed {
             HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
         }
         send(&[mouse_inp(0, 0, 0, flag)]);
-        if !pressed {
+        if pressed {
+            let at = self.cursor_pos().unwrap_or_default();
+            *LAST_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, Instant::now()));
+        } else {
             HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
         }
     }
@@ -845,15 +943,10 @@ impl Platform for WinPlatform {
         }
 
         let target = windows[next as usize];
-        // Deliberately NOT checking the BOOL. `SetForegroundWindow` returns
-        // FALSE in plenty of cases where it did the right thing — Windows'
-        // foreground-lock rules refuse a process that did not handle the last
-        // input, which is exactly clx's position when a low-level hook
-        // swallowed the keystroke. Treating FALSE as "refused, try the next
-        // one" made a single Z skip the whole list.
-        unsafe {
-            let _ = SetForegroundWindow(target);
-        }
+        // Nobody asks whether it came. `SetForegroundWindow` returns FALSE in
+        // plenty of cases where it did the right thing. Treating that as
+        // "refused, try the next one" made a single Z skip the whole list.
+        give_front(target);
         // Remember it either way: the next press resumes from here even if the
         // foreground ended up somewhere we do not recognise.
         self.last_cycle_target
@@ -1177,18 +1270,7 @@ fn escape_foreground_window() {
             });
 
         if let Some(target) = target {
-            let our_thread = GetCurrentThreadId();
-            let their_thread = GetWindowThreadProcessId(stuck, None);
-            let attached = their_thread != 0
-                && their_thread != our_thread
-                && AttachThreadInput(our_thread, their_thread, BOOL(1)).as_bool();
-
-            let _ = SetForegroundWindow(target);
-            let _ = BringWindowToTop(target);
-
-            if attached {
-                let _ = AttachThreadInput(our_thread, their_thread, BOOL(0));
-            }
+            give_front(target);
         }
 
         // Verify. The foreground change is synchronous once granted, but a
@@ -1433,6 +1515,29 @@ pub(crate) fn able(what: Access) -> Result<(), String> {
     match what {
         Access::Keys if front_is_out_of_reach() => Err(crate::screen_read::OUT_OF_REACH.into()),
         _ => Ok(()),
+    }
+}
+
+/// Windows lets only the program in front do that, or the one that got the last input. So for
+/// a moment clx shares the input of the one in front.
+pub(crate) fn give_front(target: HWND) {
+    unsafe {
+        let front = GetForegroundWindow();
+        let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+        let attached = theirs != 0
+            && theirs != ours
+            && crate::picture::answers(front)
+            && AttachThreadInput(ours, theirs, BOOL(1)).as_bool();
+        // Windows lets only the one do this that the last input came from. This is one that
+        // does nothing.
+        send(&[mouse_inp(0, 0, 0, 0)]);
+        let _ = SetForegroundWindow(target);
+        // To the top, without waiting for its program.
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+        let _ = SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, how);
+        if attached {
+            let _ = AttachThreadInput(ours, theirs, BOOL(0));
+        }
     }
 }
 

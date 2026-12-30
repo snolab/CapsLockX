@@ -21,6 +21,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, WDA_NONE, WM_NULL,
 };
 
+/// Whether its program takes messages now. Many calls would wait for that for ever.
+pub fn answers(window: HWND) -> bool {
+    let (none, nothing, wait) = (WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG);
+    let answer = unsafe { SendMessageTimeoutW(window, WM_NULL, none, nothing, wait, 1000, None) };
+    answer.0 != 0
+}
+
 pub fn area_of(rect: RECT) -> Area {
     let RECT {
         left,
@@ -162,13 +169,9 @@ impl Picture {
             if known.is_ok() && kept_private != WDA_NONE.0 {
                 return Err(PRIVATE.into());
             }
-            // The next call would wait for it for ever.
-            let (none, nothing) = (WPARAM(0), LPARAM(0));
-            let wait = SMTO_ABORTIFHUNG;
-            let answer = SendMessageTimeoutW(window, WM_NULL, none, nothing, wait, 1000, None);
-            if answer.0 == 0 {
-                return Err(BUSY.into());
-            }
+        }
+        if !answers(window) {
+            return Err(BUSY.into());
         }
         let whole = area_of(whole);
         let scale = scale_of(window);

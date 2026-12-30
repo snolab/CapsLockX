@@ -12,7 +12,10 @@
 ///
 /// Window-management methods have no-op default implementations so adapters
 /// that don't support them (e.g. browser) compile without changes.
+use std::time::Duration;
+
 use crate::access::Access;
+use crate::hit::Hit;
 use crate::key_code::KeyCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub fn around(a: Area, b: Area) -> Area {
 /// The window in front, for a picture of it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Front {
+    /// Other names of the program, if it has some.
+    pub also: Vec<String>,
     /// What the system calls it by.
     pub id: u64,
     pub app: String,
@@ -89,17 +94,33 @@ const NO_SIGHT: &str = "not_supported: reading the screen is not available on th
 
 /// The key for a character on a US keyboard, and whether it needs Shift.
 pub fn typed_key(ch: char) -> Option<(KeyCode, bool)> {
-    const SHIFTED: [&str; 2] = ["!@#$%^&*()_+{}|<>?", "1234567890-=[]\\,./"];
-    let key = match ch {
+    const SHIFTED: [&str; 2] = ["!@#$%^&*()_+{}|<>?:\"~", "1234567890-=[]\\,./;'`"];
+    let key = |ch: char| match ch {
+        ';' | '\'' | '`' => Some(KeyCode::Char(ch)),
+        _ => KeyCode::from_char(ch),
+    };
+    let plain = match ch {
         ' ' => KeyCode::Space,
         '\n' => KeyCode::Enter,
         '\t' => KeyCode::Tab,
         _ => match SHIFTED[0].find(ch) {
-            Some(at) => return Some((KeyCode::from_char(SHIFTED[1].as_bytes()[at].into())?, true)),
-            None => return Some((KeyCode::from_char(ch)?, ch.is_ascii_uppercase())),
+            Some(at) => return Some((key(SHIFTED[1].as_bytes()[at].into())?, true)),
+            None => return Some((key(ch)?, ch.is_ascii_uppercase())),
         },
     };
-    Some((key, false))
+    Some((plain, false))
+}
+
+/// Why no key was tapped for this character. `held`: something else was to be held as well.
+/// `can_type`: it could be typed as a text.
+pub fn no_key_gives(ch: char, held: bool, can_type: bool) -> String {
+    let more = match (held, can_type, ch) {
+        (true, ..) => " while the others are held".into(),
+        (_, false, _) => String::new(),
+        (_, _, '"' | '\\') => format!("; to type it: `k \"\\{ch}\"`"),
+        _ => format!("; to type it: `k \"{ch}\"`"),
+    };
+    format!("not_supported: no key of this keyboard layout gives `{ch}`{more}")
 }
 
 pub trait Platform: Send + Sync + 'static {
@@ -175,14 +196,48 @@ pub trait Platform: Send + Sync + 'static {
     /// On macOS, modifier flags must be embedded in the CGEvent itself;
     /// separate key_down(Shift) + key_tap(Arrow) doesn't work.
     /// Default implementation falls back to key_down/key_tap/key_up.
+    ///
+    /// A key that is named after a character is the one that gives this character in the
+    /// keyboard layout of the user, with Shift if it takes that. The default knows only a US
+    /// keyboard.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
-        for m in mods {
+        let (key, shift) = match key {
+            KeyCode::Char(ch) => typed_key(ch).unwrap_or((key, false)),
+            key => (key, false),
+        };
+        let shift = (shift && !mods.contains(&KeyCode::LShift)).then_some(KeyCode::LShift);
+        for m in mods.iter().chain(&shift) {
             self.key_down(*m);
         }
         self.key_tap_n(key, n);
-        for m in mods.iter().rev() {
+        for m in shift.iter().chain(mods.iter().rev()) {
             self.key_up(*m);
         }
+    }
+
+    /// Whether [`Platform::key_tap_with_mods`] does what is meant. Asked before anything is
+    /// done.
+    fn can_tap(&self, key: KeyCode, mods: &[KeyCode]) -> Result<(), String> {
+        match key {
+            KeyCode::Char(ch) if typed_key(ch).is_none() => {
+                let can_type = self.can_type(&ch.to_string()).is_ok();
+                Err(no_key_gives(ch, !mods.is_empty(), can_type))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// After every key and click of a script. Where programs lose what comes faster than they
+    /// read, it takes a moment.
+    fn let_them_read(&self) {}
+    /// Before a script presses a button, but not in the middle of a double click. A program can show
+    /// something that gives way to the pointer, as a browser does with the address of a link, and
+    /// that takes a moment. And two clicks that were not meant as a double click must not become one.
+    fn ready_to_press(&self) {}
+    /// Whether the system lets clx press a button over what is under the pointer, or turn the wheel
+    /// there. It would not say so afterwards.
+    fn can_point_here(&self) -> Result<(), String> {
+        Ok(())
     }
 
     // ── Mouse output ──────────────────────────────────────────────────────────
@@ -223,15 +278,47 @@ pub trait Platform: Send + Sync + 'static {
     }
     /// Tell the user that a program has taken a picture of `area`, without being in the next.
     fn show_taken(&self, _area: Area) {}
-    /// A few words for a moment, without taking the focus.
-    fn show_note(&self, _text: &str) {}
+    /// Some words for so long, without taking the focus.
+    fn show_note(&self, _text: &str, _time: Duration) -> Result<(), String> {
+        Err("not_supported: clx cannot show anything on this system yet".into())
+    }
     /// Show how to connect an agent to `clx-do`. `may_close`: or close that again, if it is in
     /// front. Not on the thread of the keys.
     fn introduce_agents(&self, _may_close: bool) {}
     /// Controls and texts of the front window, from accessibility, as one JSON
-    /// object.
-    fn read_tree(&self) -> Result<String, String> {
+    /// object. `beyond`: also what is scrolled out of view.
+    fn read_tree(&self, _beyond: bool) -> Result<String, String> {
         Err(NO_SIGHT.into())
+    }
+    /// What gets a click at a point of a page, when what [`Platform::read_tree`] calls `id` is
+    /// meant.
+    fn hit(&self, _id: &str, _x: i32, _y: i32) -> Result<Hit, String> {
+        Err(NO_SIGHT.into())
+    }
+    /// Asks a program to scroll what [`Platform::read_tree`] calls `id` into view.
+    fn reveal(&self, _id: &str) -> Result<(), String> {
+        Err(NO_SIGHT.into())
+    }
+    /// Takes the entry of an open list that is called `id` there, wherever it is.
+    fn pick(&self, _id: &str) -> Result<(), String> {
+        Err(NO_SIGHT.into())
+    }
+    /// The windows on this desktop, from front to back.
+    fn windows(&self) -> Result<Vec<Front>, String> {
+        Err(NO_SIGHT.into())
+    }
+    /// Brings one of them to the front. That can take a moment longer than this.
+    fn bring_to_front(&self, _window: &Front) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether it is in front, also if clx may not read it.
+    fn is_in_front(&self, window: &Front) -> bool {
+        self.front().is_ok_and(|front| front.id == window.id)
+    }
+    /// Brings a program to the front, and starts it if it does not run. That takes longer
+    /// than this, and what this returns says whether it is there.
+    fn open_app(&self, _name: &str) -> Result<Box<dyn Fn() -> bool>, String> {
+        Err("not_supported: clx cannot start programs on this system yet".into())
     }
     /// Whether the user lets programs do `what` through `clx-do`. Asked for every line, so
     /// that a change counts at once.
@@ -302,6 +389,19 @@ pub trait Platform: Send + Sync + 'static {
     fn move_window_to_desktop(&self, _idx: u32) {}
 
     // ── Text input (optional, default uses key_tap per character) ──────────
+
+    /// Types what a script says. A new line is the key, because browsers ignore one that comes
+    /// as a character.
+    fn type_lines(&self, text: &str) {
+        for (nth, line) in text.split('\n').enumerate() {
+            if nth > 0 {
+                self.key_tap_with_mods(KeyCode::Enter, &[], 1);
+            }
+            if !line.is_empty() {
+                self.type_text(line);
+            }
+        }
+    }
 
     /// A character that stays down until [`Platform::text_up`]. Where that is not
     /// possible, all of it happens here.

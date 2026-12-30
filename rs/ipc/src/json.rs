@@ -183,6 +183,11 @@ impl Object {
     }
 }
 
+/// The numbers of a frame.
+pub fn four(frame: &[i64; 4]) -> String {
+    list(frame.map(|n| n.to_string()))
+}
+
 pub fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(","))
 }

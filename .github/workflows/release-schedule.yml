@@ -197,12 +197,12 @@ jobs:
       # Guard 2: has this *code* been tested? Not "is there a run on this SHA",
       # which is a different and much worse question.
       #
-      # ci-rust only triggers on `rs/**` and its own workflow file, so a tip that is
-      # a docs, lab or submodule commit has no run of its own and never will. An
-      # earlier version demanded a run on the tip and would have blocked the first
-      # real release: beta's tip was a submodule bump, and the check-runs API
-      # returned an empty list for it. "No evidence" was being treated as identical
-      # to "bad evidence", and the release simply stopped.
+      # ci-rust only triggers on `rs/**`, on one page of the docs that clx-do prints, and
+      # on its own workflow file, so a tip that is a docs, lab or submodule commit has no
+      # run of its own and never will. An earlier version demanded a run on the tip and
+      # would have blocked the first real release: beta's tip was a submodule bump, and
+      # the check-runs API returned an empty list for it. "No evidence" was being treated
+      # as identical to "bad evidence", and the release simply stopped.
       #
       # So: walk back to the newest ancestor with a genuinely green ci-rust result,
       # then require that nothing ci-rust gates differs between there and here. If
@@ -220,7 +220,7 @@ jobs:
         run: |
           sha="$(git rev-parse HEAD)"
           # Paths ci-rust gates — kept in step with that workflow's own `on.paths`.
-          gated="rs .github/workflows/ci-rust.yml"
+          gated="rs docs/clx-lang/language.md .github/workflows/ci-rust.yml"
 
           # `.status` as the fallback, not just `.conclusion`: a running job has a
           # null conclusion, so reading conclusions alone makes a half-finished run

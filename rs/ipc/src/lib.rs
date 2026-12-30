@@ -10,9 +10,9 @@
 //! err <code>: <reason>   not done, see [`Code`]
 //! ```
 //!
-//! This crate knows nothing about what the lines mean; the daemon supplies a
-//! handler. It is std-only so that the client stays small enough to start, act
-//! and exit in under 16 ms.
+//! What the lines mean is in [`effect`], for both sides; the daemon supplies a handler
+//! that performs them. The crate is std-only so that the client stays small enough to
+//! start, act and exit in under 16 ms.
 //!
 //! | Platform | Transport | Who may connect |
 //! |---|---|---|
@@ -24,6 +24,8 @@ pub mod base64;
 mod client;
 mod clock;
 mod code;
+mod compose;
+pub mod effect;
 mod endpoint;
 #[cfg(target_os = "macos")]
 mod hud;
@@ -40,8 +42,10 @@ mod script;
 mod server;
 #[cfg(any(not(unix), test))]
 mod tcp;
+mod time;
 #[cfg(unix)]
 mod unix;
+mod view;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(windows)]
@@ -53,16 +57,19 @@ pub use code::Code;
 pub use endpoint::Endpoint;
 pub use invite::{clx_do, prompt};
 pub use place::clicked_part;
+pub use script::Place;
 pub use server::{serve, serve_at};
+pub use time::{duration, pretty};
 
 #[cfg(not(unix))]
 use tcp as transport;
 #[cfg(unix)]
 use unix as transport;
 
-/// Of the language, as `? caps` tells it. It gets a number once agents have worked with it
-/// for a while, and then nothing in it changes its meaning any more.
-pub const LANGUAGE: &str = "draft";
+/// Of the language, as `? caps` tells it. `docs/clx-lang/language.md` defines it. What is right
+/// in a version means the same in every later one, so new words make a new number, and a new
+/// meaning needs a new word.
+pub const LANGUAGE: &str = "1";
 
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -73,7 +80,7 @@ pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
     /// Tell the peer no more is coming, while still reading its answers.
     fn finish_writing(&self) -> io::Result<()>;
     /// The peer closed the connection, which is more than having finished
-    /// writing. `false` where the two look the same.
+    /// writing. `false` where the two look the same. Any thread may ask.
     fn peer_gone(&self) -> bool;
     /// How long a read may take before it is an error. `None`: for ever.
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()>;
@@ -113,8 +120,8 @@ impl Peer {
         }
     }
 
-    /// Nobody waits for the answer any more. Known on macOS only; elsewhere
-    /// this is `false`, and the end of the connection shows it later.
+    /// Nobody waits for the answer any more. On Windows this is known once the client has ended,
+    /// on Linux not at all: there it is `false`, and the end of the connection shows it later.
     pub fn is_gone(&self) -> bool {
         (self.gone)()
     }

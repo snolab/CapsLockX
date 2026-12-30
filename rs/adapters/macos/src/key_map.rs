@@ -110,6 +110,8 @@ pub fn cg_keycode_to_keycode(code: u16) -> KeyCode {
 
 /// Convert a [`KeyCode`] to a macOS virtual key code (`CGKeyCode`).
 /// Returns `None` for `KeyCode::Unknown`.
+///
+/// Characters are where a US keyboard has them. To send one, ask [`crate::layout::find`].
 pub fn keycode_to_cg_keycode(key: KeyCode) -> Option<u16> {
     let code: u16 = match key {
         // ── Trigger keys ──────────────────────────────────────────────────────
@@ -217,7 +219,10 @@ pub fn keycode_to_cg_keycode(key: KeyCode) -> Option<u16> {
         KeyCode::VolumeDown => return None,
         KeyCode::VolumeMute => return None,
 
-        KeyCode::Unknown(_) => return None,
+        KeyCode::Char(';') => 0x29,
+        KeyCode::Char('\'') => 0x27,
+        KeyCode::Char('`') => 0x32,
+        KeyCode::Char(_) | KeyCode::Unknown(_) => return None,
     };
     Some(code)
 }

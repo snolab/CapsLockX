@@ -18,20 +18,25 @@ use std::time::Duration;
 /// Windows every program gets that which this one starts. So the connection would stay open when
 /// this one has ended (rust-lang/rust#70719).
 #[derive(Clone)]
-pub(crate) struct Stream(Arc<TcpStream>);
+pub(crate) struct Stream {
+    socket: Arc<TcpStream>,
+    /// The program at the other end, if clx knows it.
+    #[cfg(windows)]
+    client: Option<Arc<crate::windows::Process>>,
+}
 
 impl Read for Stream {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        (&*self.0).read(into)
+        (&*self.socket).read(into)
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, from: &[u8]) -> io::Result<usize> {
-        (&*self.0).write(from)
+        (&*self.socket).write(from)
     }
     fn flush(&mut self) -> io::Result<()> {
-        (&*self.0).flush()
+        (&*self.socket).flush()
     }
 }
 
@@ -40,20 +45,24 @@ impl Conn for Stream {
         Ok(self.clone())
     }
     fn finish_writing(&self) -> io::Result<()> {
-        self.0.shutdown(Shutdown::Write)
+        self.socket.shutdown(Shutdown::Write)
     }
+    /// To the socket, one that only has finished writing looks the same.
     fn peer_gone(&self) -> bool {
+        #[cfg(windows)]
+        return self.client.as_ref().is_some_and(|it| it.has_ended());
+        #[cfg(not(windows))]
         false
     }
     fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(limit)
+        self.socket.set_read_timeout(limit)
     }
     fn peer_finished(&self) -> bool {
         // A read does not block now either, which is why only the thread that reads may ask.
         let look = || {
-            self.0.set_nonblocking(true)?;
-            let seen = self.0.peek(&mut [0]);
-            self.0.set_nonblocking(false)?;
+            self.socket.set_nonblocking(true)?;
+            let seen = self.socket.peek(&mut [0]);
+            self.socket.set_nonblocking(false)?;
             seen
         };
         match look() {
@@ -80,7 +89,11 @@ pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_nodelay(true)?;
     stream.write_all(format!("auth {token}\n").as_bytes())?;
-    Ok(Stream(Arc::new(stream)))
+    Ok(Stream {
+        socket: Arc::new(stream),
+        #[cfg(windows)]
+        client: None,
+    })
 }
 
 pub(crate) struct Listener {
@@ -108,7 +121,11 @@ impl Listener {
     pub(crate) fn accept(&self) -> io::Result<Stream> {
         let (stream, _) = self.listener.accept()?;
         stream.set_nodelay(true)?;
-        Ok(Stream(Arc::new(stream)))
+        Ok(Stream {
+            #[cfg(windows)]
+            client: crate::windows::Process::behind(&stream).map(Arc::new),
+            socket: Arc::new(stream),
+        })
     }
 
     pub(crate) fn token(&self) -> Option<&str> {

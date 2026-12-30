@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CombineRgn, CreateFontW, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush,
     DeleteObject, DrawTextW, EndPaint, GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
     ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ, MONITORINFO,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CALCRECT, DT_EDITCONTROL, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_WORDBREAK, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RGN_DIFF, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,6 +35,15 @@ const LEAST: Duration = Duration::from_millis(300);
 const MOST: usize = 6;
 /// Of the frame.
 const WIDTH: i32 = 4;
+/// A note that is wider gets more lines, and one that is higher is cut.
+const WIDEST: f32 = 600.0;
+const HIGHEST: f32 = 150.0;
+/// Around the words of a note.
+const MARGIN: (f32, f32) = (20.0, 12.0);
+/// As round as one with a single line.
+const ROUND: f32 = 44.0;
+/// So much of a note is kept.
+const MOST_TEXT: usize = 1000;
 /// The orange of the dot on the icon. All of these begin with blue.
 const ORANGE: COLORREF = COLORREF(0x00_95_ff);
 const DARK: COLORREF = COLORREF(0x1a_1a_1a);
@@ -66,8 +75,8 @@ pub fn frame(area: Area) {
 }
 
 /// In place of an older one.
-pub fn note(text: &str) {
-    show(Kind::Note(text.to_owned()), Duration::from_millis(1500));
+pub fn note(text: &str, time: Duration) {
+    show(Kind::Note(text.to_owned()), time);
 }
 
 /// Returns at once, or as soon as there is room.
@@ -152,11 +161,17 @@ unsafe extern "system" fn on_message_to_note(
     let to = BeginPaint(window, &mut paint);
     let mut inside = RECT::default();
     let _ = GetClientRect(window, &mut inside);
-    let mut text = [0; 256];
+    let mut text = [0; MOST_TEXT + 1];
     let length = GetWindowTextW(window, &mut text).max(0) as usize;
+    let scale = scale(window);
+    let margin = [MARGIN.0, MARGIN.1].map(|size| (size * scale) as i32);
+    inside.left += margin[0];
+    inside.right -= margin[0];
+    inside.top += margin[1];
+    inside.bottom -= margin[1];
     SetBkMode(to, TRANSPARENT);
     SetTextColor(to, WHITE);
-    write(to, scale(window), &mut text[..length], &mut inside, false);
+    write(to, scale, &mut text[..length], &mut inside, false);
     let _ = EndPaint(window, &paint);
     LRESULT(0)
 }
@@ -166,19 +181,19 @@ fn scale(window: HWND) -> f32 {
     unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0
 }
 
-/// In the middle of `within`. `measure` changes that to the size of the text, and writes
-/// nothing.
+/// In as many lines as it takes. `measure` changes `within` to the size of the text, and
+/// writes nothing.
 unsafe fn write(to: HDC, scale: f32, text: &mut [u16], within: &mut RECT, measure: bool) {
     let font = font(scale);
     let before = SelectObject(to, HGDIOBJ(font.0));
-    let how = DT_SINGLELINE | DT_NOPREFIX;
+    let how = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
     DrawTextW(
         to,
         text,
         within,
         match measure {
             true => how | DT_CALCRECT,
-            false => how | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS,
+            false => how | DT_END_ELLIPSIS,
         },
     );
     SelectObject(to, before);
@@ -280,13 +295,17 @@ fn noted(text: &str) -> ComResult<HWND> {
         let window = window(NOTE, text, (left, top, 1, 1))?;
         let scale = scale(window);
         let scaled = |size: f32| (size * scale) as i32;
-        let mut size = RECT::default();
+        let widest = scaled(WIDEST).min(right - left - 4 * scaled(MARGIN.0));
+        let mut size = RECT {
+            right: widest,
+            ..RECT::default()
+        };
         let on_screen = GetDC(window);
-        let mut text: Vec<u16> = text.encode_utf16().take(255).collect();
+        let mut text: Vec<u16> = text.encode_utf16().take(MOST_TEXT).collect();
         write(on_screen, scale, &mut text, &mut size, true);
         ReleaseDC(window, on_screen);
-        let width = (size.right + 2 * scaled(20.0)).min(right - left);
-        let height = size.bottom + 2 * scaled(12.0);
+        let width = size.right.min(widest) + 2 * scaled(MARGIN.0);
+        let height = size.bottom.min(scaled(HIGHEST)) + 2 * scaled(MARGIN.1);
         SetWindowPos(
             window,
             HWND_TOPMOST,
@@ -296,7 +315,8 @@ fn noted(text: &str) -> ComResult<HWND> {
             height,
             SWP_NOACTIVATE,
         )?;
-        let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height);
+        let round = scaled(ROUND).min(height);
+        let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, round, round);
         SetWindowRgn(window, shape, false);
         SetLayeredWindowAttributes(window, COLORREF(0), 235, LWA_ALPHA)?;
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);

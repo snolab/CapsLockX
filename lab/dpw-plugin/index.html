@@ -81,7 +81,7 @@
 
 <p class="crumb"><a href="/lab/">lab</a> / dpw-plugin &nbsp;·&nbsp;
   contract: <a href="/lab/plugins/">plugins</a> &nbsp;·&nbsp;
-  bindings: <a href="/lab/clx-lang/">clx-lang</a></p>
+  bindings: <a href="/lab/clx-keys/">clx-keys</a></p>
 
 <h1><code>#DPW#</code> as a cross-platform plugin</h1>
 <p class="sub">
@@ -264,7 +264,7 @@ one line. That part is genuinely trivial. Three gaps are not:</p>
   but it is a prerequisite for calling anything here cross-platform.</td></tr>
 <tr><td><b>No binding from a key to a plugin</b></td>
   <td><code>clx plugin</code> is a CLI subcommand only. The
-  <a href="/lab/clx-lang/">.clx</a> binding layer that would let
+  <a href="/lab/clx-keys/">.clx</a> binding layer that would let
   <code>clx[ … ]</code> call a plugin is a design, not code — there is no
   bindings loader in <code>rs/core/src</code>. Until it lands, invocation is
   a shell command or an OS-level shortcut.</td></tr>
@@ -524,7 +524,7 @@ k "<span class="mono">&lt;value&gt;</span>"
 clx plugin clx-genpw dpw
 clx plugin clx-pw "Example Login"
 
-# once .clx bindings land (/lab/clx-lang/)
+# once .clx bindings land (/lab/clx-keys/)
 clx[ ; ] =&gt; clx-genpw dpw
 </code></pre>
 

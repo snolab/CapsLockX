@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Tea shop</title>
+<style>
+  body { font: 16px sans-serif; max-width: 640px; margin: 16px auto }
+  label { display: block; margin: 8px 0 }
+  fieldset label { display: inline-block; margin-right: 24px }
+  td, th { padding: 4px 16px 4px 0; text-align: left }
+  #kinds { height: 90px; overflow: auto; border: 1px solid; margin: 8px 0; padding: 0; list-style: none }
+  #kinds li { padding: 6px }
+  footer { margin-top: 900px }
+</style>
+<h1>Tea shop</h1>
+<p>Tea of the day: <b>Assam</b></p>
+<table aria-label="Basket">
+  <thead><tr><th>Tea</th><th>Price</th><th></th></tr></thead>
+  <tbody>
+    <tr><td>Assam</td><td>$ 4</td><td><button>Remove</button></td></tr>
+    <tr><td>Darjeeling</td><td>$ 6</td><td><button>Remove</button></td></tr>
+    <tr><td>Sencha</td><td>$ 5</td><td><button>Remove</button></td></tr>
+  </tbody>
+</table>
+<p id="total" role="status">Total: $ 15</p>
+<form id="order">
+  <label>Full name <input name="name" required></label>
+  <label>Country
+    <select name="country" required>
+      <option value="">Choose…</option><option>Brazil</option><option>Canada</option><option>India</option><option>Japan</option><option>Kenya</option>
+    </select>
+  </label>
+  <fieldset><legend>Delivery</legend>
+    <label><input type="radio" name="delivery" value="normal" checked> Normal</label>
+    <label><input type="radio" name="delivery" value="express"> Express</label>
+  </fieldset>
+  <label><input type="checkbox" name="news" checked> Send me the newsletter</label>
+  <label>Comment <textarea name="comment" rows="2" cols="40"></textarea></label>
+</form>
+<h2>All kinds</h2>
+<ul id="kinds" tabindex="0" aria-label="All kinds"></ul>
+<footer>
+  <p id="said" role="status"></p>
+  <button form="order">Send order</button>
+  <button type="button" id="empty">Empty the basket</button>
+</footer>
+<dialog id="sure" aria-label="Empty the basket?"><p>Do you want to remove all of it?</p><button value="no">Cancel</button> <button value="yes">Empty the basket</button></dialog>
+<script>
+  for (const name of ['Assam', 'Ceylon', 'Darjeeling', 'Genmaicha', 'Gyokuro', 'Keemun', 'Lapsang', 'Matcha', 'Oolong', 'Rooibos', 'Sencha', 'Yunnan']) kinds.append(Object.assign(document.createElement('li'), { textContent: name }))
+  const sum = () => { total.textContent = 'Total: $ ' + [...document.querySelectorAll('tbody tr')].reduce((all, row) => all + Number(row.cells[1].textContent.slice(2)), 0) }
+  document.querySelector('table').onclick = (event) => { if (event.target.tagName === 'BUTTON') { event.target.closest('tr').remove(); setTimeout(sum, 400) } }
+  empty.onclick = () => sure.showModal()
+  sure.onclick = (event) => { if (event.target.tagName === 'BUTTON') sure.close(event.target.value) }
+  sure.onclose = () => { said.textContent = 'You said ' + sure.returnValue }
+  order.onsubmit = (event) => {
+    event.preventDefault()
+    said.textContent = 'Thank you! We got: ' + JSON.stringify(Object.fromEntries(new FormData(order)))
+  }
+</script>
+</html>

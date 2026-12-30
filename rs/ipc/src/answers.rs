@@ -16,21 +16,20 @@ use std::io::{self, BufRead, Write};
 /// Goes on after a failure.
 pub const RESUME: &str = "resume";
 
-/// A line that was not performed.
-pub fn refused(line: Option<usize>, refusal: &Refusal) -> String {
-    let mut json = Object::new();
-    if let Some(line) = line {
-        json = json.raw("line", line);
-    }
-    json.raw("ok", false)
+/// A line that was not performed. 0 stands for none of them: clx does not run, for example.
+pub fn refused(line: usize, refusal: &Refusal) -> String {
+    Object::new()
+        .raw("line", line)
+        .raw("ok", false)
         .text("code", refusal.code.word())
         .text("why", &refusal.why)
+        .raw("ms", 0)
         .end()
 }
 
 pub fn mistaken(mistake: &Mistake) -> String {
     let refusal = Refusal::new(Code::BadLine, mistake.why.clone());
-    refused(Some(mistake.line), &refusal)
+    refused(mistake.line, &refusal)
 }
 
 /// Performs one statement. Gives its object, and the exit status that it stands for.
@@ -73,7 +72,6 @@ pub fn stream<S: Conn>(
     mut connect: impl FnMut() -> io::Result<S>,
 ) -> io::Result<i32> {
     let mut parser = Parser::knowing(&run.variables);
-    parser.picky = true;
     let (mut first, mut bytes) = (OK, Vec::new());
     // The line that failed, unless `resume` came since.
     let mut failed = None;
@@ -89,7 +87,7 @@ pub fn stream<S: Conn>(
         let remark = text.is_empty() || text.starts_with('#');
         let fine = |more: bool| {
             let json = Object::new().raw("line", line).raw("ok", true);
-            (json.flag("open", more).end(), OK)
+            (json.raw("ms", 0).flag("open", more).end(), OK)
         };
         let (json, status) = if text == RESUME {
             parser.cancel();
@@ -101,14 +99,14 @@ pub fn stream<S: Conn>(
                 Err(e) => {
                     let why = format!("clx does not answer: {e}");
                     let refusal = Refusal::new(Code::NotRunning, why);
-                    (refused(Some(line), &refusal), NOT_RUNNING)
+                    (refused(line, &refusal), NOT_RUNNING)
                 }
             }
         } else if let Some(failed) = failed.filter(|_| !remark) {
             let why = format!("line {failed} failed; `{RESUME}` goes on after it");
             let refusal = Refusal::new(Code::Skipped, why);
             // Not a failure of its own.
-            (refused(Some(line), &refusal), OK)
+            (refused(line, &refusal), OK)
         } else {
             parser.line = line - 1;
             match parser.feed(&bytes) {

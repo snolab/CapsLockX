@@ -1,15 +1,18 @@
 //! The control socket: `clx-do` and friends driving this process.
 //!
-//! [`clx_ipc`] carries lines; this decides what they mean. A line is either a
-//! query or an effect in the language of [`crate::effects`].
+//! [`clx_ipc`] carries lines and knows what they mean, this performs them. A line is
+//! either a query or an effect, see [`clx_ipc::effect`].
 //!
 //! | Query | Answer |
 //! |---|---|
 //! | `? ping` | `capslockx <version>` |
 //! | `? caps` | JSON: what works here and what the user allows now |
 //! | `? pos` | `x y` |
+//! | `? ready` | nothing, but only when a press here is a click of its own, see [`Platform::ready_to_press`] |
 //! | `? mode` | the mode that counts for this connection |
 //! | `? tree` | JSON: controls and texts of the front window |
+//! | `? tree all` | The same, and what is scrolled out of view, with `out` |
+//! | `? hit ID x y` | JSON: `by`, what of a page would get a click there in place of the element with that `id`, or `around`, if only something would that the element is in |
 //! | `? ocr`, `? ocr x y w h` | JSON: texts seen in the front window, or a region |
 //! | `? call`, `? call <since> <name>` | JSON, when the user presses CLX+M: what is in front then. Without data if nobody has for a while |
 //! | `? capture`, `? capture x y w h`, `? capture screen` | JSON: a picture of it, as PNG in base64 |
@@ -41,12 +44,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use clx_ipc::{Code, Peer};
+use clx_ipc::effect::{Question, Sight};
+use clx_ipc::{Code, Peer, Place};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::access::Access;
 use crate::calls::{Calls, Listener, News};
 use crate::effects::{self, Effect, Point, Runner};
+use crate::hit::Hit;
 use crate::hold::{self, Hold, Keyboard, Pace, Pointer};
 use crate::human::Dice;
 use crate::platform::{common, Area, Front, MouseButton, Platform, Scene};
@@ -64,6 +69,12 @@ const ASK_AGAIN: Duration = Duration::from_millis(100);
 
 /// So many characters are typed before that question.
 const AT_ONCE: usize = 50;
+
+/// Until a window that was asked to is in front.
+const COMES: Duration = Duration::from_secs(3);
+
+/// How many windows an error names.
+const MOST_NAMES: usize = 12;
 
 /// Start listening in the background. Failure is logged, never fatal: a clx
 /// without its control socket is still a working clx.
@@ -278,12 +289,13 @@ impl Shared {
 
     /// `md`
     fn press(self: &Arc<Self>, button: MouseButton) -> Result<(), String> {
+        let ready = hold::ready(self.platform());
         let mut grip = self.grip();
         grip.nth += 1;
         let nth = grip.nth;
         // It may have left while this waited for its turn.
-        let pressed = self
-            .wanted(Access::Pointer)
+        let pressed = ready
+            .and_then(|_| self.wanted(Access::Pointer))
             .and_then(|()| Hold::press(self.platform(), button));
         match pressed {
             Ok(hold) => grip.hold = Some(hold),
@@ -360,7 +372,7 @@ impl Shared {
             Effect::ButtonUp(button) => {
                 let mut grip = self.grip();
                 match grip.hold.take() {
-                    Some(hold) if hold.button() == *button => {
+                    Some(hold) if hold.button() == (*button).into() => {
                         // Released either way, but only a drag that went well
                         // to the end is `ok`.
                         let went_well = hold.check(self.platform());
@@ -373,9 +385,13 @@ impl Shared {
                     }
                 }
             }
-            Effect::ButtonDown(_) | Effect::Click { .. } | Effect::Drag { .. } => {
-                Err("a mouse button is down; `mu` first".into())
-            }
+            Effect::ButtonDown(_)
+            | Effect::Click { .. }
+            | Effect::Drag { .. }
+            | Effect::Open { .. }
+            | Effect::Switch(_)
+            | Effect::Reveal(_)
+            | Effect::Pick(_) => Err("a mouse button is down; `mu` first".into()),
             other => self.keys(other, pace, runner),
         };
         let mut grip = self.grip();
@@ -384,6 +400,76 @@ impl Shared {
             (Some(why), _) | (None, Err(why)) => Err(self.stop(&mut grip, why)),
             (None, Ok(())) => Ok(()),
         }
+    }
+
+    /// Brings a window to the front. Of several, the one that was there last.
+    fn switch(&self, place: &Place) -> Result<(), String> {
+        // It tells how other windows are called.
+        self.may(Access::Read)?;
+        let windows = self.platform().windows()?;
+        let is_meant = |window: &Front| {
+            let mut names = std::iter::once(&window.app).chain(&window.also);
+            names.any(|app| place.fits(app, &window.title))
+        };
+        let Some(window) = windows.iter().find(|window| is_meant(window)) else {
+            let mut names: Vec<String> = Vec::new();
+            for window in &windows {
+                names.push(format!("{:?} of {:?}", window.title, window.app));
+            }
+            let names = match names.len() {
+                0 => "there is none".into(),
+                n if n > MOST_NAMES => format!("{}, … {n} in all", names[..MOST_NAMES].join(", ")),
+                _ => names.join(", "),
+            };
+            return Err(format!("not_found: no {place} on this desktop: {names}"));
+        };
+        // A dialog comes instead of its window.
+        let is_there = || {
+            let front = || self.platform().front();
+            self.platform().is_in_front(window) || front().is_ok_and(|front| is_meant(&front))
+        };
+        if !is_there() {
+            self.platform().bring_to_front(window)?;
+        }
+        if self.comes(COMES, &is_there)? {
+            return Ok(());
+        }
+        // Such as a question of the system that lets nothing over it.
+        let front = self.platform().front()?;
+        Err(format!(
+            "no_effect: {place} did not come to the front: there is {:?} of {:?}",
+            front.title, front.app
+        ))
+    }
+
+    fn open(&self, app: &str, patience: Duration) -> Result<(), String> {
+        let start = Instant::now();
+        let is_there = self.platform().open_app(app)?;
+        // At least one look.
+        let left = patience.saturating_sub(start.elapsed());
+        match self.comes(left, &is_there)? {
+            true => Ok(()),
+            false => Err(format!(
+                "timeout: {app:?} was started, but has no window in front after {}",
+                clx_ipc::pretty(patience)
+            )),
+        }
+    }
+
+    /// Whether something is there within that time. Not longer than the client waits.
+    fn comes(&self, patience: Duration, is_there: &dyn Fn() -> bool) -> Result<bool, String> {
+        let start = Instant::now();
+        while !is_there() {
+            // To look again costs more than to see whether that is still wanted.
+            for _ in 0..5 {
+                if start.elapsed() >= patience {
+                    return Ok(false);
+                }
+                self.wanted(Access::Pointer)?;
+                std::thread::sleep(WATCH);
+            }
+        }
+        Ok(true)
     }
 
     /// Everything that is not the mouse.
@@ -405,13 +491,27 @@ impl Shared {
                 }
                 Ok(())
             }
-            Effect::Key { key, mods } if pace == Pace::Human => self
-                .press_keys(&[Press::Combo(*key, mods)], &go_on)
-                .map_err(|(why, _)| self.stop(&mut self.grip(), why)),
+            Effect::Key { key, mods, times } if pace == Pace::Human => {
+                let (key, mods) = effects::combination(*key, mods);
+                let presses: Vec<Press> = (0..*times).map(|_| Press::Combo(key, &mods)).collect();
+                self.press_keys(&presses, &go_on)
+                    .map_err(|(why, _)| self.stop(&mut self.grip(), why))
+            }
+            Effect::Key { key, mods, times } => {
+                effects::tap(self.platform(), *key, mods, *times, &go_on)
+                    .map_err(|why| self.stop(&mut self.grip(), why))
+            }
+            // The user must know that these are not the words of clx.
+            Effect::Tell(text) => {
+                let time = effects::reading_time(text);
+                self.platform().show_note(&format!("clx-do: {text}"), time)
+            }
             // Without a pause, but a very long one still takes a while.
             Effect::Type(text) | Effect::Retype(text) => {
                 let mut done = match effect {
-                    Effect::Retype(_) => runner.back_to(text, self.platform()),
+                    Effect::Retype(_) => runner
+                        .back_to(text, self.platform(), &go_on)
+                        .map_err(|why| self.stop(&mut self.grip(), why))?,
                     _ => 0,
                 };
                 let ones: Vec<&str> = text[done..].graphemes(true).collect();
@@ -421,7 +521,7 @@ impl Shared {
                         return Err(self.stop(&mut self.grip(), why));
                     }
                     let piece = piece.concat();
-                    self.platform().type_text(&piece);
+                    self.platform().type_lines(&piece);
                     done += piece.len();
                 }
                 runner.was_typed(text);
@@ -484,16 +584,14 @@ impl Session {
     }
 
     fn answer(&mut self, line: &str) -> Result<Option<String>, String> {
+        let line = line.trim_start_matches('\u{feff}').trim();
         // Queries inject nothing, so they never wait for a turn.
         let words: Vec<&str> = line.split_whitespace().collect();
         if let Some(listener) = &self.listener {
             listener.heard();
         }
-        let answer = match (line.trim().strip_prefix('?').map(str::trim), &words[..]) {
-            (Some(query), _) => Some(match query.strip_prefix("call") {
-                Some(name) if !name.starts_with(char::is_alphanumeric) => self.next_call(name),
-                _ => self.query(query).map(Some),
-            }),
+        let answer = match (line.strip_prefix('?'), &words[..]) {
+            (Some(question), _) => Some(self.query(question)),
             (None, ["cfg", settings @ ..]) => Some(self.configure(settings)),
             (None, settings @ [first, ..]) if is_setting(first) => {
                 Some(match self.own.with(settings) {
@@ -507,31 +605,30 @@ impl Session {
             _ => None,
         };
         let shared = self.shared.clone();
+        let refused = |why| {
+            let mut grip = shared.grip();
+            let held = grip.hold.is_some();
+            let why = shared.refuse(&mut grip, why);
+            if held {
+                shared.turn.rest(shared.id);
+            }
+            why
+        };
         if let Some(answer) = answer {
-            return answer.map_err(|why| {
-                let mut grip = shared.grip();
-                let held = grip.hold.is_some();
-                let why = shared.refuse(&mut grip, why);
-                if held {
-                    shared.turn.rest(shared.id);
-                }
-                why
-            });
+            return answer.map_err(refused);
         }
         let effect = effects::parse(line);
-        if effect == Effect::Comment {
+        if effect == Ok(Effect::Comment) {
             return Ok(None);
         }
         shared.grip().may_go_on()?;
+        let effect = effect.map_err(|why| refused(Code::BadLine.because(why)))?;
         if !shared.turn.take(shared.id) {
             // Somebody else may have typed since, so `retype` must not
             // backspace over what is now their text.
             self.runner = Runner::new();
         }
-        let result = self.perform(&effect).map_err(|why| match effect {
-            Effect::Unknown(_) | Effect::Unsupported { .. } => Code::BadLine.because(why),
-            _ => why,
-        });
+        let result = self.perform(&effect);
         // A button that is down keeps the turn: nobody else may click now. The
         // watcher ends that if this client does not.
         let mut grip = shared.grip();
@@ -548,8 +645,10 @@ impl Session {
         let pace = self.pace();
         // Not before the turn was taken, because that can take long.
         let may = needs(effect).map_or(Ok(()), |what| shared.may(what));
+        let platform = shared.platform();
+        let may = may.and_then(|()| effects::can_do(platform, effect));
         let may = may.and_then(|()| match effect {
-            Effect::Type(text) | Effect::Retype(text) => shared.platform.can_type(text),
+            Effect::Retype(text) => self.runner.can_become(text),
             _ => Ok(()),
         });
         // Both under one lock, or a drag that is stopped in between would let
@@ -567,6 +666,7 @@ impl Session {
             grip.busy = true;
             grip.hold.is_some()
         };
+        self.runner.next_is(effect);
         if held {
             return shared.perform_held(effect, pace, &mut self.runner);
         }
@@ -584,26 +684,23 @@ impl Session {
                     .map_err(|why| shared.stop(&mut shared.grip(), why))
             }
             Effect::Click { button, times } if pace == Pace::Human => {
-                hold::tap(shared.platform(), *button, *times, &wanted)
+                hold::tap(platform, (*button).into(), *times, &wanted)
             }
-            Effect::Click { button, times } => (0..*times).try_for_each(|nth| {
-                if nth > 0 {
-                    wanted()?;
-                }
-                shared.platform().mouse_button(*button, true);
-                shared.platform().mouse_button(*button, false);
-                Ok(())
-            }),
-            Effect::ButtonDown(button) => shared.press(*button),
+            Effect::Click { button, times } => effects::click(platform, *button, *times, &wanted),
+            Effect::ButtonDown(button) => shared.press((*button).into()),
             Effect::ButtonUp(_) => Err("no mouse button is down".into()),
             Effect::Drag { from, to, button } => {
-                hold::drag(shared.platform(), *from, *to, *button, pace, &wanted).map_err(
+                hold::drag(platform, *from, *to, (*button).into(), pace, &wanted).map_err(
                     |failed| match failed {
                         hold::Failed::BeforePress(why) => why,
                         hold::Failed::Halfway(why) => shared.stop(&mut shared.grip(), why),
                     },
                 )
             }
+            Effect::Open { app, patience } => shared.open(app, *patience),
+            Effect::Switch(place) => shared.switch(place),
+            Effect::Reveal(id) => shared.platform().reveal(id),
+            Effect::Pick(id) => shared.platform().pick(id),
             other => shared.keys(other, pace, &mut self.runner),
         }
     }
@@ -612,7 +709,6 @@ impl Session {
     /// `who`: since when it listens, in seconds since 1970, and its name.
     fn next_call(&mut self, who: &str) -> Result<Option<String>, String> {
         let listener = self.listener.get_or_insert_with(|| {
-            let who = who.trim();
             let (first, name) = who.split_once(' ').unwrap_or((who, ""));
             match first.parse() {
                 Ok(since) => Calls::shared().listen(Some(since), name),
@@ -679,10 +775,11 @@ impl Session {
         }
     }
 
-    fn query(&self, query: &str) -> Result<String, String> {
-        let words: Vec<&str> = query.split_whitespace().collect();
-        match words[..] {
-            ["mode"] => Ok(match self.pace() {
+    fn query(&mut self, question: &str) -> Result<Option<String>, String> {
+        let question = Question::read(question).map_err(|why| Code::BadLine.because(why))?;
+        let answer = match question {
+            Question::Call(who) => return self.next_call(&who),
+            Question::Mode => match self.pace() {
                 Pace::Human => format!(
                     "human kbd={:?} mousemode={:?}",
                     self.own.keyboard.unwrap_or_default(),
@@ -690,49 +787,49 @@ impl Session {
                 )
                 .to_lowercase(),
                 pace => pace.name().into(),
-            }),
-            ["ping"] => Ok(format!("capslockx {}", env!("CARGO_PKG_VERSION"))),
-            ["caps"] => Ok(self.caps()),
-            ["pos"] => match self.shared.platform.cursor_pos() {
-                Some((x, y)) => Ok(format!("{x} {y}")),
-                None => Err(hold::NO_POINTS.into()),
             },
-            ["tree"] => {
+            Question::Ping => format!("capslockx {}", env!("CARGO_PKG_VERSION")),
+            Question::Caps => self.caps(),
+            Question::Ready => {
+                self.shared.may(Access::Pointer)?;
+                self.shared.platform.ready_to_press();
+                return Ok(None);
+            }
+            Question::Pos => {
+                let (x, y) = self.shared.platform.cursor_pos().ok_or(hold::NO_POINTS)?;
+                format!("{x} {y}")
+            }
+            Question::Tree { beyond } => {
                 self.shared.platform.allows(Access::Read)?;
-                self.shared.platform.read_tree()
+                self.shared.platform.read_tree(beyond)?
             }
-            ["ocr", ref words @ ..] => {
-                let sight = Sight::read(words)
-                    .ok_or("bad_line: a region is `? ocr x y width height`, in whole points")?;
-                self.look(sight, Access::Ocr, |of, area| {
-                    let items = self.shared.platform.read_ocr(of, area)?;
-                    Ok(serde_json::json!({ "items": items }))
-                })
+            Question::Hit { id, x, y } => {
+                self.shared.platform.allows(Access::Read)?;
+                let answer = match self.shared.platform.hit(&id, x, y)? {
+                    Hit::Meant => serde_json::json!({}),
+                    Hit::Around => serde_json::json!({ "around": true }),
+                    Hit::Other(by) => serde_json::json!({ "by": by }),
+                };
+                answer.to_string()
             }
-            ["capture", ref words @ ..] => {
-                let sight = Sight::read(words).ok_or(
-                    "bad_line: there are `? capture`, `? capture x y width height`, in whole \
-                     points, and `? capture screen`",
-                )?;
-                self.look(sight, Access::Capture, |of, area| {
-                    let png = self.shared.platform.picture(of, area)?;
-                    self.shared.platform.show_taken(area);
-                    eprintln!(
-                        "[CLX] a program took a picture of {}",
-                        match of {
-                            Scene::Window(front) => &front.app,
-                            Scene::Screen => "the screen",
-                        }
-                    );
-                    Ok(serde_json::json!({ "png": png }))
-                })
-            }
-            _ => Err(
-                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree`, `? ocr`, \
-                 `? capture` and `? call`"
-                    .into(),
-            ),
-        }
+            Question::Ocr(sight) => self.look(sight, Access::Ocr, |of, area| {
+                let items = self.shared.platform.read_ocr(of, area)?;
+                Ok(serde_json::json!({ "items": items }))
+            })?,
+            Question::Capture(sight) => self.look(sight, Access::Capture, |of, area| {
+                let png = self.shared.platform.picture(of, area)?;
+                self.shared.platform.show_taken(area);
+                eprintln!(
+                    "[CLX] a program took a picture of {}",
+                    match of {
+                        Scene::Window(front) => &front.app,
+                        Scene::Screen => "the screen",
+                    }
+                );
+                Ok(serde_json::json!({ "png": png }))
+            })?,
+        };
+        Ok(Some(answer))
     }
 
     /// Answers with what `see` makes of a sight, and with what that was.
@@ -750,14 +847,16 @@ impl Session {
                 let area = front.area;
                 (Some(front), area)
             }
-            Sight::Within(part) => {
+            Sight::Within(x, y, w, h) => {
                 let front = platform.front()?;
-                let area = common(front.area, part)
+                let area = common(front.area, (x, y, w, h))
                     .ok_or("not_found: that is not in the front window any more")?;
                 (Some(front), area)
             }
-            Sight::Part(part) => match platform.front() {
-                Ok(front) if common(front.area, part) == Some(part) => (Some(front), part),
+            Sight::Part(x, y, w, h) => match platform.front() {
+                Ok(front) if common(front.area, (x, y, w, h)) == Some((x, y, w, h)) => {
+                    (Some(front), (x, y, w, h))
+                }
                 seen => {
                     if let Err(off) = platform.allows(Access::Outside) {
                         // That switch would not help while the screen is locked.
@@ -766,7 +865,7 @@ impl Session {
                             _ => off,
                         });
                     }
-                    (None, part)
+                    (None, (x, y, w, h))
                 }
             },
             Sight::Screen => {
@@ -796,10 +895,12 @@ impl Session {
     }
 }
 
-/// What a line needs. A pause does nothing, and neither does what nobody understands.
+/// What a line needs. A pause does nothing.
 fn needs(effect: &Effect) -> Option<Access> {
     match effect {
-        Effect::Wait(_) | Effect::Comment | Effect::Unknown(_) | Effect::Unsupported { .. } => None,
+        // Any program can show a text to the user, and one that lacks a switch must be able to
+        // say so.
+        Effect::Wait(_) | Effect::Tell(_) | Effect::Comment => None,
         Effect::Key { .. } | Effect::Type(_) | Effect::Retype(_) | Effect::Commit => {
             Some(Access::Keys)
         }
@@ -809,43 +910,16 @@ fn needs(effect: &Effect) -> Option<Access> {
         | Effect::Drag { .. }
         | Effect::ButtonDown(_)
         | Effect::ButtonUp(_)
+        | Effect::Open { .. }
+        | Effect::Switch(_)
+        | Effect::Reveal(_)
+        | Effect::Pick(_)
         | Effect::Scroll { .. } => Some(Access::Pointer),
     }
 }
 
 /// Of a picture, on each side. Windows reads no texts in a larger one.
 const MOST: i32 = 10_000;
-
-/// What a question about a picture is about.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Sight {
-    /// The front window.
-    Front,
-    /// Only as much as there is of the front window.
-    Within(Area),
-    Part(Area),
-    Screen,
-}
-
-impl Sight {
-    fn read(words: &[&str]) -> Option<Self> {
-        match words {
-            [] => Some(Self::Front),
-            ["screen"] => Some(Self::Screen),
-            ["window", area @ ..] => parse_area(area).map(Self::Within),
-            area => parse_area(area).map(Self::Part),
-        }
-    }
-}
-
-/// x, y, width, height
-fn parse_area(words: &[&str]) -> Option<Area> {
-    let numbers: Vec<i32> = words.iter().flat_map(|word| word.parse()).collect();
-    match numbers[..] {
-        [x, y, w, h] if words.len() == 4 && w > 0 && h > 0 => Some((x, y, w, h)),
-        _ => None,
-    }
-}
 
 const SETTINGS: &str =
     "bad_line: settings are `mode=normal`, `mode=human` and `mode=god`, `kbd=laptop` and \
@@ -933,8 +1007,174 @@ mod tests {
     fn reading_the_screen() {
         let (_, mut s, _) = pair();
         assert_eq!(s.handle("? tree"), Ok(Some("tree".into())));
-        for bad in ["? ocr 1 2 3", "? ocr 1 2 0 4", "? ocr a b c d", "? tree x"] {
+        assert_eq!(s.handle("? tree all"), Ok(Some("whole tree".into())));
+        assert_eq!(s.handle("? hit 7 40 -5"), Ok(Some("{}".into())));
+        let by = r#"{"by":"Text \"40 -5\""}"#;
+        assert_eq!(s.handle("? hit 9 40 -5"), Ok(Some(by.into())));
+        let around = r#"{"around":true}"#;
+        assert_eq!(s.handle("? hit 8 40 -5"), Ok(Some(around.into())));
+        for bad in [
+            "? ocr 1 2 3",
+            "? ocr 1 2 0 4",
+            "? ocr a b c d",
+            "? tree x",
+            "? tree all x",
+        ] {
             assert!(s.handle(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn window(id: u64, app: &str, title: &str) -> Front {
+        Front {
+            also: Vec::new(),
+            id,
+            app: app.into(),
+            title: title.into(),
+            area: (0, 0, 10, 10),
+        }
+    }
+
+    #[test]
+    fn a_window_comes_to_the_front() {
+        let (p, mut s, _) = pair();
+        *p.behind.lock().unwrap() = vec![
+            window(8, "Mail", "Inbox (3)"),
+            window(9, "Notes", "Water"),
+            window(10, "Mail", "Draft"),
+        ];
+        let mut switch = |to: &str| {
+            p.clear();
+            let answer = s.handle(&format!("switch to {to}"));
+            (answer.map_err(|why| Code::split(&why).0), p.calls())
+        };
+        let to = |id| vec![Call::BringToFront(id)];
+        // Already there, and so is the one of two that was there last.
+        assert_eq!(switch(r#"window "Tea""#), (Ok(None), vec![]));
+        assert_eq!(switch(r#"app "Notes""#), (Ok(None), vec![]));
+        assert_eq!(switch(r#"app "Mail""#), (Ok(None), to(8)));
+        assert_eq!(switch(r#"window "Dra*""#), (Ok(None), to(10)));
+        assert_eq!(switch(r#"app "Notes""#), (Ok(None), to(7)));
+        assert_eq!(switch(r#"window "Milk""#), (Err(Code::NotFound), vec![]));
+        for bad in [
+            r#"button "Tea""#,
+            "window",
+            r#"window "Tea" "Milk""#,
+            "window $x",
+            "",
+        ] {
+            assert_eq!(switch(bad), (Err(Code::BadLine), vec![]), "{bad}");
+        }
+        // It says what there is.
+        let why = s.handle(r#"switch to window "Milk""#).unwrap_err();
+        assert!(why.contains(r#""Inbox (3)" of "Mail""#), "{why}");
+        let many = (20..50).map(|id| window(id, "Notes", &format!("Page {id}")));
+        p.behind.lock().unwrap().extend(many);
+        let why = s.handle(r#"switch to window "Milk""#).unwrap_err();
+        assert!(
+            why.contains("34 in all") && !why.contains("Page 40"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn what_other_windows_are_called_is_for_who_may_read() {
+        let (p, mut s, _) = pair();
+        p.behind
+            .lock()
+            .unwrap()
+            .push(window(8, "Mail", "Inbox (3)"));
+        p.allowed.lock().unwrap().read = false;
+        for line in [r#"switch to window "Milk""#, r#"switch to app "Mail""#] {
+            let why = s.handle(line).unwrap_err();
+            assert_eq!(Code::split(&why).0, Code::NotAllowed);
+            assert!(!why.contains("Inbox"), "{why}");
+        }
+        assert_eq!(p.calls(), []);
+    }
+
+    #[test]
+    fn a_window_that_stays_behind_is_no_success() {
+        let (p, mut s, _) = pair();
+        p.behind.lock().unwrap().push(window(8, "Mail", "stuck"));
+        let why = s.handle(r#"switch to app "Mail""#).unwrap_err();
+        assert_eq!(Code::split(&why).0, Code::NoEffect);
+        assert!(why.ends_with(r#": there is "Tea" of "Notes""#), "{why}");
+    }
+
+    #[test]
+    fn a_window_that_nobody_may_read_can_come_to_the_front() {
+        let (p, mut s, _) = pair();
+        *p.protected.lock().unwrap() = Some(8);
+        let others = [window(9, "Setup", "Install"), window(8, "Mail", "stuck")];
+        p.behind.lock().unwrap().extend(others);
+        assert_eq!(s.handle(r#"switch to window "Install""#), Ok(None));
+        assert_eq!(p.calls(), [Call::BringToFront(9)]);
+        // And if nothing gets over it, the reason is told.
+        p.behind.lock().unwrap().push(window(7, "Notes", "stuck"));
+        let why = s.handle(r#"switch to window "stuck""#).unwrap_err();
+        assert_eq!(why, crate::test_platform::PROTECTED);
+    }
+
+    #[test]
+    fn the_program_that_does_not_answer_is_named() {
+        let (p, mut s, _) = pair();
+        p.behind.lock().unwrap().push(window(8, "Mail", "busy"));
+        let start = Instant::now();
+        let why = s.handle(r#"switch to app "Mail""#).unwrap_err();
+        assert_eq!(why, "unclear: Mail does not answer");
+        assert!(start.elapsed() < COMES);
+    }
+
+    #[test]
+    fn a_program_is_opened_and_waited_for() {
+        let (p, mut s, _) = pair();
+        assert_eq!(s.handle(r#"open app "Notes" 5s"#), Ok(None));
+        assert_eq!(s.handle(r#"open app "Say \"hi\"""#), Ok(None));
+        let opened = |name: &str| Call::OpenApp(name.into());
+        assert_eq!(p.calls(), [opened("Notes"), opened(r#"Say "hi""#)]);
+        let why = s.handle(r#"open app "Slow" 30ms"#);
+        assert_eq!(code(why), Code::Timeout);
+        for bad in ["open", "open app", "open app Notes", r#"open "Notes""#] {
+            assert_eq!(code(s.handle(bad)), Code::BadLine, "{bad}");
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_program_when_the_client_has_left() {
+        let (p, mut s, gone) = dragging();
+        gone.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        assert_eq!(code(s.handle(r#"open app "Slow" 60s"#)), Code::Lost);
+        assert!(start.elapsed() < Duration::from_secs(20));
+        drop(p);
+    }
+
+    #[test]
+    fn a_note_says_that_it_is_from_a_program() {
+        let (p, mut s, _) = pair();
+        *p.allowed.lock().unwrap() = Allowed::NOTHING;
+        assert_eq!(s.handle(r#"tell "the tea is ready""#), Ok(None));
+        assert_eq!(
+            p.calls(),
+            [Call::ShowNote("clx-do: the tea is ready".into())]
+        );
+        assert_eq!(code(s.handle("tell tea")), Code::BadLine);
+    }
+
+    #[test]
+    fn a_key_many_times() {
+        for mode in ["normal", "god"] {
+            let (p, mut s, _) = pair();
+            assert_eq!(s.handle(&format!("mode={mode}")), Ok(None));
+            assert_eq!(s.handle("k s-down x120"), Ok(None));
+            let downs = p.count(|call| *call == Call::KeyDown(KeyCode::Down));
+            assert_eq!(downs, 120, "{mode}");
+            for bad in ["k down x0", "k down x1001", "k down 3", "k down x2 x2"] {
+                assert_eq!(code(s.handle(bad)), Code::BadLine, "{bad}");
+            }
+            // It ends when the user says so.
+            p.allowed.lock().unwrap().act = false;
+            assert_eq!(code(s.handle("k down x9")), Code::NotAllowed);
         }
     }
 
@@ -1021,7 +1261,11 @@ mod tests {
     }
 
     /// One line of each kind that does something.
-    const ACTS: [&str; 14] = [
+    const ACTS: [&str; 18] = [
+        r#"open app "Notes""#,
+        r#"switch to app "Notes""#,
+        "reveal 7",
+        "pick 7",
         "k a",
         "k c-c",
         r#"k "text""#,
@@ -1056,7 +1300,8 @@ mod tests {
             for line in ACTS {
                 let (p, mut s, _) = dragging();
                 *p.allowed.lock().unwrap() = allowed(act, read);
-                match act {
+                // An error of that one names other windows.
+                match act && (read || !line.starts_with("switch")) {
                     true => assert_eq!(s.handle(line), Ok(None), "{line}"),
                     false => {
                         assert_eq!(code(s.handle(line)), Code::NotAllowed, "{line}");
@@ -1067,7 +1312,7 @@ mod tests {
             }
             let (p, mut s, _) = dragging();
             *p.allowed.lock().unwrap() = allowed(act, read);
-            for line in ["? tree", "? ocr", "? ocr 100 50 9 9"] {
+            for line in ["? tree", "? hit 7 1 1", "? ocr", "? ocr 100 50 9 9"] {
                 match read {
                     true => assert!(s.handle(line).is_ok(), "{line}"),
                     false => assert_eq!(code(s.handle(line)), Code::NotAllowed, "{line}"),
@@ -1082,6 +1327,74 @@ mod tests {
             assert_eq!(s.handle("mode=human"), Ok(None));
             assert_eq!(p.calls(), []);
         }
+    }
+
+    /// Two lines are never one double click: `x2` is.
+    #[test]
+    fn a_click_does_not_belong_to_the_line_before() {
+        for mode in ["mode=normal", "mode=human"] {
+            let (p, mut s, _) = dragging();
+            for line in [
+                mode,
+                "click",
+                "click x3",
+                "dbl",
+                "drag 5 5 -> 9 9",
+                "md",
+                "mu",
+                "click",
+            ] {
+                assert_eq!(s.handle(line), Ok(None), "{line}");
+            }
+            assert_eq!(*p.begins.lock().unwrap(), [0, 1, 4, 6, 7, 8], "{mode}");
+        }
+    }
+
+    /// The lines that press a button.
+    const PRESSES: [&str; 5] = ["click", "click x2", "dbl", "drag 5 5 -> 9 9", "md"];
+
+    #[test]
+    fn a_hand_on_the_mouse_before_a_press_stops_it() {
+        for mode in ["mode=normal", "mode=human"] {
+            for line in PRESSES {
+                let (p, mut s, _) = dragging();
+                assert_eq!(s.handle(mode), Ok(None));
+                *p.hand.lock().unwrap() = Some((300, 80));
+                assert_eq!(code(s.handle(line)), Code::Interrupted, "{mode} {line}");
+                let presses = p.count(|call| matches!(call, Call::MouseButton(..)));
+                assert_eq!(presses, 0, "{mode} {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_done_to_what_the_system_protects() {
+        for mode in ["mode=normal", "mode=human"] {
+            for line in PRESSES.into_iter().chain(["scroll down", "scroll right 3"]) {
+                let (p, mut s, _) = dragging();
+                assert_eq!(s.handle(mode), Ok(None));
+                *p.protected.lock().unwrap() = Some(-1);
+                assert_eq!(code(s.handle(line)), Code::NoWindow, "{mode} {line}");
+                let is_done = |call: &Call| !matches!(call, Call::MouseMoveTo(..));
+                assert_eq!(p.count(is_done), 0, "{mode} {line}");
+            }
+        }
+        // To go there is no harm.
+        let (p, mut s, _) = dragging();
+        *p.protected.lock().unwrap() = Some(100);
+        assert_eq!(s.handle("m 500 5"), Ok(None));
+        assert_eq!(code(s.handle("click")), Code::NoWindow);
+        assert_eq!(s.handle("m 50 5"), Ok(None));
+        assert_eq!(s.handle("click"), Ok(None));
+    }
+
+    #[test]
+    fn who_may_do_nothing_does_not_learn_when_to_press() {
+        let (p, mut s, _) = dragging();
+        assert_eq!(s.handle("? ready"), Ok(None));
+        p.allowed.lock().unwrap().act = false;
+        assert_eq!(code(s.handle("? ready")), Code::NotAllowed);
+        assert_eq!(p.begins.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -1165,9 +1478,9 @@ mod tests {
             assert!(soon(|| !mock.calls().is_empty()));
             *mock.allowed.lock().unwrap() = Allowed::default();
         });
-        assert_eq!(code(s.handle("click x100000")), Code::NotAllowed);
+        assert_eq!(code(s.handle("click x1000")), Code::NotAllowed);
         user.join().unwrap();
-        assert!(p.calls().len() < 100_000);
+        assert!(p.calls().len() < 1000);
         assert!(!button_is_down(&p));
     }
 
@@ -1199,11 +1512,15 @@ mod tests {
     fn what_has_no_key_is_not_typed_halfway() {
         /// As on Linux: only keys, and no pointer that can be read.
         struct KeysOnly(Mutex<Vec<KeyCode>>);
+        const A_MOMENT: KeyCode = KeyCode::Unknown(0);
         impl Platform for KeysOnly {
             fn key_down(&self, key: KeyCode) {
                 self.0.lock().unwrap().push(key);
             }
             fn key_up(&self, _: KeyCode) {}
+            fn let_them_read(&self) {
+                self.0.lock().unwrap().push(A_MOMENT);
+            }
             fn mouse_move(&self, _: i32, _: i32) {}
             fn scroll_v(&self, _: i32) {}
             fn scroll_h(&self, _: i32) {}
@@ -1224,10 +1541,21 @@ mod tests {
         let turn = Arc::new(Turn::default());
         let mut s = Session::new(p.clone(), turn, Arc::default(), Peer::new(|| false));
         let typed = || std::mem::take(&mut *p.0.lock().unwrap());
-        for line in ["k \"a\u{4e0b}b\"", "k \"it's\"", "retype \"\u{e9}\""] {
+        for line in [
+            "k \"a\u{4e0b}b\"",
+            "retype \"\u{e9}\"",
+            "k \u{e9}",
+            "k c-\u{4e0b} x3",
+            "tell \"tea\"",
+        ] {
             assert_eq!(code(s.handle(line)), Code::NotSupported, "{line}");
             assert_eq!(typed(), [], "{line}");
         }
+        // Programs there lose keys that come too fast.
+        assert_eq!(s.handle("k a x3"), Ok(None));
+        assert_eq!(typed(), [KeyCode::A, A_MOMENT].repeat(3));
+        assert_eq!(s.handle("k \"it's\""), Ok(None));
+        assert_eq!(typed().len(), 4);
         let line = r#"k "Az 09,<./?-_=+[{]}\\|!@#$%^&*()""#;
         assert_eq!(s.handle(line), Ok(None));
         let shifts = typed().iter().filter(|k| **k == KeyCode::LShift).count();
@@ -1294,9 +1622,16 @@ mod tests {
             ("? ocr 1 2 0 4", Code::BadLine),
             ("? capture all", Code::BadLine),
             ("mu", Code::Failed),
+            ("k \u{4e0b}", Code::NotSupported),
+            ("m 5000 5", Code::NoEffect),
+            ("m to -1 5", Code::NoEffect),
+            ("drag 1 1 -> 5000 5", Code::NoEffect),
+            ("drag 5000 5 -> 1 1", Code::NoEffect),
         ] {
-            let (_, mut s, _) = dragging();
+            let (p, mut s, _) = dragging();
+            *p.screen.lock().unwrap() = Some((0, 0, 1000, 800));
             assert_eq!(code(s.handle(line)), wanted, "{line}");
+            assert_eq!(p.calls(), [], "{line}");
         }
         // Without a pointer that can be read, as on Linux.
         let (platform, mut s, _) = pair();
@@ -1335,6 +1670,115 @@ mod tests {
         assert_eq!(typed(&platform), ["draft", "b", "drafts"]);
         let erased = |c: &Call| matches!(c, Call::KeyDown(crate::KeyCode::Backspace));
         assert_eq!(platform.count(erased), 0);
+    }
+
+    /// What the user did since then is not for `retype` to erase.
+    #[test]
+    fn a_text_can_be_changed_until_something_else_is_done() {
+        let erased = |p: &MockPlatform| {
+            let erased = |c: &Call| *c == Call::KeyDown(KeyCode::Backspace);
+            p.count(erased)
+        };
+        for (between, count) in [
+            ("w 1ms", 5),
+            ("tell \"wait\"", 5),
+            ("# a note", 5),
+            ("? pos", 5),
+            ("m +1 0", 5),
+            ("scroll up", 5),
+            ("frobnicate", 5),
+            ("k \u{e9}", 5),
+            ("k enter", 0),
+            ("k s-tab x2", 0),
+            ("click", 0),
+            ("switch to app \"Notes\"", 0),
+            ("commit", 0),
+        ] {
+            for mode in ["normal", "human"] {
+                let (p, mut s, _) = dragging();
+                s.handle(&format!("mode={mode}")).unwrap();
+                s.handle(r#"k "draft""#).unwrap();
+                let _ = s.handle(between);
+                s.handle(r#"retype "tea""#).unwrap();
+                assert_eq!(erased(&p), count, "{between} {mode}");
+                assert_eq!(typed(&p).last().unwrap(), "tea");
+            }
+        }
+        // A large part is not changed at all, and what is there is still known.
+        let (p, mut s, _) = dragging();
+        s.handle(&format!("k \"{}\"", "x".repeat(257))).unwrap();
+        p.clear();
+        assert_eq!(code(s.handle(r#"retype "tea""#)), Code::Refused);
+        assert_eq!(p.calls(), []);
+        assert_eq!(s.handle(r#"retype "x""#), Ok(None));
+        assert_eq!((erased(&p), typed(&p).len()), (256, 0));
+    }
+
+    /// `clx-do` asks the same function before it sends anything.
+    #[test]
+    fn what_is_checked_before_is_what_counts() {
+        let right = [
+            "k a",
+            "k c-s-+ x2",
+            "k \"",
+            "k 'tea'",
+            "m +5 0",
+            "m 5 5",
+            "click r x2",
+            "dbl",
+            "commit",
+            "scroll down 200px",
+            "w 1ms",
+            "tell \"tea\"",
+            "drag cur -> +9 0",
+            "",
+            "# x",
+            "? pos",
+            "?caps",
+            "? tree all",
+            "? ocr 100 50 9 9",
+            "cfg",
+            "cfg mode=human",
+            "mode=human kbd=laptop",
+            "\u{feff}k a",
+            "\u{feff}? mode",
+        ];
+        let wrong = [
+            "k A",
+            "k c-",
+            "k f13",
+            "k a x0",
+            "k \"a",
+            "k \"\\d\"",
+            "k ctrl+c",
+            "m 5",
+            "m +5 5",
+            "click r l",
+            "click x1001",
+            "dbl x2",
+            "commit x",
+            "scroll down 0",
+            "w 5",
+            "tell tea",
+            "drag 1 1",
+            "? poz",
+            "? ocr 1 2 3",
+            "cfg x",
+            "cfg kbd=laptop",
+            "mode=x",
+            "frobnicate",
+            "find",
+        ];
+        for (lines, good) in [(&right[..], true), (&wrong[..], false)] {
+            for line in lines {
+                let (_, mut s, _) = dragging();
+                assert_eq!(clx_ipc::effect::check(line).is_ok(), good, "{line}");
+                match good {
+                    true => assert!(s.handle(line).is_ok(), "{line}"),
+                    false => assert_eq!(code(s.handle(line)), Code::BadLine, "{line}"),
+                }
+            }
+        }
     }
 
     #[test]

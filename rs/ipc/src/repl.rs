@@ -2,7 +2,8 @@
 
 use crate::clock::sleep;
 use crate::run::{Link, Run, Stop};
-use crate::script::{duration, Parser, Step, What};
+use crate::script::{Parser, Step, What};
+use crate::time::duration;
 use crate::Conn;
 use std::io;
 use std::time::Duration;
@@ -14,7 +15,7 @@ pub const HELP: &str = "\
   :delay 3s   from now on, wait so long before each line: time to bring another
               window to the front. :delay 0s ends that
   :cancel     forget the open block
-  :help       this text; `clx-do --help` has the whole language
+  :help       this text; `clx-do --help` has the lines, `clx-do --language` all about them
   :quit       or Ctrl+D
 ";
 
@@ -39,8 +40,7 @@ pub struct Repl<'a, S: Conn, F> {
 impl<'a, S: Conn, F: FnMut() -> io::Result<S>> Repl<'a, S, F> {
     pub fn new(mut run: Run<'a, S>, connect: F) -> Self {
         run.numbered = false;
-        let mut parser = Parser::knowing(&run.variables);
-        parser.picky = true;
+        let parser = Parser::knowing(&run.variables);
         Self {
             run,
             parser,
@@ -118,7 +118,7 @@ impl<'a, S: Conn, F: FnMut() -> io::Result<S>> Repl<'a, S, F> {
             return Ok(Heard::Failed);
         }
         match &step.what {
-            What::Find(_) | What::Print(_) => return Ok(Heard::Done),
+            What::Find { .. } | What::Print(_) => return Ok(Heard::Done),
             What::Send(line) if line.starts_with(b"?") || line == b"cfg" => return Ok(Heard::Done),
             _ => {}
         }

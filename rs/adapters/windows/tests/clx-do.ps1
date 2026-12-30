@@ -123,6 +123,7 @@ $form.Text = 'clx-do test'
 $form.StartPosition = 'Manual'
 $form.Location = New-Object Drawing.Point 80, 80
 $form.ClientSize = New-Object Drawing.Size 420, 340
+$form.KeyPreview = $true
 $form.TopMost = $true
 
 function Put([string]$kind, [int]$top, [int]$height, [string]$text) {
@@ -145,9 +146,29 @@ $later.Enabled = $false
 $save = Put Button 215 28 'Save'
 $more = Put Button 250 28 'More'
 $status = Put Label 290 24 'Nothing yet'
+$status.Width = 190
+$size = Put ComboBox 286 24
+$size.SetBounds(220, 286, 180, 24)
+$size.AccessibleName = 'Size'
+$size.DropDownStyle = 'DropDownList'
+$size.Items.AddRange(@('Small', 'Medium', 'Large'))
+$size.SelectedIndex = 0
 
+$long = Put TextBox 312 16
+$long.Width = 150
+$long.BorderStyle = 'None'
+$long.AccessibleName = 'Long'
+$long.MaxLength = 0
+$long.Text = 'word ' * 2500
+
+# F8 asks something, in a window of its own.
+$form.Add_KeyDown({
+    if ($_.KeyCode -ne 'F8') { return }
+    $said = [Windows.Forms.MessageBox]::Show($form, 'All of it?', 'Really?', 'OKCancel')
+    $status.Text = "Said $said"
+})
 $save.Add_Click({
-    $all = @{ name = $name.Text; notes = $notes.Text; remember = $remember.Checked }
+    $all = @{ name = $name.Text; notes = $notes.Text; remember = $remember.Checked; size = $size.Text }
     [IO.File]::WriteAllText($Saved, ($all | ConvertTo-Json))
     $status.Text = 'Saved'
 })
@@ -258,6 +279,8 @@ type ", three" into inputbox "Notes"
 assert checkbox "Remember me" off
 click checkbox "Remember me"
 wait checkbox "Remember me" on 3s
+turn on checkbox "Remember me"
+choose "Large" in popupbutton "Size"
 assert button "Later" disabled
 click button "Save"
 wait text "Saved" 5s
@@ -266,10 +289,12 @@ wait text "Saved" 5s
         $got = [IO.File]::ReadAllText($saved) | ConvertFrom-Json
         Check 'the text has arrived' $got.name $odd
         Check 'both lines too' ($got.notes -replace "`r`n", '|') 'one|two, three'
-        Check 'and the choice' $got.remember 'True'
+        Check 'and the choices' "$($got.remember) $($got.size)" 'True Large'
     }
     $answer = Invoke-Lines 'click button "Later"'
     Check 'does not click what is disabled' (Get-End $answer) 'disabled'
+    $answer = Invoke-Lines 'choose "Huge" in popupbutton "Size"'
+    Check 'nor chooses what is not there' (Get-End $answer) 'not_found'
     $answer = Invoke-Lines 'click button "Nowhere" 300ms'
     Check 'the time runs out' "$($answer.code) $($answer.cause) $($script:status)" 'timeout not_found 3'
     Check-Lines 'an open menu belongs to the window' @'
@@ -277,6 +302,16 @@ click button "More"
 click menuitem "Details" 5s
 wait text "Details" 5s
 '@
+    Check-Lines 'a question is a dialog' @'
+k f8
+wait dialog "Really?" 5s
+assert text "All of it?" in dialog "Really?"
+click button "Cancel" in dialog "Really?"
+wait not dialog "Really?" 5s
+wait text "Said Cancel" 5s
+'@
+    $long = (Invoke-Lines '? tree').data.items | Where-Object { $_.label -eq 'Long' }
+    Check 'a long text says how long it is' "$($long.value.Length) $($long.length)" '10000 12500'
     Check-Lines 'keys go where the focus is' @'
 click inputbox "Name"
 k home
@@ -424,6 +459,24 @@ assert inputbox "Name" value "by hand"
     Press-M -Shift
     Check-Lines 'with Shift it always shows' $shown
     Check-Lines 'and closes as windows do' "click windowbutton `"Close`"`nwait button `"Save`" 5s"
+
+    # -- The same page and the same lines as on macOS
+    $window.Kill()
+    $texts = Join-Path $PSScriptRoot '..\..\..\ipc\tests'
+    Copy-Item (Join-Path $texts 'shop.html') $work
+    $page = ([Uri](Join-Path $work 'shop.html')).AbsoluteUri
+    Start-Process msedge -ArgumentList '--no-first-run', '--no-default-browser-check', $page
+    Check-Lines 'a page in a browser' 'wait window "Tea shop*" timeout 60s'
+    Check-Lines 'another program comes to the front' "open app `"notepad`"`nassert app `"Notepad`""
+    $away = 'click windowbutton "Minimize"', 'wait not app "Notepad" 5s'
+    Check-Lines 'also out of the taskbar' ($away + 'switch to app "Notepad"', 'assert app "Notepad"' -join "`n")
+    $running = @(Get-Process notepad).Count
+    Check-Lines 'and is not started again' ($away + 'open app "Notepad"', 'assert app "Notepad"' -join "`n")
+    Check 'because it runs' @(Get-Process notepad).Count $running
+    Check-Lines 'and its window closes' "click windowbutton `"Close`"`nwait not app `"Notepad`" timeout 5s"
+    Check-Lines 'then the page again' "switch to window `"Tea shop*`"`nassert app `"Microsoft Edge`""
+    Check-Lines 'the same lines as on macOS' ([IO.File]::ReadAllText((Join-Path $texts 'shop.clx')))
+    Check-Lines 'its tab closes' "assert window `"Tea shop*`"`nk c-w"
 
     # -- Where keys would go into the password field
     if ($Lock) {

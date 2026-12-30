@@ -206,6 +206,13 @@ impl Calls {
         }
     }
 
+    /// Somebody was called, and has not said that it was heard.
+    #[cfg(test)]
+    pub fn is_calling(&self) -> bool {
+        let is_called = |seat: &Seat| seat.state != State::Ready;
+        self.room().seats.iter().any(is_called)
+    }
+
     /// Calls the agent that came last, or the one before if that one does not hear it. `call`
     /// is made only if somebody listens.
     pub fn call(&self, _turn: &MutexGuard<'_, ()>, call: impl FnOnce() -> Call) -> Called {

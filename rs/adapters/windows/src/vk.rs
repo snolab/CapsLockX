@@ -205,6 +205,8 @@ pub fn keycode_to_vk(key: KeyCode) -> u16 {
         KeyCode::VolumeDown => 0xAE,
         KeyCode::VolumeMute => 0xAD,
 
+        // Where these are depends on the keyboard layout, see `crate::layout`.
+        KeyCode::Char(_) => 0,
         KeyCode::Unknown(v) => v as u16,
     }
 }

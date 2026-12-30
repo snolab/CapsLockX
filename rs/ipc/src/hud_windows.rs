@@ -339,7 +339,7 @@ impl Hud {
             if shown != Some(seconds) {
                 shown = Some(seconds);
                 self.follow_displays();
-                let line = format!("Test running, hands off  ·  {seconds} s\n{text}");
+                let line = format!("Hands off  ·  {seconds} s\n{text}");
                 self.say(&line, RED);
             }
             self.pump_for(TICK);

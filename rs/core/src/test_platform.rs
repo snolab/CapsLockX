@@ -1,8 +1,10 @@
 //! Mock Platform for unit tests. Records every call into a shared log.
 
 use crate::access::{Access, Allowed};
+use crate::hit::Hit;
 use crate::key_code::KeyCode;
 use crate::platform::{Area, ArrangeMode, Front, MouseButton, Platform, PttTrayState, Scene};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -44,6 +46,10 @@ pub enum Call {
     Restart,
     ShowTaken(Area),
     ShowNote(String),
+    Reveal(String),
+    Pick(String),
+    BringToFront(u64),
+    OpenApp(String),
     IntroduceAgents { may_close: bool },
 }
 
@@ -56,14 +62,28 @@ pub struct MockPlatform {
     pub cursor: Mutex<Option<(i32, i32)>>,
     /// Mouse buttons that are down.
     pub down: Mutex<Vec<MouseButton>>,
+    /// How many presses there had been, each time that a click was not to belong to them.
+    pub begins: Mutex<Vec<usize>>,
     /// What programs may do.
     pub allowed: Mutex<Allowed>,
     pub front: Mutex<Result<Front, String>>,
+    /// The windows behind it.
+    pub behind: Mutex<Vec<Front>>,
     /// Why the system lets clx do nothing, if so.
     pub unable: Mutex<Option<String>>,
     /// How long it takes to do something.
     pub slow: Mutex<Duration>,
+    /// Where the pointer can be, if it has to stay somewhere.
+    pub screen: Mutex<Option<Area>>,
+    /// A hand moves the pointer there while a press waits.
+    pub hand: Mutex<Option<(i32, i32)>>,
+    /// Points further right than that, and windows with a higher number, belong to a program that
+    /// the system protects from clx.
+    pub protected: Mutex<Option<i32>>,
 }
+
+/// Why nothing can be done there.
+pub const PROTECTED: &str = "no_window: that program is protected";
 
 impl MockPlatform {
     pub fn new() -> Self {
@@ -74,6 +94,7 @@ impl MockPlatform {
             prompt_response: Mutex::new(None),
             cursor: Mutex::new(None),
             down: Mutex::new(Vec::new()),
+            begins: Mutex::default(),
             allowed: Mutex::new(Allowed {
                 act: true,
                 read: true,
@@ -81,14 +102,24 @@ impl MockPlatform {
                 outside: true,
             }),
             front: Mutex::new(Ok(Front {
+                also: Vec::new(),
                 id: 7,
                 app: "Notes".into(),
                 title: "Tea".into(),
                 area: (100, 50, 400, 300),
             })),
+            behind: Mutex::default(),
             unable: Mutex::new(None),
             slow: Mutex::default(),
+            screen: Mutex::default(),
+            hand: Mutex::default(),
+            protected: Mutex::default(),
         }
+    }
+
+    fn is_protected(&self, number: i64) -> bool {
+        let limit = *self.protected.lock().unwrap();
+        limit.is_some_and(|limit| number > limit.into())
     }
 
     fn log(&self, c: Call) {
@@ -158,8 +189,22 @@ impl Platform for MockPlatform {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         *self.cursor.lock().unwrap()
     }
+    fn clamp_to_screens(&self, x: i32, y: i32) -> (i32, i32) {
+        match *self.screen.lock().unwrap() {
+            Some((left, top, w, h)) => (x.clamp(left, left + w - 1), y.clamp(top, top + h - 1)),
+            None => (x, y),
+        }
+    }
     fn front(&self) -> Result<Front, String> {
-        self.front.lock().unwrap().clone()
+        let front = self.front.lock().unwrap().clone()?;
+        match self.is_protected(front.id as i64) {
+            true => Err(PROTECTED.into()),
+            false => Ok(front),
+        }
+    }
+    fn is_in_front(&self, window: &Front) -> bool {
+        let front = self.front.lock().unwrap();
+        front.as_ref().is_ok_and(|front| front.id == window.id)
     }
     fn screen(&self) -> Result<Area, String> {
         Ok((0, 0, 1000, 800))
@@ -177,14 +222,59 @@ impl Platform for MockPlatform {
     fn show_taken(&self, area: Area) {
         self.log(Call::ShowTaken(area));
     }
-    fn show_note(&self, text: &str) {
+    fn show_note(&self, text: &str, _time: Duration) -> Result<(), String> {
         self.log(Call::ShowNote(text.into()));
+        Ok(())
     }
     fn introduce_agents(&self, may_close: bool) {
         self.log(Call::IntroduceAgents { may_close });
     }
-    fn read_tree(&self) -> Result<String, String> {
-        Ok("tree".into())
+    fn read_tree(&self, beyond: bool) -> Result<String, String> {
+        Ok(if beyond { "whole tree" } else { "tree" }.into())
+    }
+    fn hit(&self, id: &str, x: i32, y: i32) -> Result<Hit, String> {
+        Ok(match id {
+            "7" => Hit::Meant,
+            "8" => Hit::Around,
+            _ => Hit::Other(format!("Text {:?}", format!("{x} {y}"))),
+        })
+    }
+    fn reveal(&self, id: &str) -> Result<(), String> {
+        self.log(Call::Reveal(id.into()));
+        Ok(())
+    }
+    fn pick(&self, id: &str) -> Result<(), String> {
+        self.log(Call::Pick(id.into()));
+        Ok(())
+    }
+    fn windows(&self) -> Result<Vec<Front>, String> {
+        let front = self.front.lock().unwrap().clone();
+        let behind = self.behind.lock().unwrap().clone();
+        Ok(front.into_iter().chain(behind).collect())
+    }
+    /// One that is called "stuck" stays where it is, and the program of a "busy" one does not
+    /// answer.
+    fn bring_to_front(&self, window: &Front) -> Result<(), String> {
+        if window.title == "busy" {
+            return Err(format!("unclear: {} does not answer", window.app));
+        }
+        self.log(Call::BringToFront(window.id));
+        if window.title == "stuck" {
+            return Ok(());
+        }
+        let mut behind = self.behind.lock().unwrap();
+        behind.retain(|other| other.id != window.id);
+        let old = std::mem::replace(&mut *self.front.lock().unwrap(), Ok(window.clone()));
+        behind.splice(0..0, old);
+        Ok(())
+    }
+    /// It is there at the third look, or never if it is called "Slow".
+    fn open_app(&self, name: &str) -> Result<Box<dyn Fn() -> bool>, String> {
+        self.log(Call::OpenApp(name.into()));
+        let (never, looks) = (name == "Slow", AtomicU32::new(0));
+        Ok(Box::new(move || {
+            looks.fetch_add(1, Ordering::Relaxed) >= 2 && !never
+        }))
     }
     fn allows(&self, what: Access) -> Result<(), String> {
         self.allowed.lock().unwrap().check(what, None)
@@ -197,6 +287,20 @@ impl Platform for MockPlatform {
     }
     fn scroll_h(&self, d: i32) {
         self.log(Call::ScrollH(d));
+    }
+    fn ready_to_press(&self) {
+        let presses = self.count(|call| matches!(call, Call::MouseButton(_, true)));
+        self.begins.lock().unwrap().push(presses);
+        if let Some(to) = *self.hand.lock().unwrap() {
+            *self.cursor.lock().unwrap() = Some(to);
+        }
+    }
+    fn can_point_here(&self) -> Result<(), String> {
+        let (x, _) = self.cursor_pos().unwrap_or_default();
+        match self.is_protected(x.into()) {
+            true => Err(PROTECTED.into()),
+            false => Ok(()),
+        }
     }
     fn mouse_button(&self, b: MouseButton, p: bool) {
         self.log(Call::MouseButton(b, p));

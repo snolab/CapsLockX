@@ -1,307 +1,159 @@
 clx-do — drive the running CapsLockX: find, click and type by name, wait, decide
 
 usage:
-  clx-do '<line>'...     each argument is one line, so put it in quotes
-  clx-do -f <file>       lines from a file
-  clx-do -               lines from stdin as they arrive (default when piped)
-  clx-do -i              a prompt: try one line after the other, see below
-  The lines are the same in all of them. A line that starts with # is a comment.
-  clx-do --json ...                      results for a program, see below
-  clx-do --skill                         a short guide to give to an AI agent
-  clx-do --listen ["your name"]          hears it when the user presses CLX+M, see below
-  clx-do --let name=value ...            a variable for the script, see below
-  clx-do --mode human ...                like a hand, for this script only, see below
-  clx-do --hud "text" -- <command>...    show a "hands off" panel meanwhile, see below
-
-needs:
-  Switches in the CapsLockX preferences, all off until the user turns them on:
-    "Let clx-do type and click"      for keys, the pointer, `click`, `fill`, `type`
-    "Let clx-do read the screen"     for every line that names an element, app or window
-    "Let clx-do take pictures of the front window"      for `capture`
-    "Let clx-do see the whole screen"      for `capture` and `? ocr` beyond that window
-  They count at once, without a restart. `clx-do '? caps'` tells what works here and what
-  is allowed now. Linux has only `k`, `m +10 -5`, `click`, `md`, `mu`, `scroll`, `w` and
-  `--listen` yet, and no preferences: there `clx --help` tells how to switch it on.
-  `clx-do '? ping'` tells the version of the clx that runs. States (on, ascending,
-  focused, …), `fill`, `type`, `read`, `click all` with several matches, and `mode=human`
-  as a line need a clx that is as new as this clx-do: `clx-do '? tree'` then has
-  "states":true. With an older one that line fails, and does nothing.
+  clx-do 'LINE' 'LINE'...            each argument is one line, so put it in quotes
+  clx-do -f FILE                     the lines of a file
+  clx-do -                           lines from stdin as they come (default when piped)
+  clx-do -i                          a prompt: try one line after the other
+  clx-do --json ...                  one JSON object for each line, see below
+  clx-do --check ...                 only whether the lines are right. Does nothing
+  clx-do --let name=value ...        a variable for the script, there called $name
+  clx-do --mode human ...            moves and types like a hand, in this script only
+  clx-do --hud "text" -- COMMAND     shows "hands off" until the command ends, see below
+  clx-do --listen ["your name"]      hears it when the user presses CLX+M, see below
+  clx-do --skill                     a short guide to give to an AI agent
+  clx-do --language                  the whole language, on one page
+  clx-do --version                   of clx-do. `clx-do '? ping'` tells that of the clx that runs
 
 start here:
-  Lines that name an element look at the FRONT window, not at your terminal's
-  text. Bring the app to the front first, then see what it has:
+  Lines that name something look at the window in FRONT, not at your terminal. So bring the
+  program there first, and see what it has:
 
-    open -a 'Activity Monitor'                        Windows: start notepad
-    clx-do 'wait app "Activity Monitor"' find         clx-do "wait app 'Notepad'" find
+    clx-do 'open app "Activity Monitor"' find
 
-  `find` prints every element the way the other lines take it, for example
-    Button "% CPU" descending  at 803 214
+  `find` prints every element the way the other lines take it, and behind that what it is like:
+    HeaderItem "% CPU" descending  at 803 214
   Then use that name:
 
-    clx-do 'click button "% CPU"'
+    clx-do 'open app "Activity Monitor"' 'click headeritem "% CPU"' 'find headeritem "% CPU"'
 
-  'single' quotes do the same as "double" ones. On Windows write the line in double
-  quotes and names in single ones, as above: cmd knows no other way, and Windows
-  PowerShell drops double quotes within an argument. In a file (-f) both are fine.
+  On Windows write a line in "double" quotes, and the names in it in 'single' ones: cmd knows no
+  other way, and Windows PowerShell drops double quotes within an argument. PowerShell also
+  replaces $name in double quotes. In a file (-f) nothing of that matters.
 
-  A script stops when another window comes to the front and the element is not
-  there. Start a script with `wait app` or `wait window`, and after opening
-  something `wait` for the first element you need: pages take a moment.
+    clx-do "open app 'Notepad'" "find menuitem 'File'"
 
-elements:
-  [role] "name" [#n]     role: button, text, inputbox, checkbox, link, … as `find`
-                         prints them, in any case. Leave it out to match any role.
-                         What `find` prints after the name does not belong to it.
-                         Short: btn = button, chkbox = checkbox, txt = text
-                         The buttons that close, enlarge or hide the window itself are
-                         found only with their role: windowbutton "Close".
-                         The windows of CapsLockX itself have no elements for clx-do,
-                         only `? ocr` and `capture` see what is in them
-  "Connected *"          * stands for any text: this is a prefix, "*CPU*" contains.
-                         Otherwise the whole name must match, upper and lower case
-                         too. Write \* for a star, \" or \' for a quote
-  #2                     the second match, from top to bottom, then left to right.
-                         If only a part of the window was read, #1 is the first of
-                         that, and #2, first, last and all are refused
-  ELEMENT beside ELEMENT the one in the same row as another, which has to be the only
-                         match: click button "Remove" beside text "tea.txt"
+lines that look at the window:
+  find [ELEMENT]                     prints it, or all that can be seen. `find all` also prints
+                                     what is out of view
+  click ELEMENT [r] [x2]             r with the right button, x2 twice
+  click first|last|all ELEMENT       one of several, or every one, also those out of view
+  choose "Japan" in ELEMENT          opens a list or a menu, and takes the entry
+  turn on|off ELEMENT                a checkbox or a switch, if it is not so already
+  fill ELEMENT with "text"           replaces what is in a field
+  type "text" into ELEMENT           adds to it
+  read [first|last] ELEMENT into $x  what a field holds, on or off, or else the name
+  scroll to [first|last] ELEMENT     until it can be seen. Lines that click do that themselves
+  drag ELEMENT to ELEMENT            presses on the first, lets go on the second
+  open app "name"                    brings it to the front, and starts it if necessary
+  switch to app "name"               or: switch to window "title"
+  capture [ELEMENT] to "a.png"       a picture of the window, or only of the element
+  wait CONDITION 5s                  goes on as soon as it is true. Fails after that time
+  assert CONDITION                   goes on only if it is true
+  if CONDITION                       lines, an optional line `else`, lines, `end`
+  repeat 5 [until CONDITION]         lines, `end`
 
-trying things out:
-  clx-do -i              reads a line, does it, says ok or why not, and goes on. A block
-                         runs at its `end`. The terminal is the front window then, so
-                         write `:delay 3s` first, and bring the other window to the
-                         front after each Enter. `:help` tells the rest
-  https://capslockx.com/clx-lang/   the manual, where every example runs in the page
+  and at the end of them. `if` takes only the time, and `repeat` none:
+  timeout 2s    or only 2s           tries until it works, for so long at most. Without it: now
+                                     or never, and only `open app` takes up to 15s by itself.
+                                     500ms, 1.5s, 1m30s and 2h are times too
+  if exists                          no failure if there is no such thing
+  if possible                        no failure, whatever it is. $LAST_ERROR has its code then,
+                                     such as "covered", until one of these lines works
 
-actions:
-  click [which] ELEMENT [r] [x2] [5s] [if exists]
-      which: uniq   the only match; several are an error (default)
-             first  last   in the order of #1, #2, …
-             all    every match once, in that order
-      r is the right button, x2 a double click
-      5s: click as soon as it is there and enabled, for at most that long. This is
-      shorter than a `wait` and then a `click`, and looks at the window only once
-      more than needed. Without a time: now or never
-      0 means the click was made, not what it did. `wait` for its effect
-  fill [which] inputbox "label" with "text" [5s] [if exists]      (or: type … with …)
-      Replaces everything in the field (with Cmd+A, on Windows Ctrl+A), then checks
-      that the text is in it.
-      "label" is the label of the field, or its placeholder if it has none. It is
-      not an id, and not what is in the field. Types only after the field has got
-      the focus, never into whatever has it now. Refuses password fields.
-      A text with \n needs a field with several lines, and tabs are refused: both
-      could leave the field
-  type "text" into [which] inputbox "label" [5s] [if exists]
-      The same, but behind what is there. Checks the first 200 characters
-  read ELEMENT into $name [5s]          (or: read value of ELEMENT into $name)
-      What a field holds, on or off for a switch, or else the name. Refuses password
-      fields, and texts of 200 characters or more, because clx tells only so many
-  find [ELEMENT]         print the matches; without ELEMENT everything
-  capture to "a.png"     a picture of the front window, with the menus open on it
-  capture button "Save" to "a.png"               only of an element
-  capture 100 200 400 300 to "a.png"             only a part: x y width height, as `m`
-  capture screen to "a.png"                      all of the display that has the window
-      The last one, and a part that leaves the window, need the last switch above. Prints
-      what the picture shows: `a.png  400 x 300 at 100 200`. One pixel is one point of `m`,
-      so what is at 30 40 in this picture is at 130 240 on the screen. A click there goes to
-      what lies on top, and that can be a window of another program, which the picture does
-      not show. The user sees an orange frame around it for a moment. An existing file is
-      replaced. In its name \ is only itself, except in front of a quote: "C:\temp\new.png"
-  print "text"           fail "text"       say something; fail also ends the script
+  click button "Save" timeout 5s
+  click button "Not now" timeout 2s if exists
 
-  `if exists` (or `if exist`) looks once, without waiting, and skips the line
-  successfully if NOTHING matches. With a time, `5s if exists`, it skips after that.
-  Several matches, no permission, or a window too large to read stay errors.
-  The same thing listed twice, such as a button and its text, counts once.
+  A click went well when it was made. What it did, only a line after it can tell:
 
-variables:
-  let $what = "tea"              a text for later. Several in a row become one:
-  let $line = $what ", 2 cups"   tea, 2 cups
-  $what can stand wherever a text or a name in quotes can: after with, type, print,
-  fail and k, and as the name of an element, app or window. A * in it is only a star.
-  Within quotes "$what" means just that. A variable without a value is an error.
-      clx-do --let what=tea -f search.clx       fill inputbox "Search" with $what
-  PowerShell and sh have $name too. Write a line with one in single quotes, or in a
-  file: clx-do --let what=Save 'click button $what'
+  wait text "Saved *" 5s
 
-conditions, each also with `not` in front:
-  ELEMENT                it is there
-  ELEMENT state          state: on  off  mixed  ascending  descending  enabled
-                         disabled  focused  value "text". Only here, not after click or
-                         fill. `mixed` is a checkbox that is neither on nor off
-                         If it is not there, that is
-                         an error, except for `wait`, which goes on waiting
-  app "name"             window "title"    what is in front; * works here too. With
-                         no window in front, `not window "title"` is true
-  $name is "text"        what a variable holds; * works here too. Not for `wait`
+ELEMENT:
+  button "Save"                      a role and a name, as `find` prints them
+  "Saved *"                          any role. * stands for any text, \* for a star
+  text                               any name. `text` is all that only stands there
+  inputbox "Search"                  a field, by its label
+  button "Remove" #2                 the second that can be seen, from top to bottom
+  button "Remove" beside text "tea"  the one in the same row
+  button "OK" in dialog "Print"      the one in that dialog
+  link "Buy" in listitem "Tea*"      an entry of a list, or a cell, is called like all in it
+  link "Page " $n " of *"            a name with a variable in it
+CONDITION, each also with `not` in front:
+  button "Save"                      it is there, in view or not
+  button "Save" enabled              or: disabled  on  off  mixed  selected  focused
+                                     ascending  descending  value "text"
+  app "name"    window "title"       is in front
+  $name is "text"                    the variable holds that
+  text "Saved" or text "Failed*"     one of several is enough
 
-  wait CONDITION [10s]   goes on as soon as it is true. The time is only the limit:
-                         5s if you give none (500ms, 2.5s). `waitfor` is the same
-  assert CONDITION       go on only if it is true
-  if CONDITION           lines, an optional `else` line, lines, `end`
-  repeat 3 [until CONDITION]   lines, `end`. At most that often (up to 1000).
-                         With `until` it stops as soon as the condition is true,
-                         and it is an error if it never is
+keys and pointer, wherever the focus is:
+  k enter    k c-s-t    k "text"     a key, several with c Ctrl, s Shift, a Alt, w Cmd or Win,
+                                     or a text. Letters are small, and `k down x5` is five times.
+                                     `retype` changes the last text, `commit` ends that
+  m 400 300    m +10 -5              moves the pointer to a point, or by so much. Also `hover`
+  click    click r    dbl            clicks there
+  drag 10 20 -> 300 20               md and mu press the button and let it go, with `m` between
+  scroll down 3                      w 300ms is only a pause
+  mode=human                         from here on like a hand. cfg mode=human: in every script
 
-examples:
-  # Sort Activity Monitor by CPU, lowest first. Clicks only if needed, so it is
-  # safe to run twice. Save as sort.clx, then: clx-do -f sort.clx
-  wait app "Activity Monitor"
-  wait button "% CPU"
-  repeat 3 until button "% CPU" ascending
-    click button "% CPU"
-    w 300ms
-  end
+variables, and something to say:
+  let $line = $name ", 2 cups"       texts one after the other become one. Within the quotes
+                                     $name is not the variable
+  print "text"                       to stdout
+  tell "text"                        a note on the screen for the user
+  fail "text"                        ends the script
 
-  # One click is enough here, so check its effect with a wait
-  if not button "% CPU" ascending
-    click button "% CPU"
-    wait button "% CPU" ascending 3s
-  else
-    print "nothing to do"
-  end
+questions, answered with one line:
+  ? caps                             what works here, and what the user allows
+  ? tree    ? tree all               what `find` reads, as JSON. `all`: also what is out of view
+  ? ocr     ? ocr 0 0 800 600        the texts that can be seen, for what has no names
+  ? pos     ? mode     ? ping
 
-  # A dialog that may be there, then tabs that all have the same button
-  wait app "TextEdit"
-  click button "Not now" if exists
-  click first button "Close"
-  wait not button "Close" #3 2s
-  click all button "Close" if exists
-  assert not button "Close"
+what the user has to allow:
+  Each has a switch in the preferences of CapsLockX. All are off at first, and count at once.
+    "Let clx-do type and click"                      for keys, the pointer and all that acts
+    "Let clx-do read the screen"                     for all that looks at the window
+    "Let clx-do take pictures of the front window"   for `capture`
+    "Let clx-do see the whole screen"                for `capture` and `? ocr` beyond that window
+  Linux has only the lines for keys and pointer yet, without points on the screen, and
+  --listen. It has no preferences: there `clx --help` tells how to allow it.
 
-  clx-do 'click button "Save" 5s' 'wait text "Saved *" 10s'
-  clx-do 'fill inputbox "Search" with "water bottle"' 'k enter' \
-         'wait text "* results" 10s' || echo "failed with $?"
-
-  # The price in the row of tea, then one more in a note
-  read text "$ *" beside text "tea" into $price
-  if not $price is "$ 3*"
-    type $price into inputbox "Note"
-  end
-
-for programs and agents:
-  clx-do --json 'click button "Save" 5s'
-      {"line":1,"ok":true,"ms":412,"elements":[{"role":"Button","name":"Save","x":803,
-      "y":214,"frame":[763,202,80,24]}]}
-      One object for each statement, on one line of stdout. Nothing goes to stderr. A block
-      is one statement, and `line` is that of its `end`. The first failure ends the script,
-      and has a `code`:
+for programs:
+  clx-do --json 'click button "Save" timeout 5s'
+      {"line":1,"ok":true,"ms":412,"elements":[{"role":"Button","name":"Save","x":803,"y":214,
+      "frame":[763,202,80,24]}]}
+      One object for each line that was done, on stdout, and nothing on stderr. After a failure:
       {"line":2,"ok":false,"code":"timeout","cause":"not_found","why":"waited 5s …","ms":5003}
-  clx-do --json -f steps.clx             the same for a file
-  clx-do --json -                        the same line by line: write a line, read an object
-      Here every line gets exactly one, also a comment, and a line within a block, which has
-      "open":true because it runs at its `end`. After a failure nothing more is done, and
-      each line is answered with the code `skipped`, until the line `resume`. That also
-      forgets an open block.
+  clx-do --json -
+      The same as a conversation: write a line, read an object. After a failure each line gets the
+      code `skipped`, until the line `resume`. In every other call nothing comes after a failure.
+  `clx-do --language` has all codes and fields.
 
-  x and y are where a click on it goes, as `m` takes them: the middle, or the box of a wide
-  checkbox. frame is x, y, width and height. Further
-  fields, only where there is something to say: `elements` found, clicked, filled or read,
-  also those before a failure; `value` of `read`; `data`, what a `?` line answered; `out`,
-  what was printed; `file` of `capture`, with the `frame` that it shows; `app` and `window`
-  after `find` alone and after `capture`; `partial`, if not all of the window was read; `at`,
-  the line within a block that failed. For a block there are only `out` and `at`, so `print`
-  in it what you want to know.
-  Codes: not_found  ambiguous  unclear  no_window  timeout  not_true  disabled  covered
-         refused  no_effect  interrupted  locked  not_allowed  no_permission
-         not_supported  bad_line  skipped  not_running  lost  failed
-  `clx-do --skill` tells what to do about each of them.
-
-when the user calls an agent:
-  clx-do --listen --once "your name"     waits until the user presses CLX+M (CapsLock+M or
-                                         Space+M), prints a line, and ends:
+for agents that the user can call:
+  clx-do --listen --once "your name"
+      waits until the user presses CapsLock+M or Space+M, prints a line, and ends:
       2026-12-30 14:32:05  CLX+M pressed, in front: "Safari"
-  clx-do --listen "your name"            stays, and prints a line each time
-  clx-do --listen "your name" >> calls.log         for whatever watches a file. The call
-                                         counts as heard, whether or not anybody reads it
-  clx-do --json --listen "your name"
-      {"ok":true,"event":"clx+m","at":"2026-12-30T14:32:05","app":"Safari","window":"Tea"}
-      `app` and `window` are there only if clx-do may read the screen. Listening itself needs
-      no switch. If clx is started anew, it goes on with that one. Of several agents the one
-      that came last is called, and if it does not take the call within 3 seconds, the one
-      before it. If none listens, CLX+M shows the user how to connect one, and with Shift it
-      does so always (macOS and Windows). `clx-do '? caps'` tells in `agents` who listens.
+  clx-do --listen "your name" >> calls.log
+      goes on after a call, here for whatever watches a file. --json in front gives objects with
+      "event", "at", "app" and "window".
+      It needs no switch, and goes on when clx is started anew. Of several agents the one that
+      came last is called. If it does not take the call within 3 seconds, the one before it is.
+      If none listens, CLX+M shows the user how to connect one (macOS and Windows).
 
-while a person is at the computer:
+while somebody is at the computer:
   clx-do --hud "sorting the list" -- ./test.sh
   clx-do --hud "sorting the list" -f sort.clx
-      Counts 3, 2, 1, then keeps "hands off" on top of every screen until the
-      command ends, and then says that you can type again. Wrap the whole test once,
-      with everything that opens windows, waits or tries again. The panel takes no
-      focus and lets clicks through. The exit status is that of the command. If the
-      panel cannot be shown, the command is not started. macOS and Windows
-
-like a hand:
-  mode=human                     from this line on, for THIS script only. It ends with
-                                 the script, also after an error or Ctrl+C, and no
-                                 other script notices. `mode=normal` ends it earlier
-  mode=human kbd=laptop mousemode=trackpad
-                                 the same, written out: these two are what `human`
-                                 means if you do not say. In any order, on one line
-                                 or several; each sets only itself. Without
-                                 mode=human they change nothing
-  clx-do --mode human --kbd laptop --mousemode trackpad -f sort.clx
-                                 the same from the command line, in front of the rest
-  cfg mode=human                 for EVERY script from now on, until `cfg mode=normal`
-                                 or the end of clx. A mode of the script comes first
-  `speed` is another word for `mode`. `mode=god` is at once, without any pause.
-
-  kbd=laptop           uneven times for k, `type` and `fill`: how long a key is down,
-                       how long until the next one, and that two can overlap. Never
-                       other characters, or another order. A combo stays whole
-  mousemode=trackpad   m, click and drag: a near way in one stroke, a far one in
-                       several, with corrections, and exactly to the target. scroll:
-                       strokes that run out, exactly as far as you say
-  `w`, and the limit of `wait` or `click … 5s`, are the same in every mode. While it
-  types slowly, `type` keeps checking that the field still has the focus.
-
-  This imitates movements and times with ordinary mouse, wheel and key events. They
-  are not events of a real trackpad or keyboard: no touches, pressure, gestures or
-  scroll phases, and no key codes for typed characters. No device is set up or changed.
-
-keys and pointer, without a look at the window:
-  k enter   k c-c   k "text"     tap a key, a combo, or type where the focus is
-                                 c ctrl, s shift, a alt, w cmd or win: k c-s-t
-  retype "text"                  change what the last `k "text"` typed into this; also
-                                 with 'single' quotes and with $variables
-  commit                         and from here on `retype` starts anew
-  m 400 300   m +10 -5           move the pointer: absolute, relative. `hover` is the same
-  m to -400 300                  a point on a display to the left of the main one, or above it
-  click   click r x2   dbl       click where the pointer is
-  scroll down 3
-  drag 10 20 -> 300 20           press, move, release
-  md   mu                        button down and up, with some `m` in between
-  w 100ms                        only pause; `wait` is for conditions
-  ? caps                         what works here and what is allowed, as JSON
-  ? pos   ? mode   ? ping        pointer position, mode, version of clx
-  ? tree                         what `find` reads, as JSON
-  ? ocr   ? ocr 0 0 800 600      texts seen in the front window, or in a part, as `capture`
+      Counts 3, 2, 1, then keeps "hands off" on top of every screen until the command ends. Wrap
+      the whole of it once. The panel takes no focus and lets clicks through. The exit status is
+      that of the command. If the panel cannot be shown, the command is not started. On Windows
+      name what runs a script: -- powershell -File test.ps1
 
 when something fails:
-  stderr says which line, why, and what is there instead. The first failure ends a
-  script from the arguments or from a file. Of lines on stdin the next is still done,
-  until the first line that looks at the window: find, click ELEMENT, type, wait,
-  assert, if, repeat or fail. From there on, a failure ends it too, and with --json always.
-  With -f and with arguments, unknown words and mistakes in the lines about elements
-  are found before anything runs. A wrong key or point, as in `k entr`, is found by
-  clx when it gets there.
+  stderr says which line, why, and what is there instead. The first failure ends the script. A
+  file, and lines given as arguments, are checked before anything is done.
 
 exit status, with --json that of the first failure:
-  0 all ok    1 something failed    2 clx is not running
-  3 time or tries ran out: `wait`, `repeat … until`, or a click or fill with a time
-  64 not written correctly
+  0 all went well    1 something failed    2 clx is not running
+  3 time or tries ran out    64 not written correctly
 
-on Windows:
-  Roles have the names they have on macOS where both know such a thing. Others, such
-  as TabItem, ListItem, TreeItem, MenuItem and HeaderItem, are as `find` prints them.
-  An open menu or list belongs to the window. The window of a program that runs as
-  administrator can be read and clicked only if clx runs as administrator too, and
-  then clx-do has to as well. Write it with the hyphen: clx.exe has no console.
-  A button that stays pressed, and a tab, can be on and off as a checkbox can.
-  After `--hud "text" --` comes a program. For a script name what runs it:
-      -- powershell -File test.ps1          -- cmd /c test.cmd
-  PowerShell replaces $name in "double" quotes. Put lines with a $ into a file (-f).
-
-One look at a window takes 0.1 to 1 second, at most 2. If `find` shows the frame of a
-browser but nothing of the page, the browser keeps the page to itself: switch it on
-in chrome://accessibility ("Native accessibility API support").
+The manual, where every example runs in the page: https://capslockx.com/clx-lang/

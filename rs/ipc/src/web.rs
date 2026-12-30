@@ -28,7 +28,7 @@ extern "C" {
     fn connected();
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Instant(f64);
 
 impl Instant {

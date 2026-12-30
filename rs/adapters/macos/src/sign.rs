@@ -27,6 +27,11 @@ const WIDTH: f64 = 4.0;
 /// Around the words of a note, and from the top of the screen.
 const MARGIN: (f64, f64) = (20.0, 12.0);
 const FROM_THE_TOP: f64 = 60.0;
+/// A note that is wider gets more lines, and one with more lines is cut.
+const WIDEST: f64 = 600.0;
+const MOST_LINES: isize = 6;
+/// As round as one with a single line.
+const ROUND: f64 = 22.0;
 /// Above menus and full screens, as a screen saver is.
 pub const ON_TOP: i32 = 1000;
 
@@ -55,11 +60,10 @@ pub fn frame(area: Area) {
 }
 
 /// In place of an older one.
-pub fn note(text: &str) {
+pub fn note(text: &str, time: Duration) {
     static ONE_AFTER_THE_OTHER: Mutex<()> = Mutex::new(());
     let _turn = ONE_AFTER_THE_OTHER.lock();
     let text = text.to_owned();
-    let time = Duration::from_millis(1500);
     show(true, time, move |mtm| noted(mtm, &text));
 }
 
@@ -152,18 +156,20 @@ fn framed(mtm: MainThreadMarker, (x, y, w, h): Area) -> (CGRect, Retained<NSView
 /// Below the menu bar of the screen that the user works on.
 fn noted(mtm: MainThreadMarker, text: &str) -> Option<(CGRect, Retained<NSView>)> {
     let screen = NSScreen::mainScreen(mtm)?.visibleFrame();
-    let words = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    let words = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     words.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
     words.setTextColor(Some(&NSColor::whiteColor()));
-    words.sizeToFit();
-    let size = words.frame().size;
-    let width = (size.width + 2.0 * MARGIN.0).min(screen.size.width);
+    words.setMaximumNumberOfLines(MOST_LINES);
+    let widest = WIDEST.min(screen.size.width - 4.0 * MARGIN.0);
+    let size = words.sizeThatFits(CGSize::new(widest, screen.size.height));
+    words.setFrameSize(size);
+    let width = size.width + 2.0 * MARGIN.0;
     let height = size.height + 2.0 * MARGIN.1;
     let left = screen.origin.x + (screen.size.width - width) / 2.0;
     let bottom = screen.origin.y + screen.size.height - FROM_THE_TOP - height;
     let ground = plain_box(mtm);
     ground.setBorderWidth(0.0);
-    ground.setCornerRadius(height / 2.0);
+    ground.setCornerRadius(ROUND.min(height / 2.0));
     ground.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
         0.1, 0.1, 0.1, 0.92,
     ));

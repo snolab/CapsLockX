@@ -71,7 +71,7 @@ Windows and overlays:
 Extensions and settings:
 
 - [ ] A store for scripts, see the [design note](https://capslockx.com/lab/script-store/)
-- [ ] The `.clx` language for key patterns, see the [playground](https://capslockx.com/lab/clx-lang/)
+- [ ] A language for key bindings, see the [playground](https://capslockx.com/lab/clx-keys/)
 - [ ] The same settings and history on all your devices
 - [ ] LaptopKeyboardFix, a module of the 1.x version for laptop keyboards
 

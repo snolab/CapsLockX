@@ -35,7 +35,7 @@ jobs:
 
       - name: Run the two parser checks
         run: |
-          node lab/clx-lang/parse.test.cjs
+          node lab/clx-keys/parse.test.cjs
           node lab/gesture-parser/parse.test.cjs
 
       - name: Run every example of the clx language manual

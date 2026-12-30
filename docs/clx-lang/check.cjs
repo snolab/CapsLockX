@@ -12,7 +12,7 @@ runInThisContext(readFileSync(here("desk.js"), "utf8"));
 const { Desk, start } = globalThis.ClxDesk;
 const source = () => {
   const hash = createHash("sha256");
-  const names = "base64 clock code json place repl run script web";
+  const names = "base64 clock code compose effect json place repl run script time view web";
   for (const name of names.split(" ").map((name) => `${name}.rs`)) {
     hash.update(readFileSync(here(`../../rs/ipc/src/${name}`), "utf8").replaceAll("\r\n", "\n"));
   }

@@ -27,6 +27,7 @@ macro_rules! codes {
 
 codes! {
     NotFound "not_found" "nothing in the front window matches"
+    OutOfView "out_of_view" "it is there, but one has to scroll to it first"
     Ambiguous "ambiguous" "several match, and it is not clear which one is meant"
     Unclear "unclear" "only a part could be read, so it cannot be told"
     NoWindow "no_window" "no window that clx can read is in front now"
@@ -66,6 +67,9 @@ impl Code {
     /// It can be otherwise a moment later, without anybody changing a setting.
     pub fn may_pass(self) -> bool {
         use Code::*;
-        matches!(self, NotFound | Ambiguous | Unclear | NoWindow | NotTrue)
+        matches!(
+            self,
+            NotFound | OutOfView | Ambiguous | Unclear | NoWindow | NotTrue | Disabled | Covered
+        )
     }
 }

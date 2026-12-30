@@ -4,10 +4,14 @@
 //! clx has no agent of its own. Any agent that can run a command can use `clx-do`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::calls::{Call, Called, Calls};
 use crate::key_code::{KeyCode, Modifiers};
 use crate::platform::Platform;
+
+/// The few words about who was called.
+const NOTED: Duration = Duration::from_millis(1500);
 
 pub struct AgentModule {
     platform: Arc<dyn Platform>,
@@ -33,11 +37,14 @@ impl AgentModule {
             if introduce {
                 return platform.introduce_agents(true);
             }
+            let note = |text: String| {
+                let _ = platform.show_note(&text, NOTED);
+            };
             // One at a time: whoever waits for something to happen presses again.
             let Some(turn) = calls.turn() else { return };
             match calls.call(&turn, || Call::now(platform.as_ref())) {
-                Called::Heard(name) => platform.show_note(&format!("Called {name}")),
-                Called::AtWork(name) => platform.show_note(&format!("{name} was called already")),
+                Called::Heard(name) => note(format!("Called {name}")),
+                Called::AtWork(name) => note(format!("{name} was called already")),
                 // Some seconds later, so not what closes a window that is open.
                 Called::Unheard => platform.introduce_agents(false),
                 Called::Nobody => platform.introduce_agents(true),
@@ -139,7 +146,8 @@ mod tests {
         // It hangs, and the user presses again.
         let _agent = calls.listen(None, "Tea");
         assert!(module.on_key_down(KeyCode::M, &Modifiers::default()));
-        while calls.turn().is_some() {
+        // Not by `turn`: who tries it has it for a moment, and then the call is not made.
+        while !calls.is_calling() {
             std::thread::yield_now();
         }
         assert!(module.on_key_down(KeyCode::M, &Modifiers::default()));
