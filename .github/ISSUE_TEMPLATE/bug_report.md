@@ -22,7 +22,7 @@ assignees: ""
 **Your computer**
 
 - System and version: [e.g. Windows 11 24H2, macOS 15.5, Ubuntu 24.04]
-- CapsLockX version, or the name of the file that you downloaded: [e.g. CapsLockX-setup-windows-x86_64.exe from 2.1.1]
+- CapsLockX version, or the name of the file that you downloaded: [e.g. CapsLockX-setup-windows-x86_64.exe from 2.1.2]
 - Keyboard layout: [e.g. US, German, Japanese JIS]
 - Input method: [e.g. none, Microsoft Pinyin, Rime]
 - Other tools that change keys or the mouse: [e.g. none, AutoHotkey, Karabiner-Elements, PowerToys]

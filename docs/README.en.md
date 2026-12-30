@@ -28,7 +28,7 @@ See [Voice dictation](README.md#voice-dictation--spacev).
 
 ## LLM agent
 
-The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.1 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
+The agent (`clx agent --prompt "…"`) works on macOS only and needs a Gemini key in `GEMINI_API_KEY` (after 2.1.2 also from Preferences). `Space+M` only shows a message for now. The agent operates your computer via the CLX command language:
 
 ```
 k a                  tap key 'a'

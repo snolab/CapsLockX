@@ -94,7 +94,7 @@ These parts exist only on the Mac. Take the app from the `.pkg` or `.zip` file, 
 | `V` | the program [otoji](https://github.com/snomiao/otoji). If it is missing, `V` offers to install it: press `V` again while the offer is shown, or use Preferences → Voice. |
 | `B` | [Ollama](https://ollama.com), installed and running. Keys of cloud services in Preferences are not used for it. |
 | `M` | shows a message only. Use `clx agent` in a terminal. |
-| `clx agent` | a key for Google Gemini in the environment variable `GEMINI_API_KEY`. Up to 2.1.1 also saved Preferences (open them and change something once); later versions take the key from Preferences too |
+| `clx agent` | a key for Google Gemini in the environment variable `GEMINI_API_KEY`. Up to 2.1.2 also saved Preferences (open them and change something once); later versions take the key from Preferences too |
 
 **`V` types nothing?**
 
