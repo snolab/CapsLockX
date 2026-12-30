@@ -1,0 +1,50 @@
+# The desktop tests of macOS and Windows perform these lines with shop.html in a browser.
+# There is nothing in them that only one system or one browser understands.
+wait window "Tea shop*" timeout 60s
+
+# The one in the row of Assam. That is also a text over the table, and an entry of the list below
+click button "Remove" beside text "Assam" timeout 20s
+wait text "Total: $ 11" timeout 3s
+assert not text "Assam" in table "Basket"
+
+# A cell is called like what is in it, and `text` alone is all that only stands there
+assert cell "Sencha" in table "Basket"
+read last text beside text "Sencha" into $price
+assert $price is "$ 5"
+read first text in table "Basket" into $head
+assert $head is "Tea"
+
+fill inputbox "Full name" with "Ada Example"
+choose "Japan" in popupbutton "Country"
+turn on radiobutton "Express"
+turn off checkbox "Send me the newsletter"
+turn off checkbox "Send me the newsletter"
+assert checkbox "Send me the newsletter" off
+fill inputbox "Comment" with "leave it\nat the door"
+
+# In a list that scrolls, and further down on the page: a click scrolls by itself
+scroll to text "Oolong" in list "All kinds"
+click button "Empty the basket"
+click button "Cancel" in dialog "Empty the basket?" timeout 3s
+wait text "You said no" timeout 3s
+
+click button "Send order"
+wait text "Thank you*" timeout 3s
+read text "Thank you*" into $said
+assert $said is "*Ada Example*Japan*express*leave it*at the door*"
+assert not $said is "*news*"
+
+# It is out of view now, and still there
+assert button "Remove" beside text "Sencha"
+assert not button "Remove" beside text "Oolong"
+find button "Remove" if possible
+assert $LAST_ERROR is "out_of_view"
+
+# What is not there, and what cannot be done
+click button "Voucher" timeout 300ms if exists
+assert $LAST_ERROR is "not_found"
+click button "Remove" if possible
+assert $LAST_ERROR is "ambiguous"
+click first button "Remove" if possible
+assert $LAST_ERROR is ""
+wait text "Total: $ 5" timeout 3s

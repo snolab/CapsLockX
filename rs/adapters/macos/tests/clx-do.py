@@ -63,6 +63,7 @@ final class Main: NSObject, NSApplicationDelegate {
     let name = NSTextField(string: "")
     let notes = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 80))
     let remember = NSButton(checkboxWithTitle: "Remember me", target: nil, action: nil)
+    let size = NSPopUpButton(frame: NSRect(x: 220, y: 20, width: 180, height: 26))
     let status = NSTextField(labelWithString: "Nothing yet")
 
     func put(_ view: NSView, _ top: CGFloat, _ height: CGFloat) {
@@ -93,6 +94,10 @@ final class Main: NSObject, NSApplicationDelegate {
         put(NSButton(title: "Save", target: self, action: #selector(save)), 210, 28)
         put(NSButton(title: "More", target: self, action: #selector(more)), 245, 28)
         put(status, 285, 24)
+        status.setFrameSize(NSSize(width: 190, height: 24))
+        size.addItems(withTitles: ["Small", "Medium", "Large"])
+        size.setAccessibilityLabel("Size")
+        window.contentView!.addSubview(size)
         window.title = "clx-do test"
         window.level = .floating
         window.setFrameTopLeftPoint(NSPoint(x: 80, y: NSScreen.main!.frame.maxY - 80))
@@ -103,6 +108,7 @@ final class Main: NSObject, NSApplicationDelegate {
     @objc func save() {
         let all: [String: Any] = [
             "name": name.stringValue, "notes": notes.string, "remember": remember.state == .on,
+            "size": size.titleOfSelectedItem!,
         ]
         let data = try! JSONSerialization.data(withJSONObject: all)
         try! data.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -297,6 +303,8 @@ type ", three" into inputbox "Notes"
 assert checkbox "Remember me" off
 click checkbox "Remember me"
 wait checkbox "Remember me" on 3s
+turn on checkbox "Remember me"
+choose "Large" in popupbutton "Size"
 assert button "Later" disabled
 click button "Save"
 wait text "Saved" 5s""",
@@ -304,9 +312,10 @@ wait text "Saved" 5s""",
     if os.path.exists(saved):
         with open(saved) as file:
             got = json.load(file)
-        want = {"name": odd, "notes": "one\ntwo, three", "remember": True}
+        want = {"name": odd, "notes": "one\ntwo, three", "remember": True, "size": "Large"}
         check("all of it has arrived", got, want)
     check("does not click what is disabled", end('click button "Later"'), "disabled")
+    check("nor chooses what is not there", end('choose "Huge" in popupbutton "Size"'), "not_found")
     last, status = do('click button "Nowhere" 300ms')
     ways = (last[-1].get("code"), last[-1].get("cause"), status)
     check("the time runs out", ways, ("timeout", "not_found", 3))
@@ -463,6 +472,16 @@ wait text "Details" 5s""",
     goes_well("and goes again", 'wait button "Save" 10s')
     goes_well("a window has buttons of its own", 'click windowbutton "Close"')
     check("it is gone", do('wait not window "clx-do test" 5s')[1], 0)
+
+    # -- The same page and the same lines as on Windows
+    texts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../ipc/tests")
+    subprocess.run(["open", "-a", "Safari", shutil.copy(f"{texts}/shop.html", home)], check=True)
+    goes_well("a page in a browser", 'wait window "Tea shop*" timeout 60s')
+    goes_well("another program comes to the front", 'open app "finder"\nassert app "Finder"')
+    goes_well("and then the page again", 'switch to window "Tea shop*"\nassert app "Safari"')
+    with open(f"{texts}/shop.clx") as lines:
+        goes_well("the same lines as on Windows", lines.read())
+    goes_well("its tab closes", 'assert window "Tea shop*"\nk w-w')
 
     # -- Without clx
     clx.terminate()
