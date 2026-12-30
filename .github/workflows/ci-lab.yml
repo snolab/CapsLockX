@@ -5,11 +5,15 @@ on:
     branches: [main, beta, prod]
     paths:
       - "lab/**"
+      - "docs/clx-lang/**"
+      - "rs/ipc/src/**"
       - ".github/workflows/ci-lab.yml"
   pull_request:
     branches: [main, beta, prod]
     paths:
       - "lab/**"
+      - "docs/clx-lang/**"
+      - "rs/ipc/src/**"
       - ".github/workflows/ci-lab.yml"
 
 permissions:
@@ -33,3 +37,6 @@ jobs:
         run: |
           node lab/clx-lang/parse.test.cjs
           node lab/gesture-parser/parse.test.cjs
+
+      - name: Run every example of the clx language manual
+        run: node docs/clx-lang/check.cjs

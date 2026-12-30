@@ -1,0 +1,96 @@
+:root{
+  color-scheme:light;
+  --bg:#f7f8f5; --card:#fff; --ink:#1c211e; --soft:#59635d; --line:#dbe0da; --code:#ecefe9;
+  --tea:#1d5c4a; --on-tea:#fff; --word:#1d5c4a; --text:#94501a; --dim:#76807a; --bad:#ad2b22;
+  --term:#17201c; --term-ink:#dfe8e2; --term-dim:#8fa398; --term-bad:#ff9d92;
+}
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --bg:#121614; --card:#1a201d; --ink:#e4e9e5; --soft:#9daaa2; --line:#2c3530; --code:#202724;
+  --tea:#6fc3a6; --on-tea:#0f1a16; --word:#7fd0b3; --text:#e2a673; --dim:#849189; --bad:#ff9d92;
+  --term:#0b0f0d;
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1.5rem}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--tea)}
+.page{max-width:90rem;margin:0 auto;padding:0 1.5rem;display:grid;gap:2.5rem;
+  grid-template-columns:11rem minmax(0,1fr) minmax(0,31rem)}
+nav{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:2rem 0;font-size:.875rem}
+nav .home{font-weight:650;text-decoration:none}
+nav ol{list-style:none;margin:1rem 0 0;padding:0}
+nav li a{display:block;padding:.22rem 0;color:var(--soft);text-decoration:none}
+nav li a:hover,nav li a.here{color:var(--tea)}
+nav li a.here{font-weight:600}
+main{padding:2rem 0 6rem;min-width:0;max-width:44rem}
+h1{font-size:2.1rem;line-height:1.15;letter-spacing:-.02em;margin:0 0 .7rem}
+.lead{font-size:1.1rem;color:var(--soft);margin:0}
+h2{font-size:1.35rem;letter-spacing:-.01em;margin:3.2rem 0 .6rem;line-height:1.25}
+h3{font-size:1rem;margin:1.8rem 0 .3rem}
+p{margin:.7rem 0}
+li{margin:.3rem 0}
+.note{color:var(--soft);font-size:.92rem}
+code,pre,.term{font-family:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace}
+code{background:var(--code);border-radius:4px;padding:.1em .32em;font-size:.86em}
+pre{background:var(--code);border-radius:8px;margin:.8rem 0;padding:.8rem 1rem;overflow-x:auto;font-size:.86rem;line-height:1.6}
+.example{position:relative;border:1px solid var(--line);border-radius:8px;background:var(--card);margin:.9rem 0}
+.example pre{background:none;margin:0;padding-right:5.2rem}
+.example button{position:absolute;top:.5rem;right:.5rem}
+.w{color:var(--word);font-weight:600}.s{color:var(--text)}.c{color:var(--dim)}
+button{font:600 .84rem/1 system-ui,sans-serif;border:0;border-radius:6px;padding:.55rem .85rem;background:var(--tea);color:var(--on-tea);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--tea);outline-offset:2px}
+table{border-collapse:collapse;width:100%;margin:.9rem 0;font-size:.93rem}
+td,th{text-align:left;vertical-align:top;padding:.45rem .8rem .45rem 0;border-bottom:1px solid var(--line)}
+th{font-size:.84rem;color:var(--soft);font-weight:600}
+td:first-child{width:40%}
+.tabs>div{display:flex;gap:.3rem;margin-top:.8rem}
+.tabs>div button{background:none;color:var(--soft);padding:.45rem .7rem}
+.tabs>div button[aria-pressed=true]{background:var(--code);color:var(--ink)}
+.tabs pre{margin-top:.3rem}
+
+/* The window that the examples work on. 600 by 400, scaled. */
+aside{position:sticky;top:0;align-self:start;padding:2rem 0 1rem;min-width:0;container-type:inline-size}
+.desk{position:relative;width:600px;height:400px;transform-origin:0 0;transform:scale(calc(100cqw / 600px));
+  margin-bottom:calc((100cqw / 600px - 1) * 400px);
+  background:#fdfcf9;color:#23211d;border:1px solid #cfcabd;border-radius:10px;overflow:hidden;
+  font:14px/20px system-ui,sans-serif;user-select:none}
+.desk i{position:absolute;font-style:normal;white-space:nowrap;overflow:hidden}
+.desk .title{left:0;top:0;width:100%;height:30px;line-height:30px;text-align:center;background:#efece3;font-weight:600;font-size:13px}
+.desk .WindowButton{border-radius:50%;background:#dd6a5b;font-size:0}
+.desk .Button{display:flex;align-items:center;justify-content:center;background:#ebe7dc;border-radius:5px;font-size:13px}
+.desk .Button.head{justify-content:flex-start;background:none;border-bottom:1px solid #cfcabd;border-radius:0;font-weight:600;padding-left:8px}
+.desk .Button.off{color:#a09a8c}
+.desk .TextField,.desk .TextArea{border:1px solid #bdb7a8;border-radius:5px;background:#fff;padding:3px 8px;white-space:pre-wrap}
+.desk .hint{color:#77715f}
+.desk .focus{border-color:#1d5c4a;box-shadow:inset 0 0 0 1px #1d5c4a}
+.desk .focus::after{content:"";display:inline-block;width:1px;height:15px;background:#23211d;vertical-align:-3px}
+.desk .all{color:#fff}.desk .all b{background:#1d5c4a;font-weight:400}
+.desk .CheckBox::before{content:"";display:inline-block;width:12px;height:12px;border:1px solid #8c8676;border-radius:3px;margin-right:7px;vertical-align:-2px;background:#fff}
+.desk .CheckBox.on::before{background:#1d5c4a;box-shadow:inset 0 0 0 2px #fff}
+.desk .dialog{left:150px;top:120px;width:300px;height:130px;background:#fffef9;border:1px solid #aaa492;border-radius:9px;box-shadow:0 8px 28px #0003}
+.desk svg{position:absolute;left:0;top:0;width:18px;height:22px;z-index:3}
+.desk .ring{left:-14px;top:-14px;width:28px;height:28px;border:2px solid #1d5c4a;border-radius:50%;z-index:2;opacity:0}
+.desk .gone{inset:0;display:grid;place-items:center;color:#77715f}
+.term{background:var(--term);color:var(--term-ink);border-radius:10px;margin-top:.8rem;font-size:.82rem;line-height:1.5}
+#said{height:min(15rem,30vh);overflow:auto;padding:.7rem .9rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#said .in{color:var(--term-dim)}#said .bad{color:var(--term-bad)}
+#ask{display:flex;gap:.6rem;padding:.5rem .9rem .7rem;align-items:center}
+#mark{color:var(--term-dim)}
+#line{flex:1;min-width:0;background:none;border:0;color:inherit;font:inherit;padding:.2rem 0;outline:0}
+#line::placeholder{color:#64766c}
+#ask:focus-within #mark{color:#7fd0b3}
+.bar{display:flex;align-items:center;gap:.8rem;margin:.7rem 0 0;font-size:.84rem;color:var(--soft)}
+.bar button{background:none;color:var(--tea);border:1px solid var(--line)}
+@media (max-width:76rem){.page{grid-template-columns:minmax(0,1fr) minmax(0,26rem)}nav{display:none}}
+@media (max-width:58rem){
+  .page{display:block;padding:0 1rem}
+  main{padding-bottom:1rem;max-width:none}
+  aside{position:static;padding:1rem 0 2rem}
+  #said{height:9rem}
+  #line{font-size:16px}
+  .example pre{padding:.8rem 1rem .4rem}
+  .example button{position:static;margin:0 1rem .8rem}
+  td:first-child{width:46%}
+}

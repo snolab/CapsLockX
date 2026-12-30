@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The clx language · CapsLockX manual</title>
+<meta name="description" content="How to click, type and wait by name with clx-do, the script language of CapsLockX. Every example runs in the page.">
+<link rel="canonical" href="https://capslockx.com/clx-lang/">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231d5c4a'/><path d='M4 5l3 3-3 3M8.500 11H12' stroke='white' stroke-width='1.600' fill='none'/></svg>">
+<link rel="stylesheet" href="manual.css">
+</head>
+<body>
+<div class="page">
+<nav aria-label="Contents">
+  <a class="home" href="https://capslockx.com/">CapsLockX</a>
+  <ol>
+    <li><a href="#start">Start</a></li>
+    <li><a href="#run">Four ways to run it</a></li>
+    <li><a href="#prompt">The prompt</a></li>
+    <li><a href="#names">Naming things</a></li>
+    <li><a href="#click">Click</a></li>
+    <li><a href="#text">Fill, type, read</a></li>
+    <li><a href="#wait">Wait and check</a></li>
+    <li><a href="#blocks">if and repeat</a></li>
+    <li><a href="#variables">Variables</a></li>
+    <li><a href="#keys">Keys and pointer</a></li>
+    <li><a href="#human">Like a hand</a></li>
+    <li><a href="#hud">When a person is there</a></li>
+    <li><a href="#fail">When a line fails</a></li>
+    <li><a href="#recipes">Recipes</a></li>
+    <li><a href="#windows">On Windows</a></li>
+    <li><a href="#all">All lines</a></li>
+  </ol>
+</nav>
+
+<main>
+<h1>The clx language</h1>
+<p class="lead">Tell your computer what to click, type and wait for, by the names you see on the screen. <code>clx-do</code> hands the lines to the CapsLockX that is running.</p>
+
+<h2 id="start">Start</h2>
+<p>Try it here first. The window in this page is made up, but the interpreter is the real one, compiled for the browser. Press <b>Run</b> and watch.</p>
+<pre class="run" data-out="ok">click button "Save"
+wait text "Saved *"
+print "ok"</pre>
+<p>On your own computer you need three things:</p>
+<ol>
+  <li>CapsLockX is running, on macOS or Windows.</li>
+  <li>In its preferences, <b>Let clx-do read the screen</b> is on. Without it, only <a href="#keys">keys and pointer</a> work.</li>
+  <li>A version that is new enough: a beta after 2.2.0-beta.7. If <code>clx-do --help</code> does not mention <code>click button</code>, yours is older.</li>
+</ol>
+<p>Then bring some app to the front and see what it has:</p>
+<div class="tabs">
+<pre data-tab="macOS">open -a 'Activity Monitor'
+clx-do 'wait app "Activity Monitor"' find</pre>
+<pre data-tab="Windows">start notepad
+clx-do "wait app 'Notepad'" find</pre>
+</div>
+<p class="note">No <code>clx-do</code> on your Mac? <code>clx do …</code> is the same program. A build from source has both.</p>
+
+<h2 id="run">Four ways to run it</h2>
+<table>
+<tr><th>Write</th><th>For</th></tr>
+<tr><td><code>clx-do 'line' 'line'</code></td><td>One or a few lines. Each argument is one line, so put it in quotes.</td></tr>
+<tr><td><code>clx-do -f tea.clx</code></td><td>A file. It is checked to the end before anything happens. Lines that start with <code>#</code> are comments.</td></tr>
+<tr><td><code>… | clx-do</code></td><td>Lines from another program, each done as it arrives.</td></tr>
+<tr><td><code>clx-do -i</code></td><td>A prompt, to try things out.</td></tr>
+</table>
+
+<h2 id="prompt">The prompt</h2>
+<p>At a prompt you write a line, see what it does, and write the next. A mistake costs only its line. This page has one, below the window: click into it and write <code>find</code>.</p>
+<pre class="repl" data-out='CheckBox "Show stars" on'>find checkbox
+click checkbox "Show stars"
+find checkbox</pre>
+<p><code>clx-do -i</code> is the same prompt in your terminal:</p>
+<pre>$ clx-do -i
+clx> :delay 3s
+clx> find button "Save"
+Button "Save"  at 543 58
+clx> click button "Save"
+ok
+clx> if text "Saved *"
+...> print "done"
+...> end
+done
+ok</pre>
+<p><b>Mind the front window.</b> Lines look at the window in front, and at a prompt that is your terminal. Write <code>:delay 3s</code> first. From then on you have three seconds after each Enter to bring the other window to the front.</p>
+<table>
+<tr><td><code>:delay 3s</code></td><td>Wait before each line. <code>:delay 0s</code> ends that.</td></tr>
+<tr><td><code>:cancel</code></td><td>Forget the open <code>if</code> or <code>repeat</code>.</td></tr>
+<tr><td><code>:help</code> <code>:quit</code></td><td>Help, and the end. Ctrl+D ends it too.</td></tr>
+</table>
+<p class="note">These four belong to the prompt. They do not work in a script.</p>
+
+<h2 id="names">Naming things</h2>
+<p><code>find</code> prints everything in the front window, written the way the other lines take it. What stands after the name, such as <code>descending</code> or <code>at 345 98</code>, does not belong to it.</p>
+<pre class="run" data-out='Button "Remove" #1'>find button
+find text "$ *"</pre>
+<table>
+<tr><td><code>button "Save"</code></td><td>A role and a name. Roles are as <code>find</code> prints them, in any case. Short forms: <code>btn</code>, <code>chkbox</code>, <code>txt</code>.</td></tr>
+<tr><td><code>"Save"</code></td><td>Any role.</td></tr>
+<tr><td><code>text "Saved *"</code></td><td><code>*</code> stands for any text. Otherwise the whole name has to match, with upper and lower case.</td></tr>
+<tr><td><code>button "Remove" #2</code></td><td>The second one, from top to bottom, then left to right.</td></tr>
+<tr><td><code>button "Remove" beside text "Assam"</code></td><td>The one in the same row.</td></tr>
+<tr><td><code>inputbox "Search"</code></td><td>Any text field, by its label, or by its placeholder if it has no label.</td></tr>
+</table>
+<p>Quotes can be <code>"double"</code> or <code>'single'</code>. Write <code>\*</code> for a star and <code>\"</code> for a quote.</p>
+
+<h2 id="click">Click</h2>
+<pre class="run">click button "Remove" beside text "Assam"
+assert not text "Assam"</pre>
+<p>If several things match, <code>click</code> does nothing and tells you so. This one is meant to fail:</p>
+<pre class="run" data-exit="1" data-err="5 elements match">click button "Remove"</pre>
+<p>Say which you mean:</p>
+<pre class="run">click first button "Remove"
+click last button "Remove"
+click all button "Remove"
+assert not button "Remove"</pre>
+<table>
+<tr><td><code>uniq</code></td><td>The only match. This is what you get if you say nothing.</td></tr>
+<tr><td><code>first</code> <code>last</code></td><td>One of several.</td></tr>
+<tr><td><code>all</code></td><td>Every one, once.</td></tr>
+<tr><td><code>5s</code> at the end</td><td>Click as soon as it is there and enabled, for at most that long.</td></tr>
+<tr><td><code>if exists</code> at the end</td><td>Skip the line if nothing matches. Several matches are still an error.</td></tr>
+<tr><td><code>r</code>, <code>x2</code></td><td>The right button, a double click.</td></tr>
+</table>
+<p>A dialog that may or may not be there:</p>
+<pre class="run">click button "Not now" if exists
+click button "Tips"
+click button "Not now" 3s
+assert not button "Not now"</pre>
+<p class="note">Success means that the click was made. To know what it did, <code>wait</code> for its effect.</p>
+
+<h2 id="text">Fill, type, read</h2>
+<p><code>fill</code> replaces what is in a field. <code>type … into</code> adds to it.</p>
+<pre class="run">fill inputbox "Note" with "Two cups"
+type ", no sugar" into inputbox "Note"
+assert inputbox "Note" value "Two cups, no sugar"</pre>
+<p>Both click the field, make sure that it has the focus, type, and then check that the text is in it. They never type into whatever happens to have the focus. A new line is <code>\n</code>, for fields with several lines.</p>
+<p>Password fields are refused:</p>
+<pre class="run" data-exit="1" data-err="is a password field">fill inputbox "Door code" with "1234"</pre>
+<p><code>read</code> puts what a thing holds into a <a href="#variables">variable</a>:</p>
+<pre class="run" data-out="Assam costs $ 3.20">read text "$ *" beside text "Assam" into $price
+print "Assam costs " $price</pre>
+
+<h2 id="wait">Wait and check</h2>
+<p>Programs need time. <code>wait</code> goes on as soon as its condition is true. The time at the end is only the limit, 5 seconds if you give none.</p>
+<pre class="run" data-out="Rooibos">fill inputbox "Search" with "o"
+wait text "* results" 3s
+find text</pre>
+<p><code>assert</code> looks once and ends the script if the condition is not true.</p>
+<table>
+<tr><th>Condition</th><th>True if</th></tr>
+<tr><td><code>button "Save"</code></td><td>it is there</td></tr>
+<tr><td><code>button "Save" enabled</code></td><td>it is in that state: <code>on</code> <code>off</code> <code>ascending</code> <code>descending</code> <code>enabled</code> <code>disabled</code> <code>focused</code> <code>value "text"</code></td></tr>
+<tr><td><code>app "Tea list"</code> <code>window "*today"</code></td><td>that is in front</td></tr>
+<tr><td><code>$name is "tea*"</code></td><td>the variable holds that. Not for <code>wait</code></td></tr>
+<tr><td><code>not …</code></td><td>the rest is not true</td></tr>
+</table>
+<p class="note"><code>w 300ms</code> is something else: it only pauses. Use <code>wait</code> where you can.</p>
+
+<h2 id="blocks">if and repeat</h2>
+<p>Look first, then act. This script can run twice without harm:</p>
+<pre class="run">if not checkbox "Show stars" on
+  click checkbox "Show stars"
+  wait checkbox "Show stars" on
+else
+  print "nothing to do"
+end</pre>
+<p>A header that sorts the list changes with each click. Click until it is right, but not for ever:</p>
+<pre class="run">wait button "Price"
+repeat 3 until button "Price" ascending
+  click button "Price"
+  w 300ms
+end</pre>
+<p><code>repeat 3</code> alone does it three times. With <code>until</code> it stops as soon as the condition is true, and fails if it never is.</p>
+
+<h2 id="variables">Variables</h2>
+<pre class="run" data-out="1 result">let $what = "Oolong"
+fill inputbox "Search" with $what
+wait text "* result"
+read text "* result" into $found
+print $found " for " $what</pre>
+<p>A variable can stand wherever a quoted text can, also as a name. Texts one after the other become one. Inside quotes, <code>"$what"</code> is just that text.</p>
+<p>Give a value from outside:</p>
+<pre>clx-do --let what=Oolong -f search.clx</pre>
+<p class="note">Your shell has <code>$what</code> too. Put a line with a variable in single quotes, or in a file.</p>
+
+<h2 id="keys">Keys and pointer</h2>
+<p>These do not look at the window. They act where the focus or the pointer is, so prefer the lines above.</p>
+<pre class="run">m 145 58
+click
+k "tea"
+k backspace
+k c-a
+w 200ms</pre>
+<table>
+<tr><td><code>k enter</code> <code>k c-s-t</code></td><td>A key or a combo: <code>c</code> Ctrl, <code>s</code> Shift, <code>a</code> Alt, <code>w</code> Cmd or Win.</td></tr>
+<tr><td><code>k "text"</code></td><td>Type where the focus is.</td></tr>
+<tr><td><code>m 400 300</code> <code>m +10 -5</code></td><td>Move the pointer, to a point or by a distance.</td></tr>
+<tr><td><code>click</code> <code>click r x2</code></td><td>Click where the pointer is.</td></tr>
+<tr><td><code>scroll down 3</code></td><td>Also <code>up</code>, <code>left</code>, <code>right</code>.</td></tr>
+<tr><td><code>drag 10 20 -&gt; 300 20</code></td><td>Press, move, release.</td></tr>
+<tr><td><code>md</code> <code>mu</code></td><td>Button down and up, with some <code>m</code> in between.</td></tr>
+<tr><td><code>? pos</code> <code>? ping</code></td><td>Where the pointer is, and which clx runs.</td></tr>
+<tr><td><code>? tree</code> <code>? ocr</code></td><td>What <code>find</code> reads, and the texts seen on the screen, as JSON for other programs.</td></tr>
+</table>
+
+<h2 id="human">Like a hand</h2>
+<p>With <code>mode=human</code> the pointer walks, and keys come one by one, unevenly. It counts for this script only.</p>
+<pre class="run">mode=human
+click checkbox "Show stars"
+fill inputbox "Note" with "One pot"</pre>
+<p>For a whole script from outside: <code>clx-do --mode human -f tea.clx</code>. The opposite is <code>mode=god</code>, without any pause.</p>
+<p class="note">The page only suggests the movement. The real one follows recorded movements of a hand.</p>
+
+<h2 id="hud">When a person is there</h2>
+<p>A script that clicks and types gets in the way of whoever sits at the computer. This counts 3, 2, 1, keeps a “hands off” panel on the screen until the command ends, and then says that you can type again:</p>
+<pre>clx-do --hud "sorting the list" -- ./test.sh
+clx-do --hud "sorting the list" -f sort.clx</pre>
+<p>The panel takes no focus and lets clicks through. The exit status is that of the command.</p>
+
+<h2 id="fail">When a line fails</h2>
+<p>The message says which line, why, and what is there instead:</p>
+<pre class="run" data-exit="1" data-err="similar">click button "remove" #1</pre>
+<p>After a line about an element fails, the script ends, because what follows was written for a window that is not there. If your script has only keys and pointer lines, the next line is still done.</p>
+<p>In a file, a mistake in the writing is found before anything happens:</p>
+<pre class="run" data-exit="64" data-err="line 2">click button "Save"
+clik button "Tips"</pre>
+<table>
+<tr><th>Exit status</th><th>Meaning</th></tr>
+<tr><td>0</td><td>All done</td></tr>
+<tr><td>1</td><td>Something failed</td></tr>
+<tr><td>2</td><td>CapsLockX is not running</td></tr>
+<tr><td>3</td><td>The time or the tries ran out</td></tr>
+<tr><td>64</td><td>Not written correctly</td></tr>
+</table>
+<p>So a shell can decide:</p>
+<pre>clx-do 'wait text "Saved *" 10s' || echo "failed with $?"</pre>
+
+<h2 id="recipes">Recipes</h2>
+<h3>Save, and be sure</h3>
+<pre class="run">wait app "Tea list"
+click button "Save" 5s
+wait button "Save" disabled 1s
+wait text "Saved * teas" 10s</pre>
+<h3>Remove the dearest tea</h3>
+<pre class="run" data-out="removed $ 6.80">repeat 3 until button "Price" descending
+  click button "Price"
+  w 300ms
+end
+read text "$ *" #1 into $price
+click button "Remove" beside text $price
+wait not text $price
+print "removed " $price</pre>
+<h3>Search, and take the result along</h3>
+<pre class="run">fill inputbox "Search" with "Earl"
+wait text "1 result"
+read text "$ *" into $price
+fill inputbox "Search" with ""
+wait text "5 teas"
+fill inputbox "Note" with $price
+type " for Earl Grey" into inputbox "Note"</pre>
+<h3>Stop with your own words</h3>
+<pre class="run" data-exit="1" data-err="no green tea today">if not text "Matcha"
+  fail "no green tea today"
+end</pre>
+
+<h2 id="windows">On Windows</h2>
+<ul>
+  <li>Write a line in double quotes, and the names in it in single ones: <code>clx-do "click button 'Save'"</code>. PowerShell drops double quotes within an argument.</li>
+  <li>A program that runs as administrator can be read and clicked only if CapsLockX and <code>clx-do</code> run as administrator too.</li>
+  <li>The buttons that close, enlarge or hide the window have their own role: <code>click windowbutton "Close"</code>. So <code>click all button "Close"</code> does not close the window.</li>
+  <li>After <code>--hud "text" --</code> comes a program, not a script file: <code>-- powershell -File test.ps1</code>.</li>
+</ul>
+
+<h2 id="all">All lines</h2>
+<pre class="all">find [ELEMENT]
+click [uniq|first|last|all] ELEMENT [r] [x2] [5s] [if exists]
+fill [which] inputbox "label" with "text" [5s] [if exists]
+type "text" into [which] inputbox "label" [5s] [if exists]
+read ELEMENT into $name [5s]
+wait [not] CONDITION [10s]
+assert [not] CONDITION
+if [not] CONDITION … else … end
+repeat 3 [until CONDITION] … end
+let $name = "text" $other
+print "text"        fail "text"
+k KEY    k "text"   m X Y    click    drag X Y -&gt; X Y    scroll down 3
+md    mu    w 100ms    ? tree    ? ocr    ? pos    ? ping
+mode=human    cfg mode=human</pre>
+<p>ELEMENT is <code>[role] "name" [#n] [beside ELEMENT]</code>. <code>clx-do --help</code> tells the same for the version that you have. How it works inside is in the <a href="https://github.com/snolab/CapsLockX/blob/main/docs/dev/clx-do.md">notes for developers</a>.</p>
+<p class="note">Looking for a way to bind keys? That is a different language, still a draft: <a href="https://capslockx.com/lab/clx-lang/">the <code>.clx</code> binding language</a>.</p>
+</main>
+
+<aside id="bench" aria-label="Try it">
+  <div class="desk" id="desk" role="img" aria-label="A made-up window called Tea list. The prompt below works on it."></div>
+  <div class="term">
+    <div id="said" role="log" aria-live="polite" tabindex="0" aria-label="Answers"></div>
+    <form id="ask"><label for="line" id="mark">clx&gt;</label><input id="line" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="find"></form>
+  </div>
+  <p class="bar"><button type="button" id="reset">Start over</button><span id="hint">Nothing here touches your computer.</span></p>
+</aside>
+</div>
+<script src="desk.js"></script>
+<script src="manual.js"></script>
+</body>
+</html>
