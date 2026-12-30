@@ -480,8 +480,8 @@ fn window() -> Option<(i32, u32)> {
     if pid == std::process::id() as i32 {
         return None;
     }
-    // The app in use can be without a window. Then this is the one with the window on top, and
-    // it says no. A busy app that gives no answer in time is not a no.
+    // If the system does not tell which app is in use, this is the one with the window on top,
+    // and it can say no. A busy app that gives no answer in time is not a no.
     let in_use = ax::attribute(&app, "AXFrontmost").and_then(|it| it.downcast::<CFBoolean>());
     if in_use.is_some_and(|it| !bool::from(it)) {
         return None;

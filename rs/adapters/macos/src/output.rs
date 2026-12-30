@@ -12,7 +12,8 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
 use capslockx_core::access::Access;
-use capslockx_core::platform::{Area, ArrangeMode, Front, MouseButton, Scene};
+use capslockx_core::hit::Hit;
+use capslockx_core::platform::{no_key_gives, Area, ArrangeMode, Front, MouseButton, Scene};
 use capslockx_core::{KeyCode, Platform};
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -20,6 +21,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::key_map::keycode_to_cg_keycode;
+use crate::layout::{self, Stroke};
 
 // ── Window cycle state ──────────────────────────────────────────────────────
 // Snapshot the pid list on first press, then walk through it on subsequent
@@ -381,6 +383,40 @@ pub(crate) fn restart_cycle() {
     DESKTOP_SWITCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     *WINDOW_LIST_CACHE.lock().unwrap() = None;
     *CYCLE.lock().unwrap() = None;
+}
+
+struct Press {
+    button: u32,
+    at: CGPoint,
+    when: Instant,
+    nth: i64,
+}
+
+static LAST_PRESS: Mutex<Option<Press>> = Mutex::new(None);
+
+/// The how manyth click in a row at one place this is. Without it no program takes two clicks
+/// for a double click.
+fn clicks(button: u32, pressed: bool, at: CGPoint) -> i64 {
+    /// So many points a hand can move between them.
+    const NEAR: f64 = 5.0;
+    let mut last = LAST_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let same = last.as_ref().filter(|it| it.button == button);
+    if !pressed {
+        return same.map_or(1, |it| it.nth);
+    }
+    let in_a_row = same.filter(|it| {
+        it.when.elapsed().as_secs_f64() < objc2_app_kit::NSEvent::doubleClickInterval()
+            && (it.at.x - at.x).abs() < NEAR
+            && (it.at.y - at.y).abs() < NEAR
+    });
+    let nth = in_a_row.map_or(1, |it| it.nth + 1);
+    *last = Some(Press {
+        button,
+        at,
+        when: Instant::now(),
+        nth,
+    });
+    nth
 }
 
 /// Focus this window of a program.
@@ -1510,13 +1546,26 @@ pub fn release_held_buttons() {
     }
 }
 
-/// The modifiers that were held when a combo went down.
-static REALLY_HELD: Mutex<CGEventFlags> = Mutex::new(CGEventFlags::CGEventFlagNull);
+/// The combo that is down, and the modifiers that were held before. Nothing overlaps one.
+static COMBO: Mutex<Option<(Stroke, CGEventFlags)>> = Mutex::new(None);
 
 fn flags_of(mods: &[KeyCode]) -> CGEventFlags {
     mods.iter().fold(CGEventFlags::CGEventFlagNull, |flags, m| {
         flags | modifier_flag(*m)
     })
+}
+
+/// How to send `key` while `held` is held. One that is named after a character is wherever the
+/// keyboard layout has it.
+fn stroke(key: KeyCode, held: CGEventFlags) -> Option<Stroke> {
+    match key.character() {
+        Some(c) => layout::find(c, held),
+        None => keycode_to_cg_keycode(key).map(|code| Stroke {
+            code,
+            flags: held,
+            keyboard: None,
+        }),
+    }
 }
 
 impl MacPlatform {
@@ -1541,10 +1590,22 @@ impl MacPlatform {
 
     /// A key event that carries a character instead of a key position.
     fn char_event(ch: char, down: bool) {
-        let Ok(event) = CGEvent::new_keyboard_event(Self::source(), 0, down) else {
+        Self::text_event(0, Some(ch), down);
+    }
+
+    /// The same for what a script types. Browsers ignore a new line that comes as a character.
+    fn typed_event(ch: char, down: bool) {
+        match (ch, keycode_to_cg_keycode(KeyCode::Enter)) {
+            ('\n', Some(enter)) => Self::text_event(enter, None, down),
+            _ => Self::char_event(ch, down),
+        }
+    }
+
+    fn text_event(cg_key: u16, ch: Option<char>, down: bool) {
+        let Ok(event) = CGEvent::new_keyboard_event(Self::source(), cg_key, down) else {
             return;
         };
-        if down {
+        if let Some(ch) = ch.filter(|_| down) {
             let mut buffer = [0u16; 2];
             let utf16 = ch.encode_utf16(&mut buffer);
             unsafe {
@@ -1580,43 +1641,49 @@ impl MacPlatform {
     /// don't leak into the OS's persistent modifier state. Without this reset,
     /// subsequent user keystrokes can be incorrectly interpreted as Shift+key.
     pub(crate) fn tap_with_flags(cg_key: u16, flags: CGEventFlags) {
-        let real_flags = Self::down_with_flags(cg_key, flags);
-        Self::up_with_flags(cg_key, flags, real_flags);
+        Self::tap_stroke(Stroke {
+            code: cg_key,
+            flags,
+            keyboard: None,
+        });
     }
 
-    /// Returns the modifiers that are really held, for [`Self::up_with_flags`].
-    fn down_with_flags(cg_key: u16, flags: CGEventFlags) -> CGEventFlags {
+    fn tap_stroke(key: Stroke) {
+        let real_flags = Self::stroke_down(key);
+        Self::stroke_up(key, real_flags);
+    }
+
+    /// Returns the modifiers that are really held, for [`Self::stroke_up`].
+    fn stroke_down(key: Stroke) -> CGEventFlags {
         // Before the tap, because after it macOS can count the flags of the tap as held.
         let real_flags = Self::physical_mod_flags();
-        let source = Self::source();
-        if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, true) {
-            event.set_flags(flags);
-            Self::tag(&event);
-            event.post(CGEventTapLocation::HID);
-        }
+        Self::key_event(key, true, key.flags);
         real_flags
     }
 
-    fn up_with_flags(cg_key: u16, flags: CGEventFlags, real_flags: CGEventFlags) {
-        let source = Self::source();
-        if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
-            event.set_flags(flags);
-            Self::tag(&event);
-            event.post(CGEventTapLocation::HID);
-        }
+    fn stroke_up(key: Stroke, real_flags: CGEventFlags) {
+        Self::key_event(key, false, key.flags);
         // Reset modifier state to match the user's actual physical modifier
         // keys. We post one more key-up of the same key (a no-op since the key
         // is already up) carrying the real physical modifier flags. macOS uses
         // each event's flags to update its persistent modifier state, so this
         // clears any leaked synthetic modifiers.
-        if real_flags != flags {
-            let source = Self::source();
-            if let Ok(event) = CGEvent::new_keyboard_event(source, cg_key, false) {
-                event.set_flags(real_flags);
-                Self::tag(&event);
-                event.post(CGEventTapLocation::HID);
-            }
+        if real_flags != key.flags {
+            Self::key_event(key, false, real_flags);
         }
+    }
+
+    fn key_event(key: Stroke, down: bool, flags: CGEventFlags) {
+        let Ok(event) = CGEvent::new_keyboard_event(Self::source(), key.code, down) else {
+            return;
+        };
+        event.set_flags(flags);
+        // Programs ask the event for it, and where the symbols are depends on it.
+        if let Some(keyboard) = key.keyboard {
+            event.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE, keyboard);
+        }
+        Self::tag(&event);
+        event.post(CGEventTapLocation::HID);
     }
 
     /// Tap a modifier by itself. Apps and input methods see only the flags
@@ -1768,32 +1835,53 @@ impl Platform for MacPlatform {
 
     /// Tap a key with multiple modifiers — all flags set on the CGEvent itself.
     fn key_tap_with_mods(&self, key: KeyCode, mods: &[KeyCode], n: i32) {
-        if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            let held = flags_of(mods);
-            for _ in 0..n.clamp(0, 128) {
-                if key.is_modifier() {
-                    Self::tap_modifier(cg_key, held, modifier_flag(key));
-                } else {
-                    Self::tap_with_flags(cg_key, held);
-                }
+        let Some(stroke) = stroke(key, flags_of(mods)) else {
+            return;
+        };
+        for _ in 0..n.clamp(0, 128) {
+            if key == KeyCode::CapsLock {
+                // An event does not switch it, see `key_down`.
+                crate::capslock_remap::toggle_caps_state();
+            } else if key.is_modifier() {
+                Self::tap_modifier(stroke.code, stroke.flags, modifier_flag(key));
+            } else {
+                Self::tap_stroke(stroke);
             }
         }
+    }
+
+    fn can_tap(&self, key: KeyCode, mods: &[KeyCode]) -> Result<(), String> {
+        let why = match key {
+            KeyCode::Insert => "a Mac has no Insert key",
+            KeyCode::CapsLock if !mods.is_empty() => "CapsLock works only alone on a Mac",
+            KeyCode::CapsLock if crate::capslock_remap::get_caps_state().is_none() => {
+                "macOS does not let clx switch CapsLock"
+            }
+            _ => {
+                let missing = key.character();
+                let missing = missing.filter(|c| layout::find(*c, flags_of(mods)).is_none());
+                let why = missing.map(|c| no_key_gives(c, !mods.is_empty(), true));
+                return why.map_or(Ok(()), Err);
+            }
+        };
+        Err(format!("not_supported: {why}"))
     }
 
     fn combo_down(&self, key: KeyCode, mods: &[KeyCode]) {
-        match keycode_to_cg_keycode(key) {
-            Some(cg_key) if !key.is_modifier() => {
-                let real = Self::down_with_flags(cg_key, flags_of(mods));
-                *REALLY_HELD.lock().unwrap_or_else(|e| e.into_inner()) = real;
-            }
-            _ => self.key_tap_with_mods(key, mods, 1),
+        // For these it makes no difference how long they are down.
+        if key.is_modifier() || key == KeyCode::CapsLock {
+            self.key_tap_with_mods(key, mods, 1);
+        } else if let Some(stroke) = stroke(key, flags_of(mods)) {
+            let real = Self::stroke_down(stroke);
+            *COMBO.lock().unwrap_or_else(|e| e.into_inner()) = Some((stroke, real));
         }
     }
 
-    fn combo_up(&self, key: KeyCode, mods: &[KeyCode]) {
-        if let Some(cg_key) = keycode_to_cg_keycode(key).filter(|_| !key.is_modifier()) {
-            let real = *REALLY_HELD.lock().unwrap_or_else(|e| e.into_inner());
-            Self::up_with_flags(cg_key, flags_of(mods), real);
+    fn combo_up(&self, _: KeyCode, _: &[KeyCode]) {
+        // What went down, also if the layout has changed since.
+        let combo = COMBO.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((stroke, real)) = combo {
+            Self::stroke_up(stroke, real);
         }
     }
 
@@ -1801,14 +1889,14 @@ impl Platform for MacPlatform {
         // Of several code points only the last one stays down.
         let last = one.char_indices().last().map_or(0, |(at, _)| at);
         self.type_text(&one[..last]);
-        one[last..].chars().for_each(|c| Self::char_event(c, true));
+        one[last..].chars().for_each(|c| Self::typed_event(c, true));
     }
 
     fn text_up(&self, one: &str) {
         one.chars()
             .last()
             .into_iter()
-            .for_each(|c| Self::char_event(c, false));
+            .for_each(|c| Self::typed_event(c, false));
     }
 
     /// Type a Unicode string by setting the string directly on CGEvents.
@@ -1828,9 +1916,7 @@ impl Platform for MacPlatform {
 
     /// Cmd+key on macOS (Command, not Control).
     fn key_tap_cmd_or_ctrl(&self, key: KeyCode) {
-        if let Some(cg_key) = keycode_to_cg_keycode(key) {
-            Self::tap_with_flags(cg_key, CGEventFlags::CGEventFlagCommand);
-        }
+        self.key_tap_with_mods(key, &[KeyCode::LWin], 1);
     }
 
     /// Modifier+key repeated n times with flags on each event.
@@ -1937,16 +2023,42 @@ impl Platform for MacPlatform {
         crate::sign::frame(area);
     }
 
-    fn show_note(&self, text: &str) {
-        crate::sign::note(text);
+    fn show_note(&self, text: &str, time: std::time::Duration) -> Result<(), String> {
+        crate::sign::note(text, time);
+        Ok(())
     }
 
     fn introduce_agents(&self, may_close: bool) {
         crate::agents::introduce(may_close);
     }
 
-    fn read_tree(&self) -> Result<String, String> {
-        crate::screen_read::tree()
+    fn read_tree(&self, beyond: bool) -> Result<String, String> {
+        crate::tree::tree(beyond)
+    }
+
+    fn hit(&self, id: &str, x: i32, y: i32) -> Result<Hit, String> {
+        crate::tree::hit(id, (x.into(), y.into()))
+    }
+
+    fn reveal(&self, id: &str) -> Result<(), String> {
+        crate::tree::reveal(id)
+    }
+
+    fn pick(&self, id: &str) -> Result<(), String> {
+        crate::tree::pick(id)
+    }
+
+    fn windows(&self) -> Result<Vec<Front>, String> {
+        crate::programs::windows()
+    }
+
+    fn bring_to_front(&self, window: &Front) -> Result<(), String> {
+        crate::programs::bring_to_front(window);
+        Ok(())
+    }
+
+    fn open_app(&self, name: &str) -> Result<Box<dyn Fn() -> bool>, String> {
+        crate::programs::open(name)
     }
 
     /// Text goes out as characters, not as keys.
@@ -1986,6 +2098,10 @@ impl Platform for MacPlatform {
         }
     }
 
+    fn ready_to_press(&self) {
+        *LAST_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn mouse_button(&self, button: MouseButton, pressed: bool) {
         let source = Self::source();
         // Get current position.
@@ -2005,7 +2121,9 @@ impl Platform for MacPlatform {
         };
 
         let bit = 1 << cg_button(button) as u8;
+        let nth = clicks(cg_button(button) as u32, pressed, loc);
         if let Ok(event) = CGEvent::new_mouse_event(source, event_type, loc, cg_button(button)) {
+            event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, nth);
             // Marked as held before it is, and until it no longer is.
             if pressed {
                 HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
@@ -2319,24 +2437,15 @@ impl Platform for MacPlatform {
     }
 
     fn close_tab(&self) {
-        // Cmd+W
-        if let Some(cg_key) = keycode_to_cg_keycode(KeyCode::W) {
-            Self::tap_with_flags(cg_key, CGEventFlags::CGEventFlagCommand);
-        }
+        self.key_tap_cmd_or_ctrl(KeyCode::W);
     }
 
     fn close_window(&self) {
-        // Cmd+W
-        if let Some(cg_key) = keycode_to_cg_keycode(KeyCode::W) {
-            Self::tap_with_flags(cg_key, CGEventFlags::CGEventFlagCommand);
-        }
+        self.key_tap_cmd_or_ctrl(KeyCode::W);
     }
 
     fn kill_window(&self) {
-        // Cmd+Q
-        if let Some(cg_key) = keycode_to_cg_keycode(KeyCode::Q) {
-            Self::tap_with_flags(cg_key, CGEventFlags::CGEventFlagCommand);
-        }
+        self.key_tap_cmd_or_ctrl(KeyCode::Q);
     }
 
     fn start_aec_mic(&self) -> Option<Box<dyn capslockx_core::platform::SystemAudioStream>> {

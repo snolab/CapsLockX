@@ -23,9 +23,10 @@ pub(crate) const BAD_LINE: i32 = USAGE;
 /// The exit status of a script that ended so.
 pub(crate) fn status_of(stop: &Stop) -> i32 {
     match stop {
-        Stop::Failed | Stop::Lost(_) => FAILED,
+        Stop::Failed | Stop::Lost(_) | Stop::Missed(_) => FAILED,
         Stop::BadLine => BAD_LINE,
         Stop::RanOut => RAN_OUT,
+        Stop::Forgiven => OK,
     }
 }
 
@@ -43,6 +44,8 @@ fn as_called(text: &str, prog: &str) -> String {
 const HELP: &str = include_str!("help.txt");
 /// For an agent: how to work with this, short, in the form that agents keep such guides.
 const SKILL: &str = include_str!("skill.md");
+/// The page that defines the language.
+const LANGUAGE: &str = include_str!("../../../docs/clx-lang/language.md");
 
 /// cmd knows only double quotes, and Windows PowerShell drops them within an argument.
 #[cfg(windows)]
@@ -66,7 +69,7 @@ OPERATE THIS COMPUTER BY A SCRIPT OR AN AGENT:
                                    On Linux it cannot see the screen or go to a point yet
   clx-do '? caps'                  what works here, and what is allowed now
   clx-do --json -                  one line in, one JSON result out, for programs
-  clx-do --help                    the whole language
+  clx-do --help                    the lines, and all of these ways to call it
   It is off at first. To let programs do that, put {\"clx_do_act\": true} into the file
   ~/.config/CapsLockX/config.json"
 } else {
@@ -81,7 +84,8 @@ OPERATE THIS COMPUTER BY A SCRIPT OR AN AGENT, by the names of what is on the sc
   clx-do \"? caps\"                  what works here, and what is allowed now
   clx-do --json -                  one line in, one JSON result out, for programs
   clx-do --skill                   a short guide to give to your agent
-  clx-do --help                    the whole language
+  clx-do --help                    the lines, and all of these ways to call it
+  clx-do --language                the whole language, on one page
   You decide what programs may do that way: Preferences, \"Let clx-do …\". All of it is off
   at first."
     )
@@ -107,7 +111,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         match json {
             true => {
                 let refusal = Refusal::new(Code::BadLine, why);
-                let _ = writeln!(io::stdout(), "{}", answers::refused(None, &refusal));
+                let _ = writeln!(io::stdout(), "{}", answers::refused(0, &refusal));
             }
             false => eprintln!("{prog}: {why}"),
         }
@@ -117,7 +121,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         match json {
             true => {
                 let refusal = Refusal::new(Code::Failed, why);
-                let _ = writeln!(io::stdout(), "{}", answers::refused(None, &refusal));
+                let _ = writeln!(io::stdout(), "{}", answers::refused(0, &refusal));
             }
             false => eprintln!("{prog}: {why}"),
         }
@@ -128,6 +132,10 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         Err(why) => return misused(why),
     };
     let source = match args {
+        // It says that nothing is done.
+        [flag, ..] if start.check && ["--hud", "-i", "--listen"].contains(&flag.as_str()) => {
+            return misused(format!("`--check` is for a script, and not for `{flag}`"));
+        }
         [flag, rest @ ..] if flag == "--hud" => {
             let before = &given[..given.len() - args.len()];
             return match under_hud(prog, before, rest) {
@@ -174,6 +182,10 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
             let _ = write!(io::stdout(), "{}", guide(prog));
             return OK;
         }
+        [flag] if flag == "--language" => {
+            let _ = write!(io::stdout(), "{}", as_called(LANGUAGE, prog));
+            return OK;
+        }
         [flag] if flag == "-V" || flag == "--version" => {
             let _ = writeln!(io::stdout(), "clx-do {}", env!("CARGO_PKG_VERSION"));
             return OK;
@@ -198,7 +210,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
             let why = match (flag.as_str(), json) {
                 ("-i", true) => "`-i` is for people; for a program it is `--json -`".into(),
                 ("--once", _) => "it is `clx-do --listen --once`".into(),
-                ("-i" | "-f" | "-" | "--skill" | "-V" | "--version", _) => {
+                ("-i" | "-f" | "-" | "--skill" | "--language" | "-V" | "--version", _) => {
                     format!("`{flag}` does not fit with what follows")
                 }
                 _ => format!("there is no `{flag}`"),
@@ -207,7 +219,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         }
         [first, ..] if first == "cfg" => Source::whole(args.join(" ").as_bytes(), &start.variables),
         // `click` alone would click wherever the pointer is.
-        [first, second, ..] if first == "click" && !is_line(second) => {
+        [first, second, ..] if is_one_line(first, second) => {
             let line = match cfg!(windows) {
                 true => "\"click button 'Save'\"",
                 false => "'click button \"Save\"'",
@@ -235,6 +247,18 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
     };
     let (out, err) = (&mut io::stdout(), &mut io::stderr());
     let source = match source {
+        // Read as a whole, because nothing is done before that.
+        Ok(Source::Stream(mut input)) if start.check => {
+            let mut text = Vec::new();
+            if let Err(e) = input.read_to_end(&mut text) {
+                return failed(e.to_string());
+            }
+            Source::whole(&as_utf8(text), &start.variables)
+        }
+        source => source,
+    };
+    let source = match source {
+        Ok(_) if start.check => return OK,
         Ok(source) => source,
         Err(mistake) => {
             let _ = match json {
@@ -251,7 +275,7 @@ pub fn cli(prog: &str, given: &[String]) -> i32 {
         }
         (Ok(stream), false) => converse(stream, start, source, out, err, prog),
         (Err(refusal), true) => {
-            let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+            let _ = writeln!(out, "{}", answers::refused(0, &refusal));
             unreached(&refusal)
         }
         (Err(refusal), false) => {
@@ -317,7 +341,7 @@ fn listen(prog: &str, listener: &Listener) -> i32 {
     let refused = |refusal: &Refusal, status: i32| {
         match listener.json {
             true => {
-                let _ = writeln!(io::stdout(), "{}", answers::refused(None, refusal));
+                let _ = writeln!(io::stdout(), "{}", answers::refused(0, refusal));
             }
             false => eprintln!("{prog}: {}", refusal.why),
         }
@@ -403,15 +427,19 @@ fn at_a_prompt(prog: &str, start: Start) -> i32 {
 pub(crate) struct Start {
     pub mode: Option<String>,
     pub variables: Variables,
+    /// Only whether every line is right.
+    pub check: bool,
 }
 
 /// `--mode human --kbd=laptop --mousemode trackpad` in front, also `--speed`,
-/// `--let name=value` and `--json`.
+/// `--let name=value`, `--json` and `--check`.
 fn flags(mut args: &[String]) -> Result<(Start, &[String]), String> {
     let mut found = Vec::new();
     let mut variables = Variables::new();
+    let mut check = false;
     while let Some(flag) = args.first().and_then(|a| a.strip_prefix("--")) {
-        if flag == "json" {
+        if ["json", "check"].contains(&flag) {
+            check |= flag == "check";
             args = &args[1..];
             continue;
         }
@@ -437,6 +465,7 @@ fn flags(mut args: &[String]) -> Result<(Start, &[String]), String> {
     let start = Start {
         mode: settings(&found.join(" ")).transpose()?,
         variables,
+        check,
     };
     Ok((start, args))
 }
@@ -486,10 +515,12 @@ fn under_hud(prog: &str, before: &[String], args: &[String]) -> Result<i32, Hud>
     status.map_err(Hud::Failed)
 }
 
-/// An argument that can stand for itself, and is not the rest of a `click`.
-fn is_line(argument: &str) -> bool {
-    argument.contains(char::is_whitespace)
-        || ["click", "dbl", "md", "mu", "commit", "end", "else", "find"].contains(&argument)
+/// Somebody has forgotten the quotes around a line, so the shell made several arguments of it.
+pub(crate) fn is_one_line(first: &str, second: &str) -> bool {
+    let is_word = |it: &str| !it.is_empty() && it.chars().all(char::is_alphabetic);
+    let alone = ["click", "dbl", "md", "mu", "commit", "end", "else", "find"];
+    let is_line = second.contains(char::is_whitespace) || alone.contains(&second);
+    !is_line && (first == "click" || is_word(first) && is_word(second))
 }
 
 pub(crate) enum Source {
@@ -502,12 +533,15 @@ pub(crate) enum Source {
 impl Source {
     pub(crate) fn whole(text: &[u8], known: &Variables) -> Result<Self, Mistake> {
         let mut parser = Parser::knowing(known);
-        parser.picky = true;
         let mut steps = Vec::new();
-        for line in text.split_inclusive(|b| *b == b'\n') {
+        let lines = || text.split_inclusive(|b| *b == b'\n');
+        for line in lines() {
             steps.extend(parser.feed(line)?);
         }
         parser.finish()?;
+        // Within quotes a variable is none, also one that comes only further down.
+        let mut again = parser.again();
+        lines().try_for_each(|line| again.feed(line).map(drop))?;
         Ok(Source::Whole(steps))
     }
 }
@@ -556,10 +590,7 @@ pub(crate) fn converse<S: Conn>(
         Err(e) => Err(Stop::Lost(e)),
     };
     let ended = ready.and_then(|()| match source {
-        Source::Whole(steps) => {
-            run.strict = true;
-            run.steps(&steps)
-        }
+        Source::Whole(steps) => run.steps(&steps),
         Source::Stream(mut input) => stream_steps(&mut run, &mut *input, &mut status),
     });
     let ended = ended.and_then(|()| Ok(run.out.flush()?));
@@ -590,7 +621,7 @@ pub(crate) fn answer<S: Conn>(
 ) -> i32 {
     let lost = |out: &mut dyn Write, e: io::Error| {
         let refusal = Refusal::new(Code::Lost, format!("the connection to clx ended: {e}"));
-        let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+        let _ = writeln!(out, "{}", answers::refused(0, &refusal));
         FAILED
     };
     let link = match Link::new(stream) {
@@ -602,7 +633,7 @@ pub(crate) fn answer<S: Conn>(
     run.variables = start.variables;
     match start.mode.map(|mode| run.set_mode(&mode)).transpose() {
         Ok(Some(Err(refusal))) => {
-            let _ = writeln!(out, "{}", answers::refused(None, &refusal));
+            let _ = writeln!(out, "{}", answers::refused(0, &refusal));
             return FAILED;
         }
         Ok(_) => {}

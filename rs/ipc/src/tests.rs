@@ -27,7 +27,7 @@ fn mock(line: &str) -> Result<Option<String>, String> {
     match line {
         "? ping" => Ok(Some("pong".into())),
         "two" => Ok(Some("a\nb".into())),
-        "bad" => Err("no such thing".into()),
+        "bad" | "k f9" => Err("no such thing".into()),
         _ => Ok(None),
     }
 }
@@ -179,7 +179,7 @@ mod prompt {
         let session = |_| {
             let (mut dead, mut mode) = (false, "normal".to_owned());
             move |line: &str| {
-                dead |= line == "k bad";
+                dead |= line == "k f9";
                 if let Some(new) = line.strip_prefix("mode=") {
                     mode = new.into();
                 }
@@ -204,7 +204,7 @@ mod prompt {
 
     #[test]
     fn a_prompt_goes_on_after_a_mistake() {
-        let lines = ["mode=human", "k bad", "clik", "", "? mode", "k a", ":quit"];
+        let lines = ["mode=human", "k f9", "clik", "", "? mode", "k a", ":quit"];
         let (heard, out, err) = at_the_prompt(&lines);
         use Heard::*;
         assert_eq!(heard, [Done, Failed, Failed, Done, Done, Done, Quit]);
@@ -256,9 +256,9 @@ mod unix {
     #[test]
     fn answers_print_and_errors_fail() {
         let endpoint = start();
-        let (ok, out, err) = talk(unix::connect(&endpoint).unwrap(), "? ping\nbad\ntwo\n");
+        let (ok, out, err) = talk(unix::connect(&endpoint).unwrap(), "? ping\nk f9\n? ping\n");
         assert!(!ok);
-        assert_eq!(out, "pong\na b\n");
+        assert_eq!(out, "pong\n");
         assert_eq!(err, "t: line 2: no such thing\n");
     }
 
@@ -289,12 +289,12 @@ mod unix {
         let endpoint = Endpoint::at(scratch("s"));
         serve_at(&endpoint, |_| {
             |line: &str| {
-                assert_ne!(line, "die");
+                assert_ne!(line, "k f12");
                 Ok(None)
             }
         })
         .unwrap();
-        let (ok, _, err) = talk(unix::connect(&endpoint).unwrap(), "a\ndie\nb\n");
+        let (ok, _, err) = talk(unix::connect(&endpoint).unwrap(), "k a\nk f12\nk b\n");
         assert!(!ok);
         assert!(err.contains("after 1 answered"), "{err}");
     }
@@ -310,7 +310,7 @@ mod unix {
     fn the_newest_server_takes_over_and_the_socket_is_private() {
         let endpoint = start();
         serve_at(&endpoint, |_| |_: &str| Ok(Some("second".into()))).unwrap();
-        let (_, out, _) = talk(unix::connect(&endpoint).unwrap(), "x\n");
+        let (_, out, _) = talk(unix::connect(&endpoint).unwrap(), "? ping\n");
         assert_eq!(out, "second\n");
         let mode = std::fs::metadata(&endpoint.path)
             .unwrap()
@@ -363,8 +363,15 @@ mod unix {
     }
 }
 
+mod acting;
+mod beyond;
 mod calls;
+mod careful;
+mod last_look;
+mod lists;
+mod meant;
 mod programs;
+mod scrolling;
 
 /// Scripts against a window that is made up here.
 mod scripts {
@@ -385,16 +392,46 @@ mod scripts {
     /// It begins as one, and that is all that `capture` looks at.
     pub const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nand so on";
 
+    type OnReveal = fn(&mut Vec<Item>, &str) -> Result<(), String>;
+    type OnHit = fn(&[Item], &str, i64, i64) -> Option<&'static str>;
+    /// Said by `on_hit`: only what the element is in gets the click.
+    pub const AROUND: &str = "around";
+    /// The page has made it anew since the last look.
+    pub const GONE: &str = "gone";
+
     #[derive(Default)]
     pub struct Window {
         pub items: Vec<Item>,
         pub more: &'static str,
         /// What a click on x, y does.
         pub on_click: Option<fn(&mut Vec<Item>, i64, i64)>,
+        /// What the app does when it shall show one that is out of view.
+        pub on_reveal: Option<OnReveal>,
+        /// What the pointer does when it comes to a place.
+        pub on_move: Option<fn(&mut Vec<Item>, i64, i64)>,
+        /// What a `k` line does besides.
+        pub on_key: Option<fn(&mut Vec<Item>, &str)>,
+        /// What the program does with an entry that nobody can click, by its id.
+        pub on_pick: Option<fn(&mut Vec<Item>, &str)>,
+        /// What is at a point of a page: the id, x and y. Without it clx does not know.
+        pub on_hit: Option<OnHit>,
+        /// So often it selects everything only after the first character has come.
+        pub hasty: usize,
+        /// What the wheel does, in pixels.
+        pub on_scroll: Option<fn(&mut [Item], i64)>,
+        /// Why a line is not done, and how often it was asked for before.
+        pub refuse: Option<fn(&str, usize) -> Option<&'static str>>,
+        pub asked: Vec<String>,
         pub error: Option<&'static str>,
         pub looks: usize,
+        /// For so many looks it says that it will tell more.
+        pub wakes: usize,
+        /// For so many looks it is a browser that has not told about its page.
+        pub pageless: usize,
         /// Called for every look, with its number.
         pub on_look: Option<fn(&mut Vec<Item>, usize)>,
+        /// Before it says that a click can come.
+        pub on_ready: Option<fn(&mut Vec<Item>)>,
         pub pointer: (i64, i64),
         /// So far from where it was sent.
         pub astray: i64,
@@ -425,7 +462,11 @@ mod scripts {
             let field = field.expect("typed without a focus");
             let mut new = field.4.split('"').nth(3).unwrap().to_owned();
             let selected = std::mem::take(&mut self.selected);
-            let text = line.strip_prefix("k \"");
+            let mut text = line.strip_prefix("k \"");
+            if selected && self.hasty > 0 {
+                self.hasty -= 1;
+                text = text.map(|text| &text[1..]);
+            }
             if selected && (text.is_some() || line == "k backspace") {
                 new.clear();
             }
@@ -441,7 +482,12 @@ mod scripts {
         }
 
         pub fn handle(&mut self, line: &str) -> Result<Option<String>, String> {
-            if line == "? tree" {
+            let before = self.asked.iter().filter(|asked| *asked == line).count();
+            self.asked.push(line.into());
+            if let Some(why) = self.refuse.and_then(|refuse| refuse(line, before)) {
+                return Err(why.into());
+            }
+            if line == "? tree" || line == "? tree all" {
                 self.looks += 1;
                 if let Some(on_look) = self.on_look {
                     on_look(&mut self.items, self.looks);
@@ -452,6 +498,7 @@ mod scripts {
                 let items: Vec<_> = self
                     .items
                     .iter()
+                    .filter(|item| line.ends_with("all") || !item.4.contains(r#""out":true"#))
                     .map(|(role, name, x, y, more)| {
                         let id = match self.old || more.contains("\"id\"") {
                             true => String::new(),
@@ -460,9 +507,14 @@ mod scripts {
                         format!(r#"{{"role":"{role}","text":"{name}","x":{x},"y":{y}{more}{id},"w":20,"h":10}}"#)
                     })
                     .collect();
+                let lacks_page = match self.looks <= self.pageless {
+                    true => r#","truncated":true,"lacks_page":true"#,
+                    false => "",
+                };
                 return Ok(Some(format!(
-                    r#"{{"app":"Demo","window":"Demo – one"{},"items":[{}]}}"#,
+                    r#"{{"app":"Demo","window":"Demo – one"{}{lacks_page},"waking":{},"items":[{}]}}"#,
                     self.more,
+                    self.looks <= self.wakes,
                     items.join(",")
                 )));
             }
@@ -470,8 +522,28 @@ mod scripts {
                 let (x, y) = self.pointer;
                 return Ok(Some(format!("{} {}", x + self.astray, y)));
             }
+            if line == "? ready" && !self.old {
+                if let Some(on_ready) = self.on_ready {
+                    on_ready(&mut self.items);
+                }
+                return Ok(None);
+            }
             if line == "? mode" && !self.old {
                 return Ok(Some(self.mode.clone()));
+            }
+            if let Some(hit) = line.strip_prefix("? hit ") {
+                let on_hit = self.on_hit.ok_or("bad_line: what is that")?;
+                let words: Vec<_> = hit.rsplitn(3, ' ').collect();
+                let [y, x, id] = words[..] else {
+                    panic!("{line}");
+                };
+                let by = on_hit(&self.items, id, x.parse().unwrap(), y.parse().unwrap());
+                return Ok(Some(match by {
+                    Some(AROUND) => r#"{"around":true}"#.into(),
+                    Some(GONE) => return Err("not_found: that is not there any more".into()),
+                    Some(by) => format!(r#"{{"by":{by:?}}}"#),
+                    None => "{}".into(),
+                }));
             }
             if line.starts_with("? capture") {
                 if self.old {
@@ -486,16 +558,37 @@ mod scripts {
             if let Some(mode) = line.strip_prefix("mode=").filter(|_| !self.old) {
                 self.mode = mode.into();
             }
-            if line == "k bad" || line.starts_with("mode=") && self.old || line == "? mode" {
+            if line == "k f9" || line.starts_with("mode=") && self.old || line == "? mode" {
                 return Err("no such thing".into());
             }
+            if let Some(id) = line.strip_prefix("reveal ") {
+                let on_reveal = self.on_reveal.ok_or("not_supported: no such thing")?;
+                self.done.push(line.into());
+                return on_reveal(&mut self.items, id).map(|()| None);
+            }
             self.done.push(line.into());
+            if let (Some(on_pick), Some(id)) = (self.on_pick, line.strip_prefix("pick ")) {
+                on_pick(&mut self.items, id);
+            }
+            if let (Some(on_scroll), Some(far)) = (self.on_scroll, line.strip_prefix("scroll ")) {
+                let (way, far) = far.trim_end_matches("px").split_once(' ').unwrap();
+                let far: i64 = far.parse().unwrap();
+                on_scroll(&mut self.items, if way == "up" { -far } else { far });
+            }
             if self.takes && line.starts_with("k ") {
                 self.type_in(line);
             }
+            if let Some(on_key) = self.on_key.filter(|_| line.starts_with("k ")) {
+                on_key(&mut self.items, line);
+            }
             if let Some(point) = line.strip_prefix("m ") {
+                let point = point.trim_start_matches("to ");
                 let (x, y) = point.split_once(' ').unwrap();
-                self.pointer = (x.parse().unwrap(), y.parse().unwrap());
+                let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
+                self.pointer = (x, y);
+                if let Some(on_move) = self.on_move {
+                    on_move(&mut self.items, x - 10, y - 5);
+                }
             } else if line.starts_with("click") {
                 if let Some(on_click) = self.on_click {
                     let (x, y) = self.pointer;
@@ -506,14 +599,29 @@ mod scripts {
         }
     }
 
-    struct Outcome {
-        status: i32,
-        out: String,
-        err: String,
-        done: Vec<String>,
+    pub struct Outcome {
+        pub status: i32,
+        pub out: String,
+        pub err: String,
+        pub done: Vec<String>,
     }
 
-    fn play(window: Window, script: &str, stream: bool) -> Outcome {
+    impl Outcome {
+        /// Where the pointer was for each click, as `10 5`.
+        pub fn clicks(&self) -> Vec<&str> {
+            let (mut at, mut clicks) = ("", Vec::new());
+            for line in &self.done {
+                match line.strip_prefix("m ") {
+                    Some(point) => at = point.trim_start_matches("to "),
+                    None if line.starts_with("click") => clicks.push(at),
+                    None => {}
+                }
+            }
+            clicks
+        }
+    }
+
+    pub fn play(window: Window, script: &str, stream: bool) -> Outcome {
         play_from(window, script, stream, Start::default())
     }
 
@@ -546,11 +654,11 @@ mod scripts {
         }
     }
 
-    fn run(window: Window, script: &str) -> Outcome {
+    pub fn run(window: Window, script: &str) -> Outcome {
         play(window, script, false)
     }
 
-    fn mistake(script: &str) -> String {
+    pub fn mistake(script: &str) -> String {
         match Source::whole(script.as_bytes(), &Variables::new()) {
             Ok(_) => panic!("understood: {script}"),
             Err(mistake) => format!("{}: {}", mistake.line, mistake.why),
@@ -757,7 +865,7 @@ mod scripts {
     #[test]
     fn slow_typing_looks_after_the_focus() {
         let text = "one two three four five six seven";
-        let script = format!("mode=human\ntype last \"City\" with \"{text}\"");
+        let script = format!("mode=human\nfill last \"City\" with \"{text}\"");
         let o = run(form(), &script);
         let typed = |o: &Outcome| -> String {
             let part = |l: &String| {
@@ -818,10 +926,8 @@ mod scripts {
 
     #[test]
     fn if_exists_skips_nothing_but_absence() {
-        for ending in ["if exists", "if exist"] {
-            let o = run(table(), &format!("click button \"Restore\" {ending}\nk a"));
-            assert_eq!((o.status, o.done), (0, vec!["k a".to_string()]));
-        }
+        let o = run(table(), "click button \"Restore\" if exists\nk a");
+        assert_eq!((o.status, o.done), (0, vec!["k a".to_string()]));
         let line = "click \"Close\" if exists";
         assert_eq!(run(close_buttons(), line).status, 1);
         let mut window = table();
@@ -869,7 +975,7 @@ mod scripts {
                 items.push(item("StaticText", "Done", 0, 90));
             }
         });
-        assert_eq!(run(window, "wait text \"Done\"").status, 0);
+        assert_eq!(run(window, "wait text \"Done\" 1m5s").status, 0);
         let o = run(table(), "waitfor \"Done\" 200ms\nk a");
         assert_eq!((o.status, o.done.len()), (3, 0));
         assert!(
@@ -944,20 +1050,12 @@ mod scripts {
         window.astray = 40;
         let o = run(window, "click \"Memory\"");
         assert_eq!((o.status, o.done), (1, vec!["m 110 5".to_string()]));
-        assert!(o.err.contains("the pointer is at 150 5"), "{}", o.err);
-    }
-
-    #[test]
-    fn the_scripts_in_the_help_are_understood() {
-        let help = include_str!("help.txt");
-        let examples = help.split("\nexamples:\n").nth(1).unwrap();
-        let examples = examples.split("\nwhile a person").next().unwrap();
-        // The command lines come last.
-        let scripts = examples.split("\n  clx-do '").next().unwrap();
-        assert!(scripts.contains("click all") && scripts.contains("repeat 3"));
-        if let Err(mistake) = Source::whole(scripts.as_bytes(), &Variables::new()) {
-            panic!("line {}: {}: {}", mistake.line, mistake.why, mistake.text);
-        }
+        assert!(o.err.contains("it is at 150 5"), "{}", o.err);
+        // Nobody wants to work against a hand.
+        let mut window = table();
+        window.astray = 40;
+        let o = run(window, "click \"Memory\" if possible\nk a");
+        assert_eq!((o.status, o.done), (1, vec!["m 110 5".to_string()]));
     }
 
     #[test]
@@ -1050,14 +1148,11 @@ mod scripts {
     }
 
     #[test]
-    fn plain_lines_go_on_after_a_failure_until_the_window_matters() {
-        let o = play(table(), "k bad\nk a", true);
-        assert_eq!((o.status, o.done.len()), (1, 1));
-        let o = play(table(), "assert app \"Demo\"\nk bad\nk a", true);
-        assert_eq!((o.status, o.done.len()), (1, 0));
-        // All that is known from the beginning belongs together.
-        let o = run(table(), "k bad\nk a");
-        assert_eq!((o.status, o.done.len()), (1, 0));
+    fn the_first_failure_ends_every_script() {
+        for stream in [false, true] {
+            let o = play(table(), "k b\nk f9\nk a", stream);
+            assert_eq!((o.status, o.done), (1, vec!["k b".to_string()]));
+        }
     }
 
     #[test]
@@ -1119,7 +1214,7 @@ mod scripts {
     #[test]
     fn types_only_into_the_field_with_the_focus() {
         // The made up fields never take the text, so it says what they hold.
-        let o = run(form(), r#"type inputbox "Search \*" with "a \"b\"\\\n5*""#);
+        let o = run(form(), r#"fill inputbox "Search \*" with "a \"b\"\\\n5*""#);
         let select = SELECT_ALL[0][0];
         assert_eq!(o.done, ["m 10 25", "click", select, r#"k "a \"b\"\\\n5*""#]);
         assert_eq!(o.status, 1);
@@ -1130,13 +1225,13 @@ mod scripts {
             o.err
         );
         // Already as wanted afterwards.
-        let o = run(form(), "type all inputbox \"City\" with \"old\"");
+        let o = run(form(), "fill all inputbox \"City\" with \"old\"");
         assert_eq!(o.status, 0, "{}", o.err);
         assert_eq!(o.done.iter().filter(|l| *l == "k \"old\"").count(), 2);
 
         let mut deaf = form();
         deaf.on_click = None;
-        let o = run(deaf, "type last \"City\" with \"x\"");
+        let o = run(deaf, "fill last \"City\" with \"x\"");
         assert_eq!(
             (o.status, o.done),
             (1, vec!["m 10 45".into(), "click".into()])
@@ -1159,6 +1254,25 @@ mod scripts {
         }
     }
 
+    /// Edge takes the first key for the list of what was written there before.
+    #[test]
+    fn a_field_that_misses_the_first_key_is_emptied_all_the_same() {
+        let mut window = form();
+        window.takes = true;
+        window.on_key = Some(|items, line| {
+            static LOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if line == "k backspace" && LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0
+            {
+                let field = items.iter_mut().find(|item| item.4.contains("focused"));
+                field.unwrap().4 = r#","value":"old","focused":true"#;
+            }
+        });
+        let o = run(window, "fill first \"City\" with \"\"");
+        assert_eq!((o.status, o.err.as_str()), (0, ""));
+        let sent = |key: &str| o.done.iter().filter(|line| *line == key).count();
+        assert_eq!((sent("k backspace"), o.clicks().len()), (2, 1));
+    }
+
     #[test]
     fn variables_go_where_a_text_can_stand() {
         for stream in [false, true] {
@@ -1168,7 +1282,7 @@ mod scripts {
                 let $what = "tea"
                 let $what = $what " *2"
                 fill first inputbox "City" with "hot " $what
-                read value of inputbox "City" #1 into $got
+                read inputbox "City" #1 into $got
                 print "got " $got "!"
                 if $got is "hot *"
                   wait inputbox "City" #1 value $got 1s
@@ -1200,7 +1314,7 @@ mod scripts {
         assert!(mistake("let $x = $x").contains("1: $x has no value"));
         assert!(mistake("read \"A\" into x").contains("into $name"));
         assert!(mistake("let x = \"a\"").contains("let $name"));
-        assert!(mistake("let $x = \"a\"\nwait $x is \"b\"").contains("does not change"));
+        assert!(mistake("let $x = \"a\"\nwait $x is \"b\" 2s").contains("does not change"));
         // It may have been skipped.
         let o = run(table(), "if \"none\"\nlet $x = \"a\"\nend\nprint $x\nk a");
         assert_eq!((o.status, o.done.len()), (64, 0));
@@ -1208,11 +1322,73 @@ mod scripts {
         // `$5` is no variable, and within quotes nothing is.
         let o = run(table(), "print \"$x costs $5\"");
         assert_eq!(o.out, "$x costs $5\n");
+        // Where there is one, nobody means the characters.
+        for line in [
+            "print \"$x costs $5\"",
+            "k \"a\" $x \"$x\"",
+            "click button \"for $x\" if possible",
+            "capture to \"C:\\temp\\$x.png\"",
+            "if \"$x\"\nend",
+        ] {
+            let why = mistake(&format!("let $x = \"tea\"\n{line}"));
+            assert!(
+                why.contains("2: within quotes, `$x` is not"),
+                "{line}: {why}"
+            );
+        }
+        assert!(mistake("print \"it was $LAST_ERROR\"").contains("is not the variable"));
+        // Also if it comes only further down, or in the next round.
+        let why = mistake("print \"a\"\nprint \"round $n\"\nlet $n = \"1\"");
+        assert!(why.contains("2: within quotes, `$n` is not"), "{why}");
+        let why = mistake("repeat 2\nprint \"$n\"\nread \"A\" into $n\nend");
+        assert!(why.contains("2: within quotes, `$n` is not"), "{why}");
+        let script = "let $x = \"$y\"\nprint \"\\$x costs \" $x\n# \"$x\"";
+        assert_eq!(run(table(), script).out, "$x costs $y\n");
         // A tab could come from anywhere.
         let mut window = form();
         window.takes = true;
         let o = run(window, "let $t = \"\\t\"\nfill first \"City\" with $t");
         assert_eq!((o.status, o.done.len()), (1, 0), "{}", o.err);
+    }
+
+    #[test]
+    fn a_name_can_be_put_together() {
+        let window = || {
+            let names = ["Page 3 of 9", "Page 31 of 9", "Page *", "Page"];
+            let buttons = names
+                .iter()
+                .zip(0..)
+                .map(|(name, n)| item("Button", name, 0, 20 * n));
+            Window::of(buttons.collect())
+        };
+        for (value, line, clicks) in [
+            ("3", "click button \"Page \" $n \" of *\"", vec!["10 5"]),
+            ("31 of", "click \"Page \" $n \" 9\"", vec!["10 25"]),
+            // A star that comes from a variable is only a star.
+            ("\\*", "click \"Page \" $n", vec!["10 45"]),
+            ("", "click \"Page \" $n if possible", vec![]),
+        ] {
+            let o = run(window(), &format!("let $n = \"{value}\"\n{line}"));
+            assert_eq!(o.clicks(), clicks, "{line}: {}", o.err);
+            assert_eq!(
+                o.status,
+                i32::from(clicks.is_empty()) * 64,
+                "{line}: {}",
+                o.err
+            );
+        }
+        let script = "let $n = \"3\"\nlet $of = \"9\"\nassert $n is \"3\"\n\
+                      assert button $n \"4\" or button \"Page \" $n \" of \" $of";
+        assert_eq!(run(window(), script).status, 0);
+        let o = run(
+            window(),
+            "let $n = \"4\"\nclick button \"Page \" $n \" of *\"",
+        );
+        assert!(o.err.contains("no button \"Page 4 of *\""), "{}", o.err);
+        assert!(mistake("click \"Save\" \"Cancel\"").contains("two names"));
+        // Found before anything is done, though $n is only known later.
+        let script = "read \"Page\" into $n\nclick \"\\q\" $n";
+        assert!(mistake(script).contains("stands for nothing"));
     }
 
     #[test]
@@ -1225,13 +1401,43 @@ mod scripts {
 
     #[test]
     fn k_joins_texts_as_other_lines_do() {
-        let o = run(table(), "k \"a\" \"b\"\nk \"say \"hi\"\"");
+        let script = r#"
+            k "a" "b"
+            k "5 \* 3 is 15"
+            tell 'it\'s "done"'
+            retype "tea\n"
+            k "
+            k c-'
+            k $
+        "#;
+        let o = run(table(), script);
+        let done: Vec<_> = o.done.iter().map(|line| line.trim()).collect();
         assert_eq!(
-            (o.status, &o.done[..]),
-            (0, &["k \"ab\"".to_string(), "k \"say \"hi\"\"".into()][..])
+            done,
+            [
+                "",
+                "k \"ab\"",
+                "k \"5 * 3 is 15\"",
+                "tell \"it's \\\"done\\\"\"",
+                "retype \"tea\\n\"",
+                "k \"",
+                "k c-'",
+                "k $",
+                "",
+            ],
+            "{}",
+            o.err
         );
         // Not typed as it is.
         assert!(mistake("let $n = \"5\"\nk \"size \" $n \" 5\" wide\"").contains("2: a closing"));
+        for (line, why) in [
+            ("k \"say \"hi\"\"", "1: `hi` is not understood"),
+            ("k \"a\" + \"b\"", "1: `+` is not understood"),
+            ("k \"C:\\Users\"", "1: `\\U` stands for nothing"),
+            ("click \"50 \\% off\"", "1: `\\%` stands for nothing"),
+        ] {
+            assert!(mistake(line).starts_with(why), "{line}: {}", mistake(line));
+        }
     }
 
     #[test]
@@ -1347,11 +1553,23 @@ mod scripts {
             let o = run(window(), line);
             assert_eq!(o.status, status, "{line}: {}", o.err);
         }
+        // All that is in the row.
+        let o = run(window(), "find beside text \"water\"");
+        let names: Vec<_> = o
+            .out
+            .lines()
+            .map(|l| l.split_once("  ").unwrap().0)
+            .collect();
+        let row = [
+            "Button \"Edit\" beside text \"water\"",
+            "Button \"Remove\" beside text \"water\"",
+        ];
+        assert_eq!(names, row, "{}", o.err);
     }
 
     #[test]
     fn reads_no_password_and_nothing_that_was_cut() {
-        let long = format!(r#","value":"{}""#, "a".repeat(200)).leak();
+        let long = format!(r#","value":"{}","length":30000"#, "a".repeat(200)).leak();
         let window = || {
             Window::of(vec![
                 ("TextField", "Code".into(), 0, 0, r#","secret":true"#),
@@ -1381,24 +1599,27 @@ mod scripts {
         window.items.push(item("TextField", "Free", 0, 60));
         let items = window.items;
         for (line, status) in [
-            ("type inputbox \"Zip\" with \"x\"", 1),
-            ("type inputbox \"Zip\" with \"x\" if exist", 0),
-            ("type inputbox \"City\" with \"x\" if exist", 1),
-            ("type first inputbox \"City\" with \"x\"", 1),
-            ("type all inputbox \"City\" with \"x\"", 1),
-            ("type inputbox \"Search*\" with \"x\"", 1),
-            ("type inputbox \"Free\" with \"a\\nb\"", 1),
+            ("fill inputbox \"Zip\" with \"x\"", 1),
+            ("fill inputbox \"Zip\" with \"x\" if exists", 0),
+            ("fill inputbox \"City\" with \"x\" if exists", 1),
+            ("fill first inputbox \"City\" with \"x\"", 1),
+            ("type \"x\" into all inputbox \"City\"", 1),
+            ("type \"x\" into inputbox \"Search*\"", 1),
+            ("fill inputbox \"Free\" with \"a\\nb\"", 1),
             // What is in a field is not its name.
-            ("type inputbox \"old\" with \"x\"", 1),
+            ("fill inputbox \"old\" with \"x\"", 1),
         ] {
             let o = run(Window::of(items.clone()), line);
             assert_eq!((o.status, o.done.len()), (status, 0), "{line}: {}", o.err);
         }
         let mut old = form();
         old.more = "";
-        assert_eq!(run(old, "type first \"City\" with \"x\"").done.len(), 0);
-        assert!(mistake("type button \"City\" with \"x\"").contains("needs an inputbox"));
-        assert!(mistake("type \"City\"").contains("with"));
+        assert_eq!(run(old, "fill first \"City\" with \"x\"").done.len(), 0);
+        assert!(mistake("fill button \"City\" with \"x\"").contains("needs an inputbox"));
+        // One adds, and the other replaces.
+        for line in ["type \"City\"", "type inputbox \"City\" with \"x\""] {
+            assert!(mistake(line).contains("or `fill inputbox"), "{line}");
+        }
     }
 
     #[test]
@@ -1417,6 +1638,9 @@ mod scripts {
             all.contains("Button \"% CPU\" descending  at 50 5"),
             "{all}"
         );
+        for word in ["app", "window"] {
+            assert!(mistake(&format!("find {word}")).contains("first two lines of `find`"));
+        }
     }
 
     #[test]
@@ -1434,11 +1658,90 @@ mod scripts {
                 "1: `Save` is not understood here; names go in",
             ),
             ("click first button \"A\" #2", "1: say either"),
-            ("click \"A\" if \"B\"", "1: only `if exists`"),
+            (
+                "click \"A\" if \"B\"",
+                "1: only `if exists` or `if possible`",
+            ),
+            (
+                "click \"A\" timeout",
+                "1: write a time after it: `timeout 2s`",
+            ),
+            ("click \"A\" timeout 5", "1: write a time after it"),
+            (
+                "click \"A\" 1s timeout 2s",
+                "1: `timeout` is not understood",
+            ),
+            (
+                "click \"A\" if exists if possible",
+                "1: `if` is not understood",
+            ),
+            (
+                "k enter if exists",
+                "1: `timeout`, `if exists` and `if possible` are",
+            ),
+            ("k \"a\" \"b\" timeout 2s", "1: `timeout`, `if exists` and"),
+            ("w 500ms if possible", "1: `timeout`, `if exists` and"),
+            ("scroll down 5 timeout 2s", "1: `timeout`, `if exists` and"),
+            ("print \"a\" if possible", "1: `timeout`, `if exists` and"),
+            ("let $a = \"a\" 2s", "1: `timeout`, `if exists` and"),
+            ("if \"A\" if exists\nend", "1: an `if` has an `else`"),
+            (
+                "repeat 3 until \"A\" 5s\nend",
+                "1: a `repeat` ends after so many",
+            ),
+            (
+                "let $a = \"a\"\nif $a is \"b\" 2s\nend",
+                "2: a variable does not change",
+            ),
+            (
+                "let $a = \"a\"\nassert $a is \"b\" 2s",
+                "2: a variable does not change",
+            ),
+            (
+                "let $LAST_ERROR = \"a\"",
+                "1: $LAST_ERROR is for clx-do itself",
+            ),
+            ("read \"A\" into $LAST_ERROR", "1: $LAST_ERROR is for"),
+            ("let $CLX_VERSION = \"a\"", "1: $CLX_VERSION is for"),
+            ("click buton \"A\"", "1: `buton` is no role; write `button`"),
+            (
+                "wait not progressbar 9s",
+                "1: `progressbar` is no role; write `progressindicator`",
+            ),
+            ("if windows\nend", "1: `windows` is no role; `find` prints"),
+            (
+                "if Window \"A\"\nend",
+                "1: `window` is written in small letters",
+            ),
+            ("click \"A\" x0", "1: click once to 1000 times"),
+            ("click \"A\" x1001", "1: click once to 1000 times"),
+            ("click \"A\" r l", "1: say either `r` or `l`"),
+            ("click \"A\" x2 x3", "1: say either `x2` or `x3`"),
+            (
+                "click \"A\" if exist",
+                "1: only `if exists` or `if possible`",
+            ),
+            ("choose \"A\" from \"B\"", "1: write `choose \"Entry\" in"),
+            ("read value of \"A\" into $a", "1: write `read inputbox"),
+            ("scroll to row \"A\" #7", "1: `#2` counts what can be seen"),
+            (
+                "scroll to \"A\" in list #2",
+                "1: `#2` counts what can be seen",
+            ),
+            (
+                "click \"A\" in \"B\" beside \"C\" in \"D\"",
+                "1: only one `in` fits",
+            ),
             ("wait 500ms", "1: name an element"),
             ("k a\nasert \"A\"", "2: `asert` is no line"),
             ("fill \"A\" with \"a\\tb\"", "1: a tab would leave"),
-            ("wait \"A\" 5", "1: `5` is not understood"),
+            ("wait \"A\"", "1: say for how long at most"),
+            ("waitfor not \"A\" if exists", "1: say for how long at most"),
+            ("wait \"A\" 5", "1: say for how long at most"),
+            ("click \"A\" 5", "1: `5` is not understood"),
+            ("click \"A\" 1m 30s", "1: a time is one word"),
+            ("wait \"A\" timeout 1m 30s", "1: a time is one word"),
+            ("k enter timeout 1m30s", "1: `timeout`, `if exists` and"),
             ("fail", "1: `fail` needs a text"),
             ("capture", "1: write `capture to"),
             ("capture \"A\"", "1: write `capture to"),
@@ -1447,7 +1750,7 @@ mod scripts {
             ("capture to \"a.jpg\"", "1: a picture is a PNG"),
             ("capture 1 2 3 to \"a.png\"", "1: a part is x y"),
             ("capture 1 2 0 4 to \"a.png\"", "1: a part is x y"),
-            ("capture to \"a.png\" 5s", "1: `5s` is not understood"),
+            ("capture to \"a.png\" 5", "1: `5` is not understood"),
         ] {
             assert!(
                 mistake(script).starts_with(why),

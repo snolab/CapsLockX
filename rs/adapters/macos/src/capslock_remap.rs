@@ -181,6 +181,7 @@ extern "C" fn atexit_handler() {
     reset();
     // Last: scripts still run while the line above waits for `hidutil`.
     crate::output::release_held_buttons();
+    crate::tree::leave();
 }
 
 #[cfg(test)]

@@ -350,6 +350,7 @@ pub fn install_and_run() {
     // 10ms, so exiting here spawns a fresh process, which would ask again,
     // faster than a human can answer. One process, one request, then wait.
     crate::permission::wait_for_accessibility();
+    crate::tree::undo_leftover();
 
     // Disable physical CapsLock's AlphaShift toggle via hidutil. Engine still
     // sees CapsLock-down/up (the key is remapped to F18 and aliased back in

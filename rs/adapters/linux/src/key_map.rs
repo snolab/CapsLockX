@@ -226,7 +226,11 @@ pub fn keycode_to_evdev_key(key: KeyCode) -> Option<Key> {
         KeyCode::VolumeDown => 114,
         KeyCode::VolumeMute => 113,
 
-        KeyCode::Unknown(_) => return None,
+        // Where a US keyboard has them.
+        KeyCode::Char(';') => 39,
+        KeyCode::Char('\'') => 40,
+        KeyCode::Char('`') => 41,
+        KeyCode::Char(_) | KeyCode::Unknown(_) => return None,
     };
     Some(Key(code))
 }

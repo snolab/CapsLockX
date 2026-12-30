@@ -1,15 +1,57 @@
 //! `--json`: what a program gets.
 
+use super::acting::long_list;
 use super::scratch;
 use super::scripts::{close_buttons, form, item, table, Window, PICTURE};
-use crate::client::{answer, as_utf8, Source, Start};
+use crate::client::{answer, as_utf8, is_one_line, Source, Start};
 use crate::json::Json;
-use crate::script::{Parser, Variables, What, FOR_CLX};
+use crate::script::{Parser, Variables, What, FOR_CLX, STATES, VERBS, WHICH};
 use crate::{serve_at, transport::connect, Code, Endpoint};
+use std::collections::HashSet;
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+#[test]
+fn a_failure_that_is_allowed_is_told_all_the_same() {
+    let text = |o: &Json, key| o.get(key).and_then(Json::text).map(str::to_owned);
+    let script = "click \"Gone\" timeout 100ms if exists\nclick \"Memory\" if exists\n\
+                  find \"Gone\" if possible";
+    for stream in [false, true] {
+        let o = play(table(), script, stream);
+        assert_eq!(
+            (o.status, o.lines()),
+            (0, vec![(1, true), (2, true), (3, true)])
+        );
+        let [gone, clicked, found] = &o.objects[..] else {
+            panic!("one for each line")
+        };
+        assert_eq!(text(gone, "last_error").as_deref(), Some("not_found"));
+        assert!(text(gone, "why").unwrap().contains("no \"Gone\""));
+        assert_eq!(
+            (text(gone, "code"), text(clicked, "last_error")),
+            (None, None)
+        );
+        assert_eq!(found.get("elements"), Some(&Json::List(vec![])));
+    }
+    // After `resume` a script can ask why the last line failed.
+    let o = play(table(), "click \"Gone\"\nresume\nprint $LAST_ERROR", true);
+    assert_eq!(o.lines(), [(1, false), (2, true), (3, true)]);
+    let out = o.objects[2].get("out");
+    assert_eq!(out, Some(&Json::List(vec![Json::Text("not_found".into())])));
+}
+
+#[test]
+fn finding_tells_how_much_more_there_is() {
+    let o = play(long_list(), "find row\nfind \"a\"\nfind \"c\"", false);
+    let more = |o: &Json| o.get("out_of_view").and_then(Json::number);
+    assert_eq!(
+        (more(&o.objects[0]), more(&o.objects[1])),
+        (Some(1.0), None)
+    );
+    assert_eq!((o.status, o.code()), (1, "out_of_view"));
+}
 
 /// A clx with this window. After a line that failed it does nothing more on that
 /// connection, as the real one after a drag that was cut short.
@@ -70,9 +112,25 @@ fn play(window: Window, script: &str, stream: bool) -> Outcome {
     let out = String::from_utf8(out).unwrap();
     let object = |line: &str| Json::parse(line).unwrap_or_else(|| panic!("not JSON: {line}"));
     let done = std::mem::take(&mut window.lock().unwrap().done);
+    let objects: Vec<Json> = out.lines().map(object).collect();
+    for object in &objects {
+        // Who reads them can count on these.
+        assert!(
+            object.get("line").and_then(Json::number).is_some(),
+            "{object:?}"
+        );
+        assert!(
+            object.get("ms").and_then(Json::number).is_some(),
+            "{object:?}"
+        );
+        assert!(
+            matches!(object.get("ok"), Some(Json::Bool(_))),
+            "{object:?}"
+        );
+    }
     Outcome {
         status,
-        objects: out.lines().map(object).collect(),
+        objects,
         text: out,
         done,
     }
@@ -198,7 +256,8 @@ fn no_picture_and_why() {
     assert_eq!((o.code(), o.status), ("not_supported", 1));
     let o = run(table(), &format!("capture to \"{name}/no/a.png\""));
     assert_eq!((o.code(), o.status), ("failed", 1));
-    for wrong in ["a.jpg", r"C:\temp\a.png"] {
+    // Outside of the line itself `\t` is a tab.
+    for wrong in ["a.jpg", r"C:\temp\new.png"] {
         let o = run(table(), &format!("let $a = \"{wrong}\"\ncapture to $a"));
         assert_eq!((o.code(), o.done.len()), ("bad_line", 0), "{wrong}");
     }
@@ -260,7 +319,7 @@ fn a_block_is_one_statement() {
 
 #[test]
 fn the_first_failure_ends_a_script_also_for_plain_lines() {
-    let o = run(table(), "k a\nk bad\nk b");
+    let o = run(table(), "k a\nk f9\nk b");
     assert_eq!((o.status, o.lines()), (1, vec![(1, true), (2, false)]));
     assert_eq!(
         (o.code(), &o.done[..]),
@@ -332,9 +391,24 @@ fn every_failure_has_its_code() {
         ),
         (table(), "assert \"none\"", "not_found", None, 1),
         (table(), "assert not \"Memory\"", "not_true", None, 1),
-        (table(), "assert app \"Other\"", "not_true", None, 1),
+        (table(), "assert app \"Other\"", "not_found", None, 1),
+        (table(), "assert not app \"Demo\"", "not_true", None, 1),
         (table(), "assert \"Memory\" on", "not_supported", None, 1),
-        (says("bad_line: what is that"), "find", "bad_line", None, 64),
+        (
+            says("bad_line: what is that"),
+            "find button #1",
+            "bad_line",
+            None,
+            64,
+        ),
+        // Only a newer one can tell what is out of view.
+        (
+            says("bad_line: what is that"),
+            "find",
+            "not_supported",
+            None,
+            1,
+        ),
         (
             one(r#","enabled":false"#),
             "click \"City\"",
@@ -365,7 +439,7 @@ fn every_failure_has_its_code() {
         ),
         (one(""), "fill \"City\" with \"a\\nb\"", "refused", None, 1),
         (one(""), "fill \"City\" with \"a\"", "no_effect", None, 1),
-        (astray, "click \"Memory\"", "no_effect", None, 1),
+        (astray, "click \"Memory\"", "interrupted", None, 1),
         (old, "mode=human", "not_supported", None, 1),
         (table(), "fail \"no\"", "failed", None, 1),
         (says(read_off), "find", "not_allowed", None, 1),
@@ -498,7 +572,7 @@ fn after_a_failure_nothing_is_done_until_resume() {
         is(&ask("resume"), 7, "ok");
         // clx would do nothing more on the connection where it failed.
         is(&ask("k a"), 8, "ok");
-        is(&ask("k bad"), 9, "failed");
+        is(&ask("k f9"), 9, "failed");
         is(&ask("k a"), 10, "skipped");
         is(&ask("resume"), 11, "ok");
         is(&ask("resume"), 12, "ok");
@@ -534,7 +608,7 @@ fn a_mistake_costs_the_whole_block() {
 
 #[test]
 fn a_mode_holds_after_resume() {
-    let o = play(table(), "mode=human\nk bad\nresume\n? mode", true);
+    let o = play(table(), "mode=human\nk f9\nresume\n? mode", true);
     let last = o.objects.last().unwrap();
     assert_eq!(last.get("data").unwrap().text(), Some("human"));
 }
@@ -544,12 +618,12 @@ fn clx_can_end_and_come_back() {
     let endpoint = Endpoint::at(scratch("j"));
     let session = |_| {
         |line: &str| {
-            assert_ne!(line, "k die");
+            assert_ne!(line, "k f12");
             Ok(None)
         }
     };
     serve_at(&endpoint, session).unwrap();
-    let script = "k a\nk die\nk b\nresume\nresume\nk c";
+    let script = "k a\nk f12\nk b\nresume\nresume\nk c";
     let source = Source::Stream(Box::new(Cursor::new(script.to_owned())));
     let (to, mut out, mut tries) = (connect(&endpoint).unwrap(), Vec::new(), 0);
     let status = answer(to, Start::default(), source, &mut out, || {
@@ -612,6 +686,7 @@ fn any_text_comes_through() {
 
 const HELP: &str = include_str!("../help.txt");
 const SKILL: &str = include_str!("../skill.md");
+const LANGUAGE: &str = include_str!("../../../../docs/clx-lang/language.md");
 
 fn understood(script: &str, from: &str) {
     if let Err(mistake) = Source::whole(script.as_bytes(), &Variables::new()) {
@@ -635,46 +710,105 @@ fn arguments(command: &str) -> Vec<String> {
 #[test]
 fn every_command_in_the_texts_is_understood() {
     let mut seen = 0;
-    for text in [HELP, SKILL, crate::ABOUT] {
+    for text in [HELP, SKILL, LANGUAGE, crate::ABOUT] {
         for command in text.lines().filter(|line| line.contains("clx-do ")) {
             // The way to write it on Windows can stand next to it.
             let command = command.split("clx-do ").nth(1).unwrap();
+            let command = command.trim_start_matches("--json ");
             // Of the two ways to quote, this is the one for sh.
-            if !command.trim_start_matches("--json ").starts_with('\'') || command.contains('<') {
+            if !command.starts_with('\'') || command.contains("'LINE'") {
                 continue;
             }
-            // `--let` gives it a value.
-            let lines = arguments(command).join("\n").replace("$what", "\"tea\"");
-            understood(&lines, command);
+            understood(&arguments(command).join("\n"), command);
             seen += 1;
         }
     }
-    assert!(seen > 10, "{seen}");
-    let (_, language) = SKILL.split_once("```clx\n").unwrap();
-    understood(language.split("```").next().unwrap(), "skill.md");
+    assert!(seen > 6, "{seen}");
+}
+
+#[test]
+fn every_script_in_the_texts_is_understood() {
+    for (text, from) in [(LANGUAGE, "language.md"), (SKILL, "skill.md")] {
+        let scripts: Vec<_> = text.split("```clx\n").skip(1).collect();
+        assert!(!scripts.is_empty(), "{from}");
+        for script in scripts {
+            understood(script.split("```").next().unwrap(), from);
+        }
+    }
+}
+
+/// The lines in the help, with something in the place of what is in capitals.
+#[test]
+fn every_line_of_the_help_is_understood() {
+    let between = |from: &str, to: &str| {
+        let (_, after) = HELP.split_once(from).unwrap_or_else(|| panic!("no {from}"));
+        after.split_once(to).unwrap_or_else(|| panic!("no {to}")).0
+    };
+    let lines = between("lines that look at the window:\n", "\n  and at the end")
+        .lines()
+        .chain(between("wherever the focus is:\n", "\n\n").lines())
+        .chain(between("something to say:\n", "\n\n").lines());
+    let mut seen = 0;
+    for line in lines.filter(|line| !line.starts_with("   ")) {
+        // Two of them can stand side by side, and what they do comes last.
+        let columns = line.trim().split("   ").map(str::trim);
+        let mut columns: Vec<_> = columns.filter(|column| !column.is_empty()).collect();
+        if line.len() > 37 {
+            columns.pop();
+        }
+        for shape in columns {
+            let words = shape.replace("ELEMENT", "\"Save\"");
+            let words = words.replace("CONDITION", "\"Save\"");
+            let first = |word: &str| word.split('|').next().unwrap().to_owned();
+            let whole: Vec<_> = words.split(' ').map(first).collect();
+            let whole = whole.join(" ").replace(['[', ']'], "");
+            let begins = whole.starts_with("if ") || whole.starts_with("repeat ");
+            let script = format!(
+                "let $name = \"\"\n{whole}{}",
+                ["", "\nend"][usize::from(begins)]
+            );
+            understood(&script, line);
+            seen += 1;
+        }
+    }
+    assert!(seen > 25, "{seen}");
 }
 
 #[test]
 fn the_texts_know_every_code_and_every_word() {
     for code in Code::ALL {
-        let word = code.word();
-        assert!(HELP.contains(word), "help.txt lacks {word}");
-        assert!(
-            SKILL.contains(&format!("`{word}`")),
-            "skill.md lacks {word}"
-        );
+        let word = format!("`{}`", code.word());
+        for (text, name) in [(LANGUAGE, "language.md"), (SKILL, "skill.md")] {
+            assert!(text.contains(&word), "{name} lacks {word}");
+        }
         assert_eq!(
             Code::split(&code.because("so: it is")),
             (*code, "so: it is")
         );
     }
-    let words: Vec<_> = HELP
-        .split_whitespace()
-        .map(|w| w.trim_matches('`'))
+    let words = |text: &'static str| -> HashSet<&'static str> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .collect()
+    };
+    let states = STATES.iter().map(|(word, _)| *word);
+    let which = WHICH.iter().map(|(word, _)| *word);
+    let all: Vec<_> = (FOR_CLX.into_iter().chain(VERBS))
+        .chain(states)
+        .chain(which)
+        .chain(["value", "beside", "in", "timeout", "exists", "possible"])
         .collect();
-    for word in FOR_CLX {
-        assert!(words.contains(&word), "help.txt lacks {word}");
+    let (help, language) = (words(HELP), words(LANGUAGE));
+    for word in all {
+        assert!(language.contains(word), "language.md lacks {word}");
+        // Two words for the same are only in the page.
+        let is_other = matches!(word, "uniq" | "waitfor");
+        assert!(is_other || help.contains(word), "help.txt lacks {word}");
     }
+    let promised = format!("\nThis is version {}.", crate::LANGUAGE);
+    assert!(
+        LANGUAGE.contains(&promised),
+        "language.md is of another version"
+    );
 }
 
 #[test]
@@ -691,5 +825,54 @@ fn a_word_of_another_tool_gets_the_right_one() {
             panic!("understood: {line}");
         };
         assert!(mistake.why.contains(right), "{line}: {}", mistake.why);
+    }
+}
+
+/// What clx performs is checked too, before the first line.
+#[test]
+fn a_wrong_key_or_point_is_found_before_anything_is_done() {
+    for line in [
+        "k ctrl+c",
+        "k \"C:\\dir\"",
+        "m 400",
+        "click 400 300",
+        "w 1m 30s",
+        "scroll down 3 lines",
+        "drag 1 2 -> 3",
+        "? trees",
+        "cfg mode=fast",
+    ] {
+        let script = format!("k a\nif window \"Tea\"\n  {line}\nend");
+        let Err(mistake) = Source::whole(script.as_bytes(), &Variables::new()) else {
+            panic!("understood: {line}");
+        };
+        assert_eq!(mistake.line, 3, "{line}");
+    }
+    let right = "k \"\nk '\nk c-\"\nk $\nk c--\nm +300 0\ndrag cur -> cur +9 0 r\n? ocr 0 0 9 9\n# k ctrl+c";
+    assert!(Source::whole(right.as_bytes(), &Variables::new()).is_ok());
+}
+
+/// A shell takes the quotes away, and what is left are several arguments.
+#[test]
+fn a_line_without_quotes_is_noticed() {
+    for (first, second) in [
+        ("click", "button"),
+        ("click", "#2"),
+        ("find", "all"),
+        ("find", "button"),
+        ("open", "app"),
+        ("k", "enter"),
+    ] {
+        assert!(is_one_line(first, second), "{first} {second}");
+    }
+    for (first, second) in [
+        ("click", "find"),
+        ("find", "click button \"Save\""),
+        ("mode=human", "kbd=laptop"),
+        ("m 400 300", "click"),
+        ("k enter", "commit"),
+        ("? pos", "?"),
+    ] {
+        assert!(!is_one_line(first, second), "{first} {second}");
     }
 }

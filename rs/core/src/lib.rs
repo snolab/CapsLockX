@@ -9,11 +9,14 @@ pub mod calls;
 pub mod cloud_stt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod effects;
 pub mod engine;
 #[cfg(test)]
 mod engine_test;
 pub mod excerpt;
+pub mod hit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod hold;
 pub mod hotstring;
 pub mod human;
@@ -29,8 +32,12 @@ pub mod local_sherpa;
 pub mod local_whisper;
 pub mod modules;
 pub mod on_time;
+pub mod pages;
 pub mod platform;
+pub mod programs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod plugin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod script;
 pub mod state;
 pub mod stt_corrector;

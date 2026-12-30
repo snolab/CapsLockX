@@ -96,6 +96,8 @@ cat > "$DEV_APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>clx</string>
     <key>CFBundleIconFile</key><string>CapsLockX.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <!-- Then macOS tells what other programs are called in the language of the user. -->
+    <key>CFBundleAllowMixedLocalizations</key><true/>
     <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

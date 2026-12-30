@@ -1,433 +1,160 @@
-//! The CLX effect language — parse and perform.
+//! Performing the lines of the clx language.
 //!
-//! One line, one effect. This is the action half of a `.clx` binding
-//! (`lab/clx-lang`), and the contract a plugin speaks on stdout (`lab/plugins`).
-//! Both want the same executor, which is why it lives here rather than in an
-//! adapter. `clx-do` sends the same lines to a running clx over a local socket;
-//! see [`crate::control`].
+//! What they are and what they mean is in [`clx_ipc::effect`], which `clx-do` shares, and in
+//! `docs/clx-lang/language.md`. A plugin writes them to its stdout (`lab/plugins`), and the
+//! draft for key bindings has them as its action half (`lab/clx-keys`). `clx-do` sends them
+//! over a local socket, see [`crate::control`]. All want the same executor, which is why it
+//! lives here rather than in an adapter.
 //!
-//! ```text
-//! k enter              tap a key
-//! k c-c                Ctrl+C          (c=ctrl s=shift a=alt w=win/cmd)
-//! k "hello\n"          type a string
-//! retype "hello!"      revise what was just typed, in place
-//! commit               end the revisable run
-//! m +40 -10            move the pointer, relative
-//! m 400 300            move the pointer to a screen point
-//! click                click where the pointer is
-//! click r x2           right button, twice
-//! drag 10 20 -> 300 20 press, move there, release; `cur` and `cur +300 0` work too
-//! md                   button down, for a drag in pieces: md, some m, mu
-//! mu                   button up
-//! scroll down 3        wheel
-//! w 200ms              wait
-//! # anything           comment
-//! ```
+//! **Effects, not domains.** Every verb says *what to do* and none says *why*. That is what
+//! lets CLX host a plugin without learning what the plugin is for: otoji emits
+//! `k "the words"` and CLX types them, knowing nothing about speech.
 //!
-//! **Effects, not domains.** Every verb here says *what to do* and none says
-//! *why*. That is what lets CLX host a plugin without learning what the plugin
-//! is for: otoji emits `k "the words"` and CLX types them, knowing nothing
-//! about speech.
-//!
-//! [`Effect::Retype`] is the one verb that needs the executor to remember
-//! something, and it is here rather than in the plugin for a reason: only CLX
-//! knows what it actually injected. A plugin doing its own backspace
-//! arithmetic would have to guess, and would be wrong the moment the user
-//! typed anything in between.
-//!
-//! Deliberately smaller than the `.clx` draft. The draft's pointer grammar has
-//! absolute coordinates, percentages, window-relative positions and
-//! `@element` targets; `Platform` offers relative movement and absolute screen
-//! points, so percentages, window origins and elements parse to
-//! [`Effect::Unsupported`] with the reason attached rather than silently doing
-//! something wrong. Widening this means widening `Platform` first.
+//! [`Effect::Retype`] is the one verb that needs the executor to remember something, and it
+//! is here rather than in the plugin for a reason: only CLX knows what it actually injected. A
+//! plugin doing its own backspace arithmetic would have to guess.
 
 use std::time::Duration;
 
+pub use clx_ipc::effect::{parse, Button, Effect, Key, Modifier, Point};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::hold;
 use crate::key_code::KeyCode;
 use crate::platform::{MouseButton, Platform};
 
-/// One parsed line. `Comment` and the two error cases are values rather than
-/// parse failures so that a stream can be executed without stopping at the
-/// first bad line — a plugin that emits one malformed effect should lose that
-/// effect, not the rest of its output.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Effect {
-    /// `k enter`, `k c-c` — tap `key` while `mods` are held.
-    Key { key: KeyCode, mods: Vec<KeyCode> },
-    /// `k "text"` — type a literal string, and begin a revisable run.
-    Type(String),
-    /// `retype "text"` — revise the current run in place. The executor diffs
-    /// against what it last typed, erases only the differing suffix and types
-    /// the replacement, so a draft becoming a correction costs a couple of
-    /// keystrokes rather than a full rewrite.
-    Retype(String),
-    /// `commit` — end the run. The next `retype` then has nothing to revise
-    /// and simply types.
-    Commit,
-    /// `m +40 -10` — move the pointer by a delta.
-    MouseMove { dx: i32, dy: i32 },
-    /// `m 400 300` — move the pointer to a point in screen coordinates
-    /// (logical points on macOS, pixels elsewhere; origin top-left of the
-    /// primary display).
-    MouseTo { x: i32, y: i32 },
-    /// `click`, `click r x2` — press and release at the current position.
-    Click { button: MouseButton, times: u32 },
-    /// `drag 10 20 -> 300 20 r` — press at one point, release at the other.
-    Drag {
-        from: Point,
-        to: Point,
-        button: MouseButton,
-    },
-    /// `md`, `md r` — press and keep holding. Only a [`crate::control`]
-    /// connection performs this: someone has to let go when the script does not.
-    ButtonDown(MouseButton),
-    /// `mu` — let go.
-    ButtonUp(MouseButton),
-    /// `scroll down 3` — positive `dy` scrolls down, `dx` right.
-    Scroll { dx: i32, dy: i32 },
-    /// `w 200ms`
-    Wait(Duration),
-    /// `# …`, or a blank line.
-    Comment,
-    /// Understood, but this build cannot perform it. Carries why.
-    Unsupported { line: String, reason: String },
-    /// Not understood at all.
-    Unknown(String),
-}
-
-/// A place on the screen, as `m` and `drag` take it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Point {
-    /// `cur`
-    Here,
-    /// `+40 -10`, `cur +40 -10`
-    By(i32, i32),
-    /// `400 300`, and `to -400 300` for a screen to the left of the main one or above it
-    To(i32, i32),
-}
-
-impl Point {
-    /// The screen point, for a pointer that is at `here`.
-    pub fn resolve(self, here: (i32, i32)) -> (i32, i32) {
-        match self {
-            Point::Here => here,
-            Point::By(dx, dy) => (here.0.saturating_add(dx), here.1.saturating_add(dy)),
-            Point::To(x, y) => (x, y),
+impl From<Key> for KeyCode {
+    fn from(key: Key) -> Self {
+        match key {
+            Key::Enter => KeyCode::Enter,
+            Key::Tab => KeyCode::Tab,
+            Key::Space => KeyCode::Space,
+            Key::Escape => KeyCode::Escape,
+            Key::Backspace => KeyCode::Backspace,
+            Key::Delete => KeyCode::Delete,
+            Key::Left => KeyCode::Left,
+            Key::Right => KeyCode::Right,
+            Key::Up => KeyCode::Up,
+            Key::Down => KeyCode::Down,
+            Key::Home => KeyCode::Home,
+            Key::End => KeyCode::End,
+            Key::PageUp => KeyCode::PageUp,
+            Key::PageDown => KeyCode::PageDown,
+            Key::Insert => KeyCode::Insert,
+            Key::CapsLock => KeyCode::CapsLock,
+            Key::F(n) => KeyCode::from_fn_number(n).expect("`parse` knows only f1 to f12"),
+            Key::Modifier(one) => one.into(),
+            Key::Char(c) => KeyCode::giving(c),
         }
     }
 }
 
-/// `cur`-relative movement and absolute screen points. Percentages,
-/// `win`/`screen` origins and `@element` targets need geometry APIs that
-/// `Platform` does not have — see the "Where the language is ahead of the
-/// engine" note in lab/clx-lang.
-fn parse_point(args: &[&str]) -> Option<Point> {
-    let signed = |s: &str| s.starts_with(['+', '-']);
-    match args {
-        ["cur"] => Some(Point::Here),
-        ["cur", dx, dy] => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
-        ["to", x, y] => Some(Point::To(x.parse().ok()?, y.parse().ok()?)),
-        [dx, dy] if signed(dx) && signed(dy) => Some(Point::By(parse_delta(dx)?, parse_delta(dy)?)),
-        [x, y] if !signed(x) && !signed(y) => Some(Point::To(x.parse().ok()?, y.parse().ok()?)),
-        _ => None,
+/// The left one, as always.
+impl From<Modifier> for KeyCode {
+    fn from(one: Modifier) -> Self {
+        match one {
+            Modifier::Ctrl => KeyCode::LCtrl,
+            Modifier::Shift => KeyCode::LShift,
+            Modifier::Alt => KeyCode::LAlt,
+            Modifier::Win => KeyCode::LWin,
+        }
     }
 }
 
-const NO_SUCH_POINT: &str =
-    "a point is `x y`, `to x y`, `+dx -dy` or `cur +dx -dy`, and `to` is for numbers below 0; no \
-     percentages, origins or elements";
+impl From<Button> for MouseButton {
+    fn from(button: Button) -> Self {
+        match button {
+            Button::Left => MouseButton::Left,
+            Button::Right => MouseButton::Right,
+            Button::Middle => MouseButton::Middle,
+        }
+    }
+}
 
-/// Scroll units. `.clx` counts in lines; `Platform::scroll_v` takes pixels.
-const PIXELS_PER_SCROLL_LINE: i32 = 16;
+/// What a platform takes for `k c-s-x`.
+pub(crate) fn combination(key: Key, mods: &[Modifier]) -> (KeyCode, Vec<KeyCode>) {
+    (key.into(), mods.iter().map(|one| (*one).into()).collect())
+}
+
+/// What can be known before anything is done.
+pub(crate) fn can_do(platform: &dyn Platform, effect: &Effect) -> Result<(), String> {
+    match effect {
+        Effect::Key { key, mods, .. } => {
+            let (key, mods) = combination(*key, mods);
+            platform.can_tap(key, &mods)
+        }
+        Effect::Type(text) | Effect::Retype(text) => platform.can_type(text),
+        Effect::MouseTo { x, y } => hold::on_screen(platform, (*x, *y)),
+        _ => Ok(()),
+    }
+}
+
+/// Taps it so often. `go_on` is asked in between.
+pub(crate) fn tap(
+    platform: &dyn Platform,
+    key: Key,
+    mods: &[Modifier],
+    times: u32,
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let (key, mods) = combination(key, mods);
+    for nth in 0..times {
+        if nth > 0 {
+            go_on()?;
+        }
+        platform.key_tap_with_mods(key, &mods, 1);
+        platform.let_them_read();
+    }
+    Ok(())
+}
+
+/// Clicks so often where the pointer is. `go_on` is asked in between.
+pub(crate) fn click(
+    platform: &dyn Platform,
+    button: Button,
+    times: u32,
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let here = hold::ready(platform)?;
+    for nth in 0..times {
+        if nth > 0 {
+            go_on()?;
+            hold::undisturbed(platform, here)?;
+        }
+        platform.mouse_button(button.into(), true);
+        platform.mouse_button(button.into(), false);
+        platform.let_them_read();
+    }
+    Ok(())
+}
 
 /// A wheel counts up as positive on every system, and [`Effect::Scroll`] down.
 /// Sideways, macOS counts left as positive and the others right.
 pub(crate) const RIGHT: i32 = if cfg!(target_os = "macos") { -1 } else { 1 };
 
+/// Pixels. Windows cuts off what is more than that in one event.
+const SCROLL_AT_ONCE: i32 = 6400;
+
 /// Scroll at once: `dx` to the right, `dy` down.
 pub(crate) fn scroll(platform: &dyn Platform, dx: i32, dy: i32) {
-    if dy != 0 {
-        platform.scroll_v(dy.saturating_neg());
-    }
-    if dx != 0 {
-        platform.scroll_h(dx.saturating_mul(RIGHT));
-    }
-}
-
-/// Map a key name to a [`KeyCode`]. Single characters are themselves.
-fn key_by_name(name: &str) -> Option<KeyCode> {
-    let lower = name.to_ascii_lowercase();
-    Some(match lower.as_str() {
-        "enter" | "return" => KeyCode::Enter,
-        "tab" => KeyCode::Tab,
-        "space" => KeyCode::Space,
-        "esc" | "escape" => KeyCode::Escape,
-        "backspace" | "bs" => KeyCode::Backspace,
-        "delete" | "del" => KeyCode::Delete,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "pageup" | "pgup" => KeyCode::PageUp,
-        "pagedown" | "pgdn" => KeyCode::PageDown,
-        "capslock" => KeyCode::CapsLock,
-        "insert" | "ins" => KeyCode::Insert,
-        // A modifier tapped on its own, as opposed to the `s-` prefix.
-        "shift" => KeyCode::LShift,
-        "ctrl" => KeyCode::LCtrl,
-        "alt" => KeyCode::LAlt,
-        "win" | "cmd" => KeyCode::LWin,
-        _ => {
-            if let Some(n) = lower.strip_prefix('f') {
-                if let Ok(n) = n.parse::<u8>() {
-                    if (1..=24).contains(&n) {
-                        return KeyCode::from_fn_number(n);
-                    }
-                }
+    for (mut left, sideways) in [(dy, false), (dx, true)] {
+        while left != 0 {
+            let step = left.clamp(-SCROLL_AT_ONCE, SCROLL_AT_ONCE);
+            match sideways {
+                true => platform.scroll_h(step * RIGHT),
+                false => platform.scroll_v(-step),
             }
-            if lower.chars().count() == 1 {
-                return KeyCode::from_char(lower.chars().next().unwrap());
-            }
-            return None;
-        }
-    })
-}
-
-/// `c` `s` `a` `w` — ctrl, shift, alt, win/cmd. Left-hand keys, as always.
-fn modifier_by_letter(c: char) -> Option<KeyCode> {
-    Some(match c {
-        'c' => KeyCode::LCtrl,
-        's' => KeyCode::LShift,
-        'a' => KeyCode::LAlt,
-        'w' => KeyCode::LWin,
-        _ => return None,
-    })
-}
-
-/// `c-s-x` → (X, [LCtrl, LShift]). A bare name is a key with no modifiers.
-fn parse_key_spec(spec: &str) -> Option<(KeyCode, Vec<KeyCode>)> {
-    let parts: Vec<&str> = spec.split('-').collect();
-    let (last, mods) = parts.split_last()?;
-
-    // `k -` is the minus key, not an empty spec with a trailing separator.
-    if last.is_empty() {
-        return key_by_name("-").map(|k| (k, Vec::new()));
-    }
-
-    let mut keys = Vec::with_capacity(mods.len());
-    for m in mods {
-        let mut chars = m.chars();
-        match (chars.next(), chars.next()) {
-            (Some(c), None) => keys.push(modifier_by_letter(c)?),
-            _ => return None, // a multi-character segment is not a modifier
+            left -= step;
         }
     }
-    Some((key_by_name(last)?, keys))
 }
 
-/// `"a\nb"` → `a`, newline, `b`. Only the four escapes the language defines.
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
+/// `retype` erases no more characters than this. A change that large is no correction but
+/// another sentence.
+const MOST_ERASED: usize = 256;
 
-fn parse_duration(s: &str) -> Option<Duration> {
-    if let Some(ms) = s.strip_suffix("ms") {
-        return ms.trim().parse::<u64>().ok().map(Duration::from_millis);
-    }
-    if let Some(sec) = s.strip_suffix('s') {
-        return sec
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .and_then(|v| Duration::try_from_secs_f64(v).ok());
-    }
-    None
-}
-
-fn parse_button(s: &str) -> Option<MouseButton> {
-    Some(match s {
-        "l" | "left" => MouseButton::Left,
-        "r" | "right" => MouseButton::Right,
-        "m" | "middle" => MouseButton::Middle,
-        _ => return None,
-    })
-}
-
-/// `x3` → 3.
-fn parse_times(s: &str) -> Option<u32> {
-    s.strip_prefix('x')?.parse().ok()
-}
-
-/// A relative coordinate: `+40`, `-10`, `40`.
-fn parse_delta(s: &str) -> Option<i32> {
-    s.strip_prefix('+').unwrap_or(s).parse().ok()
-}
-
-/// Parse one line. Never fails — see [`Effect`].
-pub fn parse(line: &str) -> Effect {
-    // A UTF-8 BOM on the first line is common enough to be worth absorbing:
-    // several languages and shells emit one by default when writing UTF-8, and
-    // without this the plugin's very first effect fails to parse for a reason
-    // that is invisible in any log.
-    let line = line.trim_start_matches('\u{feff}').trim();
-    if line.is_empty() || line.starts_with('#') {
-        return Effect::Comment;
-    }
-    let unsupported = |reason: &str| Effect::Unsupported {
-        line: line.to_string(),
-        reason: reason.to_string(),
-    };
-    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let rest = rest.trim();
-
-    match verb {
-        "k" => {
-            if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
-                return Effect::Type(unescape(&rest[1..rest.len() - 1]));
-            }
-            match parse_key_spec(rest) {
-                Some((key, mods)) => Effect::Key { key, mods },
-                None => Effect::Unknown(line.to_string()),
-            }
-        }
-
-        "retype" => {
-            if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
-                Effect::Retype(unescape(&rest[1..rest.len() - 1]))
-            } else {
-                Effect::Unknown(line.to_string())
-            }
-        }
-
-        "commit" => Effect::Commit,
-
-        "m" | "hover" => {
-            let args: Vec<&str> = rest.split_whitespace().collect();
-            match parse_point(&args) {
-                Some(Point::To(x, y)) => Effect::MouseTo { x, y },
-                Some(Point::By(dx, dy)) => Effect::MouseMove { dx, dy },
-                Some(Point::Here) | None => unsupported(NO_SUCH_POINT),
-            }
-        }
-
-        "md" | "mu" => {
-            let args: Vec<&str> = rest.split_whitespace().collect();
-            let button = match args[..] {
-                [] => Some(MouseButton::Left),
-                [name] => parse_button(name),
-                _ => None,
-            };
-            match button {
-                Some(button) if verb == "md" => Effect::ButtonDown(button),
-                Some(button) => Effect::ButtonUp(button),
-                None => unsupported("the button is `l`, `r` or `m`, without modifiers"),
-            }
-        }
-
-        "drag" => {
-            let Some((from, to)) = rest.split_once("->") else {
-                return unsupported("write `drag <from> -> <to> [button]`");
-            };
-            let from: Vec<&str> = from.split_whitespace().collect();
-            let mut to: Vec<&str> = to.split_whitespace().collect();
-            let mut button = MouseButton::Left;
-            if let Some(named) = to.last().and_then(|name| parse_button(name)) {
-                button = named;
-                to.pop();
-            }
-            match (parse_point(&from), parse_point(&to)) {
-                (Some(from), Some(to)) => Effect::Drag { from, to, button },
-                _ => unsupported(NO_SUCH_POINT),
-            }
-        }
-
-        "click" | "dbl" => {
-            let mut button = MouseButton::Left;
-            let mut times = if verb == "dbl" { 2 } else { 1 };
-            for arg in rest.split_whitespace() {
-                if let Some(b) = parse_button(arg) {
-                    button = b;
-                } else if let Some(n) = parse_times(arg) {
-                    times = n;
-                } else {
-                    return unsupported("click targets need element or coordinate support");
-                }
-            }
-            Effect::Click { button, times }
-        }
-
-        "scroll" => {
-            let args: Vec<&str> = rest.split_whitespace().collect();
-            let (dir, amount) = match args.as_slice() {
-                [dir] => (*dir, 3),
-                [dir, n] => match n.trim_end_matches("px").parse::<i32>() {
-                    Ok(v) => (
-                        *dir,
-                        if n.ends_with("px") {
-                            v
-                        } else {
-                            v.saturating_mul(PIXELS_PER_SCROLL_LINE)
-                        },
-                    ),
-                    Err(_) => return Effect::Unknown(line.to_string()),
-                },
-                _ => return unsupported("scroll targets need element support"),
-            };
-            let amount = if args.len() == 1 {
-                3 * PIXELS_PER_SCROLL_LINE
-            } else {
-                amount
-            };
-            match dir {
-                "down" => Effect::Scroll { dx: 0, dy: amount },
-                "up" => Effect::Scroll { dx: 0, dy: -amount },
-                "right" => Effect::Scroll { dx: amount, dy: 0 },
-                "left" => Effect::Scroll { dx: -amount, dy: 0 },
-                _ => Effect::Unknown(line.to_string()),
-            }
-        }
-
-        "w" => match parse_duration(rest) {
-            Some(d) => Effect::Wait(d),
-            None => Effect::Unknown(line.to_string()),
-        },
-
-        // Verbs the language defines but this executor cannot serve yet. Named
-        // explicitly so they read as "not yet" rather than "typo".
-        "wf" => unsupported("with clx-do it is `wait text \"Done\" 5s`"),
-        "mark" => unsupported("there are no named places; give a point"),
-        "scan" | "scan_stop" | "S" | "?" => unsupported("this is not for plugins"),
-
-        _ => Effect::Unknown(line.to_string()),
-    }
-}
-
-/// Never erase more than this in one revision. A revision that large is not a
-/// correction, it is a different sentence, and blindly backspacing through it
-/// would eat whatever the user had already written.
-const MAX_REVISION_ERASE: usize = 256;
+/// A platform taps no key more often in one go.
+const ERASED_AT_ONCE: usize = 128;
 
 /// Executes effects, remembering just enough to revise its own output.
 ///
@@ -449,132 +176,157 @@ impl Runner {
         self.typed = text.to_owned();
     }
 
-    /// Perform one effect.
+    /// `effect` comes next. After a key or a click the cursor can be anywhere, and `retype`
+    /// would erase what somebody else wrote there.
+    pub fn next_is(&mut self, effect: &Effect) {
+        let cursor_stays = match effect {
+            Effect::Key { .. }
+            | Effect::Click { .. }
+            | Effect::Drag { .. }
+            | Effect::ButtonDown(_)
+            | Effect::Open { .. }
+            | Effect::Switch(_)
+            | Effect::Pick(_)
+            | Effect::Commit => false,
+            Effect::Type(_)
+            | Effect::Retype(_)
+            | Effect::MouseMove { .. }
+            | Effect::MouseTo { .. }
+            | Effect::ButtonUp(_)
+            | Effect::Scroll { .. }
+            | Effect::Reveal(_)
+            | Effect::Wait(_)
+            | Effect::Tell(_)
+            | Effect::Comment => true,
+        };
+        if !cursor_stays {
+            self.typed.clear();
+        }
+    }
+
+    /// One line of a plugin. A bad one costs only itself, not the rest of what the plugin says,
+    /// so the log is all that tells about it.
+    pub fn perform_line(&mut self, line: &str, platform: &dyn Platform) {
+        let done = parse(line).and_then(|effect| self.perform(&effect, platform));
+        if let Err(why) = done {
+            eprintln!("[CLX] not performed: {}: {why}", redact(line));
+        }
+    }
+
+    /// Perform one effect, or say why not.
     ///
     /// `Wait` blocks the calling thread, so drive this somewhere that can
     /// afford to block: never the keyboard hook.
     pub fn perform(&mut self, effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
+        can_do(platform, effect)?;
+        self.next_is(effect);
+        let go_on = || Ok(());
         match effect {
+            Effect::Key { key, mods, times } => tap(platform, *key, mods, *times, &go_on)?,
             Effect::Type(text) => {
-                platform.type_text(text);
-                self.typed = text.clone();
+                platform.type_lines(text);
+                self.was_typed(text);
             }
-            Effect::Retype(text) => self.revise(text, platform),
-            Effect::Commit => self.typed.clear(),
-            other => return perform(other, platform),
+            Effect::Retype(text) => {
+                // A plugin gets no answer, and what somebody has dictated must not be lost.
+                let same = match self.can_become(text) {
+                    Ok(()) => self.back_to(text, platform, &go_on)?,
+                    Err(why) => {
+                        eprintln!("[CLX] {why}. The text is typed behind the old one instead");
+                        0
+                    }
+                };
+                platform.type_lines(&text[same..]);
+                self.was_typed(text);
+            }
+            Effect::Commit | Effect::Comment => {}
+            Effect::Tell(text) => platform.show_note(text, reading_time(text))?,
+            Effect::MouseMove { dx, dy } => platform.mouse_move_by(*dx, *dy),
+            Effect::MouseTo { x, y } => {
+                if !platform.mouse_move_to(*x, *y) {
+                    return Err(hold::not_moved(platform).into());
+                }
+            }
+            Effect::Click { button, times } => click(platform, *button, *times, &go_on)?,
+            Effect::Drag { from, to, button } => {
+                let pace = hold::Pace::Normal;
+                let done = hold::drag(platform, *from, *to, (*button).into(), pace, &go_on);
+                done.map_err(|failed| match failed {
+                    hold::Failed::BeforePress(why) | hold::Failed::Halfway(why) => why,
+                })?;
+            }
+            Effect::Scroll { dx, dy } => {
+                platform.can_point_here()?;
+                scroll(platform, *dx, *dy);
+            }
+            Effect::Wait(time) => std::thread::sleep(*time),
+            // Somebody has to let go of a button when the script does not, and what is a
+            // success for the others takes a while to see.
+            Effect::ButtonDown(_)
+            | Effect::ButtonUp(_)
+            | Effect::Open { .. }
+            | Effect::Switch(_)
+            | Effect::Reveal(_)
+            | Effect::Pick(_) => {
+                return Err("not_supported: this works through clx-do only".into());
+            }
         }
         Ok(())
     }
 
-    /// Backspace the differing suffix, type the new one.
-    fn revise(&mut self, next: &str, platform: &dyn Platform) {
-        let tail = &next[self.back_to(next, platform)..];
-        if !tail.is_empty() {
-            platform.type_text(tail);
+    /// Whether what was typed is near enough to `next` to be changed into it.
+    pub fn can_become(&self, next: &str) -> Result<(), String> {
+        match self.differs_from(next).1.len() {
+            0..=MOST_ERASED => Ok(()),
+            more => Err(format!(
+                "refused: `retype` would have to erase {more} characters, and does so with at \
+                 most {MOST_ERASED}"
+            )),
         }
-        self.typed = next.to_string();
     }
 
-    /// Backspace what `next` does not begin with. Returns how many bytes of `next` are
-    /// there already; the rest is for the caller to type.
-    pub fn back_to(&mut self, next: &str, platform: &dyn Platform) -> usize {
-        let same = self.typed.chars().zip(next.chars());
-        let same = same.take_while(|(a, b)| a == b);
-        let common: usize = same.map(|(a, _)| a.len_utf8()).sum();
-        let erase = self.typed[common..].chars().count();
-
-        if erase > MAX_REVISION_ERASE {
-            eprintln!(
-                "[CLX] revision would erase {erase} characters — refusing, and starting a \
-                 fresh run instead"
-            );
-            self.typed.clear();
-            return 0;
+    /// Backspace what `next` does not begin with, however much that is. `go_on` is asked in
+    /// between. Returns how many bytes of `next` are there already; the rest is for the caller
+    /// to type.
+    pub fn back_to(
+        &mut self,
+        next: &str,
+        platform: &dyn Platform,
+        go_on: &dyn Fn() -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let (same, others) = self.differs_from(next);
+        // How much is there before each piece, from the end.
+        let mut left = self.typed.len();
+        let mut steps = Vec::new();
+        for piece in others.rchunks(ERASED_AT_ONCE) {
+            left -= piece.iter().map(|one| one.len()).sum::<usize>();
+            steps.push((piece.len(), left));
         }
-
-        if erase > 0 {
-            platform.key_tap_n(KeyCode::Backspace, erase as i32);
+        for (nth, (count, left)) in steps.into_iter().enumerate() {
+            if nth > 0 {
+                go_on()?;
+            }
+            platform.key_tap_n(KeyCode::Backspace, count as i32);
+            self.typed.truncate(left);
         }
-        self.typed.truncate(common);
-        common
+        Ok(same)
+    }
+
+    /// How many bytes at the start are as in `next`, and what comes then. In what people see as
+    /// one character, because one Backspace takes all of it.
+    fn differs_from(&self, next: &str) -> (usize, Vec<&str>) {
+        let ones: Vec<&str> = self.typed.graphemes(true).collect();
+        let same = ones.iter().zip(next.graphemes(true));
+        let same = same.take_while(|(old, new)| *old == new).count();
+        let bytes = ones[..same].iter().map(|one| one.len()).sum();
+        (bytes, ones[same..].to_vec())
     }
 }
 
-/// Perform one stateless effect.
-///
-/// [`Effect::Type`], [`Effect::Retype`] and [`Effect::Commit`] need a
-/// [`Runner`] to remember the current run; passed here, `Retype` can only type
-/// its text outright, since there is nothing to diff against.
-///
-/// `Wait` blocks the calling thread, so run a stream somewhere that can afford
-/// to: never the keyboard hook.
-///
-/// Returns why an effect did not happen — not understood, or not available on
-/// this platform — so a caller that can answer back (the control socket) can
-/// say so. The reason never contains the line's payload; see [`redact`].
-pub fn perform(effect: &Effect, platform: &dyn Platform) -> Result<(), String> {
-    match effect {
-        Effect::Key { key, mods } => platform.key_tap_with_mods(*key, mods, 1),
-        Effect::Type(text) | Effect::Retype(text) => platform.type_text(text),
-        Effect::Commit => {}
-        Effect::MouseMove { dx, dy } => platform.mouse_move_by(*dx, *dy),
-        Effect::MouseTo { x, y } => {
-            if !platform.mouse_move_to(*x, *y) {
-                return Err(crate::hold::NO_POINTS.into());
-            }
-        }
-        Effect::Click { button, times } => {
-            for _ in 0..*times {
-                platform.mouse_button(*button, true);
-                platform.mouse_button(*button, false);
-            }
-        }
-        Effect::Drag { from, to, button } => {
-            if let Err(crate::hold::Failed::BeforePress(why) | crate::hold::Failed::Halfway(why)) =
-                crate::hold::drag(
-                    platform,
-                    *from,
-                    *to,
-                    *button,
-                    crate::hold::Pace::Normal,
-                    &|| Ok(()),
-                )
-            {
-                eprintln!("[CLX] drag: {why}");
-                return Err(why);
-            }
-        }
-        Effect::ButtonDown(_) | Effect::ButtonUp(_) => {
-            let why = "`md` and `mu` work through clx-do only; use `drag`";
-            eprintln!("[CLX] {why}");
-            return Err(why.into());
-        }
-        Effect::Scroll { dx, dy } => {
-            scroll(platform, *dx, *dy);
-        }
-        Effect::Wait(d) => std::thread::sleep(*d),
-        Effect::Comment => {}
-        // Both of these used to print the whole line. A plugin's effects may
-        // carry anything the plugin types — including, if someone ever writes a
-        // password plugin, a password. `k "…"` only parses when the payload both
-        // starts and ends with a quote, so a secret containing an unescaped quote
-        // would fail to parse and be echoed verbatim to inherited stderr, into
-        // terminal scrollback or a watchdog log. One quoting bug away, silently.
-        //
-        // The verb is what makes the message useful; the payload is what makes it
-        // dangerous. Print the first word and the length, never the content.
-        Effect::Unsupported { line, reason } => {
-            let msg = format!("effect not available: {}  ({reason})", redact(line));
-            eprintln!("[CLX] {msg}");
-            return Err(msg);
-        }
-        Effect::Unknown(line) => {
-            let msg = format!("unrecognised effect: {}", redact(line));
-            eprintln!("[CLX] {msg}");
-            return Err(msg);
-        }
-    }
-    Ok(())
+/// How long a note stays, so that one can read it.
+pub fn reading_time(text: &str) -> Duration {
+    let time = Duration::from_millis(1500 + 60 * text.chars().count() as u64);
+    time.clamp(Duration::from_secs(3), Duration::from_secs(12))
 }
 
 /// Parse and perform every line of a stream.
@@ -586,7 +338,23 @@ pub fn perform_stream(reader: impl std::io::BufRead, platform: &dyn Platform) {
     let mut runner = Runner::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        let _ = runner.perform(&parse(&line), platform);
+        runner.perform_line(&line, platform);
+    }
+}
+
+/// A line for the log, without what it carries.
+///
+/// A plugin may type anything, also a password. One quote too much in it, and the line cannot be
+/// read, so it must not be repeated. The verb is what makes the message useful, and only what
+/// is a verb is printed.
+fn redact(line: &str) -> String {
+    let line = line.trim();
+    let verb = line.split_whitespace().next().unwrap_or_default();
+    let rest = line.len() - verb.len();
+    match clx_ipc::effect::VERBS.contains(&verb) {
+        true if rest == 0 => format!("`{verb}`"),
+        true => format!("`{verb}` and {} more bytes", rest - 1),
+        false => format!("a line of {} bytes", line.len()),
     }
 }
 
@@ -594,6 +362,7 @@ pub fn perform_stream(reader: impl std::io::BufRead, platform: &dyn Platform) {
 mod tests {
     use super::*;
     use crate::test_platform::{Call, MockPlatform};
+    use std::cell::Cell;
 
     fn run(script: &str) -> MockPlatform {
         let p = MockPlatform::new();
@@ -601,51 +370,85 @@ mod tests {
         p
     }
 
+    fn perform(line: &str, platform: &dyn Platform) -> Result<(), String> {
+        Runner::new().perform(&parse(line)?, platform)
+    }
+
     #[test]
-    fn keys_and_modifiers() {
+    fn a_combination_of_keys() {
+        use KeyCode::{Char, Enter, Equal, LAlt, LCtrl, LShift, LWin, C, D1, F12};
+        for (line, keys) in [
+            ("k enter", &[Enter][..]),
+            ("k c-c", &[LCtrl, C]),
+            ("k c-s-a-w-f12", &[LCtrl, LShift, LAlt, LWin, F12]),
+            ("k shift", &[LShift]),
+            ("k ;", &[Char(';')]),
+            // Shift is a part of these, but not twice.
+            ("k !", &[LShift, D1]),
+            ("k c-+", &[LCtrl, LShift, Equal]),
+            ("k s-+", &[LShift, Equal]),
+            ("k w-:", &[LWin, LShift, Char(';')]),
+        ] {
+            let down = keys.iter().map(|key| Call::KeyDown(*key));
+            let up = keys.iter().rev().map(|key| Call::KeyUp(*key));
+            let calls: Vec<Call> = down.chain(up).collect();
+            assert_eq!(run(line).calls(), calls, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_character_without_a_key_is_told() {
+        let p = MockPlatform::new();
+        for (line, hint) in [("k é", "; to type it: `k \"é\"`"), ("k c-水 x3", "held")] {
+            let why = perform(line, &p).unwrap_err();
+            assert!(why.starts_with("not_supported: no key"), "{why}");
+            assert!(why.ends_with(hint), "{why}");
+        }
+        assert_eq!(p.calls(), []);
+        let why = crate::platform::no_key_gives;
+        assert!(why('"', false, true).ends_with(r#": `k "\""`"#));
+        assert!(why('é', false, false).ends_with("gives `é`"));
+    }
+
+    #[test]
+    fn a_key_can_be_tapped_many_times() {
+        // Each time all of it, so that Alt is let go before the next one.
+        for (once, often) in [("k a-tab", "k a-tab x3"), ("click r", "click r x3")] {
+            let once = run(once).calls();
+            assert_eq!(run(often).calls(), vec![once; 3].concat(), "{often}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_can_tell_but_not_open() {
+        let p = run(concat!(
+            "tell \"the tea is ready\"\n",
+            "open app \"Notes\"\n",
+            "switch to app \"Notes\"\n",
+            "reveal 7\n",
+            "pick 7\n",
+            "md\n",
+            "mu\n",
+        ));
+        assert_eq!(p.calls(), [Call::ShowNote("the tea is ready".into())]);
+    }
+
+    #[test]
+    fn a_new_line_is_a_key() {
+        let p = run("k \"one\\ntwo\\n\"");
+        let [down, up] = [Call::KeyDown, Call::KeyUp].map(|key| key(KeyCode::Enter));
+        let text = |t: &str| Call::TypeText(t.into());
+        let enter = [down, up];
         assert_eq!(
-            parse("k enter"),
-            Effect::Key {
-                key: KeyCode::Enter,
-                mods: vec![]
-            }
-        );
-        assert_eq!(
-            parse("k c-c"),
-            Effect::Key {
-                key: KeyCode::from_char('c').unwrap(),
-                mods: vec![KeyCode::LCtrl]
-            }
-        );
-        assert_eq!(
-            parse("k c-s-a-w-x").unwrap_mods_len(),
-            4,
-            "every modifier letter should be accepted together"
+            p.calls(),
+            [&[text("one")], &enter[..], &[text("two")], &enter].concat()
         );
     }
 
     #[test]
-    fn function_keys_parse() {
-        assert!(matches!(parse("k f12"), Effect::Key { .. }));
-        assert!(matches!(parse("k f99"), Effect::Unknown(_)));
-    }
-
-    #[test]
-    fn a_modifier_can_be_tapped_alone() {
-        assert_eq!(
-            parse("k shift"),
-            Effect::Key {
-                key: KeyCode::LShift,
-                mods: vec![]
-            }
-        );
-    }
-
-    #[test]
-    fn strings_are_typed_not_tapped() {
-        assert_eq!(parse(r#"k "hi""#), Effect::Type("hi".into()));
-        assert_eq!(parse(r#"k "a\nb""#), Effect::Type("a\nb".into()));
-        assert_eq!(parse(r#"k "q\"q""#), Effect::Type("q\"q".into()));
+    fn a_note_stays_until_one_has_read_it() {
+        let time = |length| reading_time(&"x".repeat(length)).as_secs();
+        assert_eq!((time(0), time(100), time(1000)), (3, 7, 12));
     }
 
     #[test]
@@ -653,44 +456,17 @@ mod tests {
         // PowerShell, among others, writes a BOM when asked for UTF-8. Without
         // tolerance here, a plugin's opening line silently does nothing and
         // nothing in any log says why.
-        let with_bom = format!("{}k \"hi\"", '\u{feff}');
-        assert_eq!(parse(&with_bom), Effect::Type("hi".into()));
+        let p = run("\u{feff}k \"hi\"");
+        assert_eq!(p.calls(), [Call::TypeText("hi".into())]);
     }
 
     #[test]
     fn comments_and_blanks_do_nothing() {
-        assert_eq!(parse("# note"), Effect::Comment);
-        assert_eq!(parse("   "), Effect::Comment);
-        assert!(run("# just a comment\n\n").calls.lock().unwrap().is_empty());
+        assert_eq!(run("# just a comment\n\n   \n").calls(), []);
     }
 
     #[test]
-    fn waits_accept_both_units() {
-        assert_eq!(parse("w 200ms"), Effect::Wait(Duration::from_millis(200)));
-        assert_eq!(parse("w 2s"), Effect::Wait(Duration::from_secs(2)));
-        assert!(matches!(parse("w 5"), Effect::Unknown(_)));
-        // Too long to represent, which used to panic.
-        assert!(matches!(parse("w 1e300s"), Effect::Unknown(_)));
-        assert!(matches!(parse("w -1s"), Effect::Unknown(_)));
-    }
-
-    #[test]
-    fn relative_and_absolute_movement() {
-        assert_eq!(parse("m +40 -10"), Effect::MouseMove { dx: 40, dy: -10 });
-        assert_eq!(parse("m cur +5 +5"), Effect::MouseMove { dx: 5, dy: 5 });
-        assert_eq!(parse("m 400 300"), Effect::MouseTo { x: 400, y: 300 });
-        for (x, y) in [(-1970, -160), (-1970, 160), (400, -160), (400, 300)] {
-            assert_eq!(parse(&format!("m to {x} {y}")), Effect::MouseTo { x, y });
-        }
-        assert!(matches!(parse("m -1970 160"), Effect::Unsupported { .. }));
-        // Mixed forms and percentages are in the language but not in
-        // Platform, and must say so rather than move somewhere arbitrary.
-        assert!(matches!(parse("m 400 -3"), Effect::Unsupported { .. }));
-        assert!(matches!(parse("m 50% 50%"), Effect::Unsupported { .. }));
-    }
-
-    #[test]
-    fn absolute_movement_reports_a_platform_without_it() {
+    fn what_a_platform_cannot_do_is_told() {
         /// The trait's defaults, as on Linux.
         struct RelativeOnly;
         impl Platform for RelativeOnly {
@@ -702,197 +478,175 @@ mod tests {
             fn mouse_button(&self, _: MouseButton, _: bool) {}
         }
         let p = RelativeOnly;
-        assert!(perform(&parse("m 10 20"), &p).is_err());
-        assert!(perform(&parse("nonsense"), &p).is_err());
-        assert!(perform(&parse("m +1 +1"), &p).is_ok());
-        assert!(perform(&parse("m 10 20"), &MockPlatform::new()).is_ok());
+        for line in [
+            "m 10 20",
+            "drag cur -> 5 5",
+            "tell \"tea\"",
+            "k \"水\"",
+            "retype \"水\"",
+        ] {
+            let why = perform(line, &p).unwrap_err();
+            assert!(why.starts_with("not_supported: "), "{line}: {why}");
+        }
+        for line in ["m +1 +1", "k ;", "k \"it's `~\\\":\"", "click x2"] {
+            assert_eq!(perform(line, &p), Ok(()), "{line}");
+        }
     }
 
     #[test]
-    fn clicks_count_and_choose_a_button() {
-        assert_eq!(
-            parse("click"),
-            Effect::Click {
-                button: MouseButton::Left,
-                times: 1
-            }
-        );
-        assert_eq!(
-            parse("click r"),
-            Effect::Click {
-                button: MouseButton::Right,
-                times: 1
-            }
-        );
-        assert_eq!(
-            parse("dbl"),
-            Effect::Click {
-                button: MouseButton::Left,
-                times: 2
-            }
-        );
-        assert_eq!(
-            parse("click r x3"),
-            Effect::Click {
-                button: MouseButton::Right,
-                times: 3
-            }
-        );
+    fn a_point_has_to_be_on_a_screen_but_a_distance_ends_at_the_edge() {
+        let p = MockPlatform::new();
+        *p.screen.lock().unwrap() = Some((0, 0, 1000, 800));
+        *p.cursor.lock().unwrap() = Some((900, 100));
+        for line in [
+            "m 1000 100",
+            "m to -1 5",
+            "drag 1000 100 -> 5 5",
+            "drag 5 5 -> 5 800",
+        ] {
+            let why = perform(line, &p).unwrap_err();
+            assert!(why.starts_with("no_effect: "), "{why}");
+            assert!(why.contains("outside of the screens"), "{why}");
+        }
+        assert_eq!(p.calls(), []);
+        assert_eq!(perform("m 999 799", &p), Ok(()));
+        assert_eq!(perform("drag 900 700 -> +500 0", &p), Ok(()));
+        assert_eq!(p.cursor_pos(), Some((999, 700)));
     }
 
     #[test]
-    fn drags_take_two_points_and_a_button() {
-        let drag = |from, to, button| Effect::Drag { from, to, button };
-        let (left, right) = (MouseButton::Left, MouseButton::Right);
-        assert_eq!(
-            parse("drag 10 20 -> 300 20"),
-            drag(Point::To(10, 20), Point::To(300, 20), left)
-        );
-        assert_eq!(
-            parse("drag cur -> cur +300 0 r"),
-            drag(Point::Here, Point::By(300, 0), right)
-        );
-        assert_eq!(
-            parse("drag cur->-5 +5"),
-            drag(Point::Here, Point::By(-5, 5), left)
-        );
-        assert_eq!(parse("md"), Effect::ButtonDown(left));
-        assert_eq!(parse("mu right"), Effect::ButtonUp(right));
-    }
-
-    #[test]
-    fn a_plugin_can_drag_but_not_hold() {
+    fn a_plugin_can_drag() {
         let p = MockPlatform::new();
         *p.cursor.lock().unwrap() = Some((0, 0));
-        assert!(perform(&parse("md"), &p).is_err());
-        assert_eq!(p.calls(), []);
-        perform(&parse("drag cur -> 40 0"), &p).unwrap();
+        perform("drag cur -> 40 0 r", &p).unwrap();
+        let press = Call::MouseButton(MouseButton::Right, true);
+        assert_eq!(p.calls().first(), Some(&press));
         assert!(p.down.lock().unwrap().is_empty());
         assert_eq!(p.cursor_pos(), Some((40, 0)));
     }
 
     #[test]
-    fn scrolling_has_a_direction() {
-        assert_eq!(
-            parse("scroll down 1"),
-            Effect::Scroll {
-                dx: 0,
-                dy: PIXELS_PER_SCROLL_LINE
-            }
-        );
-        assert_eq!(
-            parse("scroll up 1"),
-            Effect::Scroll {
-                dx: 0,
-                dy: -PIXELS_PER_SCROLL_LINE
-            }
-        );
-        assert_eq!(parse("scroll down 48px"), Effect::Scroll { dx: 0, dy: 48 });
-        assert!(matches!(parse("scroll sideways"), Effect::Unknown(_)));
-    }
-
-    #[test]
-    fn unimplemented_verbs_say_why_rather_than_looking_like_typos() {
-        for line in [
-            "wf \"Save\" 3s",
-            "drag a -> b",
-            "drag 1 2 3 4",
-            "md s-l",
-            "md x1",
-            "mark here",
-            "? screen",
-        ] {
-            assert!(
-                matches!(parse(line), Effect::Unsupported { .. }),
-                "{line} should report a reason"
-            );
-        }
-        assert!(matches!(parse("frobnicate"), Effect::Unknown(_)));
+    fn a_wheel_turns_as_far_as_it_says() {
+        assert_eq!(run("scroll down").calls(), [Call::ScrollV(-48)]);
+        assert_eq!(run("scroll up 45px").calls(), [Call::ScrollV(45)]);
+        assert_eq!(run("scroll right 1").calls(), [Call::ScrollH(16 * RIGHT)]);
+        // More than one event can say.
+        let far = [6400, 6400, 3200].map(|step| Call::ScrollV(-step));
+        assert_eq!(run("scroll down 1000").calls(), far);
+        let far = [6400, 1].map(|step| Call::ScrollH(-step * RIGHT));
+        assert_eq!(run("scroll left 6401px").calls(), far);
     }
 
     #[test]
     fn a_stream_performs_in_order_and_survives_a_bad_line() {
         let p = run("k enter\nnonsense verb\nk \"hi\"\n");
-        let calls = p.calls.lock().unwrap();
+        let calls = p.calls();
         // The bad line is skipped; the good ones on either side still happen.
-        assert!(calls
-            .iter()
-            .any(|c| matches!(c, Call::TypeText(t) if t == "hi")));
-        assert!(
-            calls.len() >= 2,
-            "expected the enter tap and the typed text"
-        );
-    }
-
-    #[test]
-    fn a_plugin_needs_no_more_than_this() {
-        // What otoji would emit: CLX types the words and knows nothing else.
-        let p = run("# partial\nk \"hello world\"\n");
-        let calls = p.calls.lock().unwrap();
-        assert!(calls
-            .iter()
-            .any(|c| matches!(c, Call::TypeText(t) if t == "hello world")));
+        assert_eq!(calls.last(), Some(&Call::TypeText("hi".into())));
+        assert_eq!(calls.len(), 3, "a key goes down and up: {calls:?}");
     }
 
     fn typed_and_erased(p: &MockPlatform) -> (String, usize) {
-        let calls = p.calls.lock().unwrap();
         let mut text = String::new();
         let mut erased = 0;
-        for c in calls.iter() {
+        for c in p.calls() {
             match c {
-                Call::TypeText(t) => text.push_str(t),
-                Call::KeyTapExtended(KeyCode::Backspace) | Call::KeyDown(KeyCode::Backspace) => {
-                    erased += 1
-                }
+                Call::TypeText(t) => text.push_str(&t),
+                Call::KeyDown(KeyCode::Backspace) => erased += 1,
                 _ => {}
             }
         }
         (text, erased)
     }
 
+    /// What `retype` does after `before`: what it types, and how much it erases.
+    fn retyped(before: &str, next: &str) -> (String, usize) {
+        let p = MockPlatform::new();
+        let mut runner = Runner::new();
+        for line in before.lines() {
+            let _ = runner.perform(&parse(line).unwrap(), &p);
+        }
+        p.clear();
+        runner.perform(&Effect::Retype(next.into()), &p).unwrap();
+        typed_and_erased(&p)
+    }
+
     #[test]
     fn retype_revises_only_the_differing_suffix() {
         // The shape every streaming recogniser produces: a draft, then a fix.
-        let p = run("k \"hello worl\"\nretype \"hello world\"\n");
-        let (text, _) = typed_and_erased(&p);
-        assert!(text.ends_with('d'), "the correction should be typed");
-        // "hello worl" -> "hello world" shares a 10-character prefix, so the
-        // revision is one keystroke, not eleven.
-        assert!(
-            text.len() < "hello worlhello world".len(),
-            "a shared prefix must not be retyped: {text:?}"
-        );
+        let draft = "k \"hello worl\"";
+        assert_eq!(retyped(draft, "hello world"), ("d".into(), 0));
+        assert_eq!(retyped(draft, "hello word"), ("d".into(), 1));
+        assert_eq!(retyped(draft, "hello worl"), (String::new(), 0));
+        assert_eq!(retyped(draft, ""), (String::new(), 10));
+        assert_eq!(retyped(draft, "Hello"), ("Hello".into(), 10));
+        assert_eq!(retyped("", "hello"), ("hello".into(), 0));
+        let twice = "k \"tea\"\nretype \"teas\"";
+        assert_eq!(retyped(twice, "team"), ("m".into(), 1));
     }
 
+    /// One Backspace takes a whole character, of however many parts.
     #[test]
-    fn retype_after_commit_starts_fresh() {
-        let p = MockPlatform::new();
-        let mut r = Runner::new();
-        let _ = r.perform(&parse("k \"abc\""), &p);
-        let _ = r.perform(&parse("commit"), &p);
-        let _ = r.perform(&parse("retype \"xyz\""), &p);
-        let (_, erased) = typed_and_erased(&p);
-        assert_eq!(erased, 0, "a committed run must not be backspaced over");
+    fn retype_counts_what_people_see() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}";
+        let draft = format!("k \"e\u{301}{family}水🇯🇵\"");
+        assert_eq!(retyped(&draft, ""), (String::new(), 4));
+        let next = format!("e\u{301}{family}");
+        assert_eq!(retyped(&draft, &next), (String::new(), 2));
+        // The first part of both is the same.
+        assert_eq!(retyped("k \"e\u{301}\"", "e"), ("e".into(), 1));
+        assert_eq!(retyped("k \"e\"", "e\u{301}"), ("e\u{301}".into(), 1));
     }
 
+    /// The cursor may be somewhere else then, and Backspace would eat what the user wrote.
     #[test]
-    fn an_identical_revision_does_nothing() {
-        let p = MockPlatform::new();
-        let mut r = Runner::new();
-        let _ = r.perform(&parse("k \"same\""), &p);
-        let before = p.calls.lock().unwrap().len();
-        let _ = r.perform(&parse("retype \"same\""), &p);
-        assert_eq!(p.calls.lock().unwrap().len(), before);
+    fn retype_forgets_the_text_after_a_key_or_a_click() {
+        for (between, erased) in [
+            ("commit", 0),
+            ("k enter", 0),
+            ("k left x2", 0),
+            ("click", 0),
+            ("drag cur -> +5 0", 0),
+            ("m 5 5", 5),
+            ("m +1 0", 5),
+            ("scroll down", 5),
+            ("w 1ms", 5),
+            ("tell \"wait\"", 5),
+            ("# a note", 5),
+            // No key gives it, so nothing was done.
+            ("k é", 5),
+        ] {
+            let before = format!("k \"draft\"\n{between}");
+            assert_eq!(retyped(&before, "tea"), ("tea".into(), erased), "{between}");
+        }
     }
 
     #[test]
     fn a_wild_revision_refuses_to_backspace_through_the_document() {
+        for (length, erased) in [(MOST_ERASED, MOST_ERASED), (MOST_ERASED + 1, 0)] {
+            let draft = format!("k \"{}\"", "x".repeat(length));
+            assert_eq!(retyped(&draft, "tea"), ("tea".into(), erased));
+        }
+    }
+
+    /// All of it, although a platform taps no key more often than 128 times in one go.
+    #[test]
+    fn a_long_revision_goes_in_steps_and_can_be_stopped() {
         let p = MockPlatform::new();
-        let mut r = Runner::new();
-        let _ = r.perform(&Effect::Type("x".repeat(MAX_REVISION_ERASE + 50)), &p);
-        let _ = r.perform(&Effect::Retype("completely different".into()), &p);
-        let (_, erased) = typed_and_erased(&p);
-        assert_eq!(erased, 0, "should type fresh rather than erase that much");
+        let mut runner = Runner::new();
+        let text = format!("ab{}", "é".repeat(200));
+        runner.was_typed(&text);
+        let asked = Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            Err("locked".to_owned())
+        };
+        assert_eq!(runner.back_to("a", &p, &stop), Err("locked".into()));
+        assert_eq!((asked.get(), typed_and_erased(&p).1), (1, 128));
+        // It knows what is left.
+        p.clear();
+        assert_eq!(runner.back_to("a", &p, &|| Ok(())), Ok(1));
+        assert_eq!(typed_and_erased(&p).1, 201 - 128);
     }
 
     #[test]
@@ -908,43 +662,17 @@ mod tests {
         assert!(text.contains("The quick brown fox."), "got {text:?}");
     }
 
-    // small helper so the modifier test reads cleanly
-    impl Effect {
-        fn unwrap_mods_len(&self) -> usize {
-            match self {
-                Effect::Key { mods, .. } => mods.len(),
-                other => panic!("expected a key effect, got {other:?}"),
-            }
+    #[test]
+    fn a_log_does_not_repeat_what_a_line_carries() {
+        for (line, told) in [
+            (r#"k "hunter2 is not the password"#, "`k` and 28 more bytes"),
+            ("k hunter2", "`k` and 7 more bytes"),
+            (" commit ", "`commit`"),
+            (r#"k"hunter2""#, "a line of 10 bytes"),
+            ("hunter2", "a line of 7 bytes"),
+            ("", "a line of 0 bytes"),
+        ] {
+            assert_eq!(redact(line), told);
         }
-    }
-}
-
-/// A one-line effect, with its payload withheld.
-///
-/// Diagnostics about a malformed effect need to say *which verb* misbehaved, not
-/// what it carried: the payload is exactly the part that might be a secret. Keeps
-/// the first whitespace-delimited token and reports how much was suppressed.
-fn redact(line: &str) -> String {
-    let line = line.trim();
-    match line.split_once(char::is_whitespace) {
-        Some((verb, rest)) => format!("{verb} <{} chars withheld>", rest.trim().len()),
-        None => line.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod redaction_tests {
-    use super::redact;
-
-    #[test]
-    fn the_verb_survives_and_the_payload_does_not() {
-        let out = redact(r#"k "hunter2 is not the password""#);
-        assert!(out.starts_with('k'), "the verb is the useful part: {out}");
-        assert!(!out.contains("hunter2"), "payload leaked: {out}");
-    }
-
-    #[test]
-    fn a_bare_verb_is_printed_whole() {
-        assert_eq!(redact("commit"), "commit");
     }
 }

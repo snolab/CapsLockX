@@ -186,6 +186,10 @@ impl Platform for LinuxPlatform {
         }
     }
 
+    fn let_them_read(&self) {
+        std::thread::sleep(PACE);
+    }
+
     fn type_text(&self, text: &str) {
         for (key, shift) in text.chars().filter_map(typed_key) {
             match shift {

@@ -1,4 +1,5 @@
-//! Keeping the endpoint file of an elevated clx away from normal processes.
+//! Keeping the endpoint file of an elevated clx away from normal processes, and seeing that a
+//! client has ended.
 //!
 //! Windows stops a normal process from sending input to an elevated window. An
 //! elevated clx may send it, so its token must not reach a normal process of
@@ -7,8 +8,9 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
+use std::net::TcpStream;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{FromRawHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
@@ -22,6 +24,12 @@ const SDDL_REVISION_1: u32 = 1;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const CREATE_NEW: u32 = 1;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const WAIT_OBJECT_0: u32 = 0;
+const AF_INET: u32 = 2;
+/// `TCP_TABLE_OWNER_PID_CONNECTIONS`
+const OWNERS: i32 = 4;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 #[repr(C)]
 struct SecurityAttributes {
@@ -30,8 +38,22 @@ struct SecurityAttributes {
     inherit: i32,
 }
 
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetExtendedTcpTable(
+        table: *mut c_void,
+        size: *mut u32,
+        sorted: i32,
+        family: u32,
+        class: i32,
+        reserved: u32,
+    ) -> u32;
+}
+
 #[link(name = "kernel32")]
 extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, id: u32) -> RawHandle;
+    fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
     fn GetCurrentProcess() -> RawHandle;
     fn CloseHandle(handle: RawHandle) -> i32;
     fn LocalFree(memory: *mut c_void) -> *mut c_void;
@@ -62,6 +84,51 @@ extern "system" {
         descriptor: *mut *mut c_void,
         size: *mut u32,
     ) -> i32;
+}
+
+/// A program that runs, or did.
+pub(crate) struct Process(OwnedHandle);
+
+impl Process {
+    /// The one at the other end of a connection.
+    pub(crate) fn behind(socket: &TcpStream) -> Option<Self> {
+        let id = owner_of(
+            socket.peer_addr().ok()?.port(),
+            socket.local_addr().ok()?.port(),
+        )?;
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, id);
+            (!handle.is_null()).then(|| Self(OwnedHandle::from_raw_handle(handle)))
+        }
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+}
+
+/// The number of the program that has this end of a connection on this computer.
+fn owner_of(port: u16, other_port: u16) -> Option<u32> {
+    // How many there are, and then of each: state, address, port, the other address, the other
+    // port, program.
+    const PARTS: usize = 6;
+    let mut table = vec![0u32; 1 + 500 * PARTS];
+    loop {
+        let mut size = (table.len() * 4) as u32;
+        let into = table.as_mut_ptr().cast();
+        match unsafe { GetExtendedTcpTable(into, &mut size, 0, AF_INET, OWNERS, 0) } {
+            0 => break,
+            // More can come meanwhile.
+            ERROR_INSUFFICIENT_BUFFER => table.resize(size as usize / 4 + 50 * PARTS, 0),
+            _ => return None,
+        }
+    }
+    // They are in the order of the network.
+    let is = |told: u32, port: u16| u16::from_be(told as u16) == port;
+    let (ends, _) = table[1..].as_chunks::<PARTS>();
+    let mut ends = ends.iter().take(table[0] as usize);
+    let end = ends.find(|it| is(it[2], port) && is(it[4], other_port))?;
+    Some(end[5])
 }
 
 /// Whether this process runs as administrator. An error is not a "no".
@@ -184,6 +251,41 @@ mod tests {
             CloseHandle(token);
             result
         }
+    }
+
+    /// A client for the next test, in a program of its own.
+    #[test]
+    #[ignore = "waits to be ended"]
+    fn connects_and_stays() {
+        let at = std::env::var_os("CLX_TEST_ENDPOINT").expect("the next test sets it");
+        let _client = tcp::connect(&Endpoint::at(at)).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_client_that_was_ended_is_gone() {
+        use crate::Conn;
+        let dir = std::env::temp_dir().join(format!("clxipc-gone-{}", std::process::id()));
+        let endpoint = Endpoint::at(dir.join("clx-ipc"));
+        let listener = tcp::Listener::bind(&endpoint).unwrap();
+        let mut client = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "windows::tests::connects_and_stays"])
+            .env("CLX_TEST_ENDPOINT", &endpoint.path)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = listener.accept().unwrap();
+        let was_there = !server.peer_gone();
+        client.kill().unwrap();
+        client.wait().unwrap();
+        assert!(was_there && server.peer_gone());
+
+        // This one only has finished writing.
+        let client = tcp::connect(&endpoint).unwrap();
+        let server = listener.accept().unwrap();
+        client.finish_writing().unwrap();
+        assert!(!server.peer_gone());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

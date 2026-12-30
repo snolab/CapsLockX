@@ -135,20 +135,12 @@ fn to_effect(step: &Step<'_>) -> Result<Effect, String> {
         return Ok(Effect::Type((*text).to_string()));
     }
     if let Some(spec) = &step.key {
-        return match effects::parse(&format!("k {spec}")) {
-            Effect::Unknown(_) | Effect::Unsupported { .. } => {
-                Err(format!("{spec:?} is not a key or chord"))
-            }
-            effect => Ok(effect),
-        };
+        return effects::parse(&format!("k {spec}"))
+            .map_err(|why| format!("{spec:?} is not a key or chord: {why}"));
     }
     if let Some(spec) = &step.wait {
-        return match effects::parse(&format!("w {spec}")) {
-            Effect::Unknown(_) | Effect::Unsupported { .. } => {
-                Err(format!("{spec:?} is not a duration — try 200ms or 1s"))
-            }
-            effect => Ok(effect),
-        };
+        return effects::parse(&format!("w {spec}"))
+            .map_err(|why| format!("{spec:?} is not a duration: {why}"));
     }
     Err("no recognised field — expected type, key or wait".to_string())
 }

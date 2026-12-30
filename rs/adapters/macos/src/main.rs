@@ -31,6 +31,8 @@ mod keyboard_layout_overlay;
 #[cfg(target_os = "macos")]
 mod launch_at_login;
 #[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
 mod marked_icon;
 #[cfg(target_os = "macos")]
 mod mic_mode;
@@ -43,6 +45,8 @@ mod prefs;
 #[cfg(target_os = "macos")]
 mod permission;
 #[cfg(target_os = "macos")]
+mod programs;
+#[cfg(target_os = "macos")]
 mod screen_read;
 #[cfg(target_os = "macos")]
 mod setup;
@@ -54,6 +58,10 @@ mod spaces;
 mod system_audio;
 #[cfg(target_os = "macos")]
 mod tray;
+#[cfg(target_os = "macos")]
+mod tree;
+#[cfg(target_os = "macos")]
+mod unfold;
 #[cfg(target_os = "macos")]
 mod voice_capture;
 #[cfg(target_os = "macos")]
@@ -91,6 +99,7 @@ Space+M, and give your agent the text that is shown there. For scripts there is 
                 eprintln!("usage: clx plugin <command> [args...]");
                 std::process::exit(2);
             };
+            layout::follow();
             let platform = output::MacPlatform::new();
             match capslockx_core::plugin::run(command, rest, &platform) {
                 capslockx_core::plugin::Outcome::Exited(code) => std::process::exit(code),
@@ -331,6 +340,7 @@ KEYS, while you hold CapsLock or Space:
     std::thread::spawn(spaces::end_leftover_drag);
     capslock_remap::install_cleanup_handlers();
 
+    layout::follow();
     // Not `MacPlatform::new()`: that spawns warmers the engine already runs.
     capslockx_core::control::start(std::sync::Arc::new(output::MacPlatform));
 

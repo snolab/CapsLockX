@@ -5,11 +5,13 @@ on:
     branches: [main, beta, prod]
     paths:
       - "rs/**"
+      - "docs/clx-lang/language.md" # clx-do prints it, and a test compares it
       - ".github/workflows/ci-rust.yml"
   pull_request:
     branches: [main, beta, prod]
     paths:
       - "rs/**"
+      - "docs/clx-lang/language.md" # clx-do prints it, and a test compares it
       - ".github/workflows/ci-rust.yml"
 
 permissions:
@@ -89,6 +91,7 @@ jobs:
             core:
               - 'rs/core/**'
               - 'rs/ipc/**'
+              - 'docs/clx-lang/language.md'
               - 'rs/Cargo.toml'
               - 'rs/Cargo.lock'
               - 'rs/tools/**'

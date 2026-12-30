@@ -124,9 +124,7 @@ impl Hold {
                 LIMIT.as_secs()
             ));
         }
-        if let Some(at) = self.at {
-            undisturbed(platform, at)?;
-        }
+        undisturbed(platform, self.at)?;
         if self.seen_down && platform.mouse_button_is_down(self.button) == Some(false) {
             return Err("interrupted: somebody else let the button go".into());
         }
@@ -207,6 +205,16 @@ pub enum Failed {
 pub const NO_POINTS: &str =
     "not_supported: points on the screen are not available on this platform; `m +10 -5` is";
 
+const STUCK: &str = "no_effect: the system does not let the pointer move";
+
+/// Why [`Platform::mouse_move_to`] did not move the pointer.
+pub(crate) fn not_moved(platform: &dyn Platform) -> &'static str {
+    match platform.cursor_pos() {
+        Some(_) => STUCK,
+        None => NO_POINTS,
+    }
+}
+
 /// Press at `from`, move to `to` at `pace`, release. `go_on` is asked at every
 /// step whether anybody still wants this.
 pub fn drag(
@@ -220,20 +228,37 @@ pub fn drag(
     let before = |why: &str| Failed::BeforePress(why.into());
     let here = platform.cursor_pos().ok_or_else(|| before(NO_POINTS))?;
     go_on().map_err(Failed::BeforePress)?;
-    let start = from.resolve(here);
-    let start = platform.clamp_to_screens(start.0, start.1);
+    let start = destination(platform, from, here).map_err(Failed::BeforePress)?;
+    let end = destination(platform, to, start).map_err(Failed::BeforePress)?;
     if pace == Pace::Human {
         stroll(platform, Point::To(start.0, start.1), go_on).map_err(Failed::Halfway)?;
     } else if start != here {
         jump(platform, start, true).map_err(Failed::BeforePress)?;
     }
-    let end = to.resolve(start);
-    let end = platform.clamp_to_screens(end.0, end.1);
 
+    ready(platform).map_err(Failed::BeforePress)?;
     let mut hold = Hold::press(platform, button).map_err(Failed::BeforePress)?;
     let result = glide(&mut hold, platform, start, end, pace, go_on);
     hold.release(platform);
     result.map_err(Failed::Halfway)
+}
+
+/// Where a line sends the pointer. A point has to be on a screen, or a click there would be a
+/// click somewhere else. A distance may end at the edge.
+fn destination(platform: &dyn Platform, to: Point, here: (i32, i32)) -> Result<(i32, i32), String> {
+    let (x, y) = to.resolve(here);
+    if let Point::To(..) = to {
+        on_screen(platform, (x, y))?;
+    }
+    Ok(platform.clamp_to_screens(x, y))
+}
+
+/// Why nothing can point there, if so. Where the screens are not known everything is fine.
+pub fn on_screen(platform: &dyn Platform, (x, y): (i32, i32)) -> Result<(), String> {
+    match platform.clamp_to_screens(x, y) == (x, y) {
+        true => Ok(()),
+        false => Err(format!("no_effect: {x} {y} is outside of the screens")),
+    }
 }
 
 fn glide(
@@ -301,11 +326,10 @@ pub fn stroll(
         }
         return Ok(());
     };
-    let end = to.resolve(start);
-    let end = platform.clamp_to_screens(end.0, end.1);
+    let end = destination(platform, to, start)?;
     let mut at = start;
     walk(start, end, go_on, &mut |step| {
-        undisturbed(platform, at)?;
+        undisturbed(platform, Some(at))?;
         if let Some(to) = step {
             at = jump(platform, to, true)?;
         }
@@ -321,9 +345,11 @@ pub fn tap(
     go_on: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut dice = Dice::new();
+    let here = ready(platform)?;
     for _ in 0..times {
         std::thread::sleep(dice.millis(50.0, 120.0));
         go_on()?;
+        undisturbed(platform, here)?;
         let hold = Hold::press(platform, button)?;
         std::thread::sleep(dice.millis(45.0, 100.0));
         hold.release(platform);
@@ -339,6 +365,7 @@ pub fn swipe(
     dy: i32,
     look: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    platform.can_point_here()?;
     let mut dice = Dice::new();
     let _on_time = OnTime::start();
     for (way, sideways) in [(dy, false), (dx, true)] {
@@ -384,7 +411,7 @@ pub fn free_swipe(
     let at = platform.cursor_pos();
     swipe(platform, dx, dy, &|| {
         go_on()?;
-        at.map_or(Ok(()), |at| undisturbed(platform, at))
+        undisturbed(platform, at)
     })
 }
 
@@ -424,19 +451,35 @@ fn walk(
 /// Move at once, and where the pointer can be read (`seen`), see it arrive.
 fn jump(platform: &dyn Platform, to: (i32, i32), seen: bool) -> Result<(i32, i32), String> {
     let to = platform.clamp_to_screens(to.0, to.1);
+    let before = platform.cursor_pos();
     if !platform.mouse_move_to(to.0, to.1) {
-        return Err(NO_POINTS.into());
+        return Err(not_moved(platform).into());
     }
     if seen && !wait_until(|| near(platform.cursor_pos(), to)) {
-        let why = "no_effect: the pointer did not arrive: somebody else moved it, or there is no \
-                   screen";
-        return Err(why.into());
+        // It can be there, so if it is not, somebody has moved it on. Unless it never moved.
+        if platform.cursor_pos() == before {
+            return Err(STUCK.into());
+        }
+        undisturbed(platform, Some(to))?;
     }
     Ok(to)
 }
 
-/// The pointer is still where the script left it.
-fn undisturbed(platform: &dyn Platform, at: (i32, i32)) -> Result<(), String> {
+/// Waits until a press is a click of its own. Returns where the pointer is, which a hand must not
+/// have moved meanwhile.
+pub(crate) fn ready(platform: &dyn Platform) -> Result<Option<(i32, i32)>, String> {
+    let here = platform.cursor_pos();
+    platform.ready_to_press();
+    undisturbed(platform, here)?;
+    platform.can_point_here()?;
+    Ok(here)
+}
+
+/// Whether the pointer is still `at` that place, where that can be known.
+pub(crate) fn undisturbed(platform: &dyn Platform, at: Option<(i32, i32)>) -> Result<(), String> {
+    let Some(at) = at else {
+        return Ok(());
+    };
     let now = platform.cursor_pos();
     if near(now, at) {
         return Ok(());
@@ -472,7 +515,9 @@ fn wait_until(done: impl Fn() -> bool) -> bool {
 mod tests {
     use super::*;
     use crate::test_platform::{Call, MockPlatform};
+    use crate::KeyCode;
     use std::cell::Cell;
+    use std::sync::Mutex;
 
     const LEFT_DOWN: Call = Call::MouseButton(MouseButton::Left, true);
     const LEFT_UP: Call = Call::MouseButton(MouseButton::Left, false);
@@ -528,6 +573,65 @@ mod tests {
         assert!(matches!(&failed, Err(Failed::Halfway(why)) if why.contains("moved the pointer")));
         assert_eq!(p.calls().last(), Some(&LEFT_UP));
         assert_eq!(p.cursor_pos(), Some((90, 200)), "the owner's pointer stays");
+    }
+
+    /// Sent anywhere, its pointer goes to one place, or stays where it is.
+    struct Stubborn(Mutex<(i32, i32)>, Option<(i32, i32)>);
+
+    impl Platform for Stubborn {
+        fn key_down(&self, _: KeyCode) {}
+        fn key_up(&self, _: KeyCode) {}
+        fn mouse_move(&self, _: i32, _: i32) {}
+        fn scroll_v(&self, _: i32) {}
+        fn scroll_h(&self, _: i32) {}
+        fn mouse_button(&self, _: MouseButton, _: bool) {}
+        fn cursor_pos(&self) -> Option<(i32, i32)> {
+            Some(*self.0.lock().unwrap())
+        }
+        fn mouse_move_to(&self, _: i32, _: i32) -> bool {
+            let mut at = self.0.lock().unwrap();
+            *at = self.1.unwrap_or(*at);
+            true
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_is_elsewhere_was_moved_on_by_somebody() {
+        for (goes, answer) in [
+            (Some((301, 198)), "ok"),
+            (
+                Some((90, 200)),
+                "interrupted: somebody else moved the pointer",
+            ),
+            (None, "no_effect: "),
+        ] {
+            let p = Stubborn(Mutex::new((5, 5)), goes);
+            let why = jump(&p, (300, 200), true).map(|_| "ok".to_owned());
+            let why = why.unwrap_or_else(|why| why);
+            assert!(why.starts_with(answer), "{why}");
+        }
+    }
+
+    /// Its pointer cannot be moved to a point.
+    struct Pinned(Option<(i32, i32)>);
+
+    impl Platform for Pinned {
+        fn key_down(&self, _: KeyCode) {}
+        fn key_up(&self, _: KeyCode) {}
+        fn mouse_move(&self, _: i32, _: i32) {}
+        fn scroll_v(&self, _: i32) {}
+        fn scroll_h(&self, _: i32) {}
+        fn mouse_button(&self, _: MouseButton, _: bool) {}
+        fn cursor_pos(&self) -> Option<(i32, i32)> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_cannot_move_is_no_missing_feature() {
+        let move_to = |p: &Pinned| jump(p, (300, 200), true).unwrap_err();
+        assert_eq!(move_to(&Pinned(Some((5, 5)))), STUCK);
+        assert_eq!(move_to(&Pinned(None)), NO_POINTS);
     }
 
     #[test]

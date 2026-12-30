@@ -17,7 +17,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
-use crate::effects::{self, Effect, Runner};
+use crate::effects::{Effect, Runner};
 use crate::platform::Platform;
 
 /// How a plugin run ended. A plugin that fails is a normal event, not an error
@@ -60,7 +60,7 @@ pub fn run(command: &str, args: &[String], platform: &dyn Platform) -> Outcome {
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            let _ = runner.perform(&effects::parse(&line), platform);
+            runner.perform_line(&line, platform);
         }
     }
 

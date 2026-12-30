@@ -109,6 +109,11 @@ pub enum KeyCode {
     VolumeDown,
     VolumeMute,
 
+    // ── By character ──────────────────────────────────────────────────────────
+    /// Whichever key gives this character. Only for what has no name above, and only to be
+    /// sent: a key that is read is known by its place.
+    Char(char),
+
     // ── Fallback ──────────────────────────────────────────────────────────────
     Unknown(u32),
 }
@@ -132,6 +137,21 @@ impl KeyCode {
             '\\' => KeyCode::Backslash,
             _ => return None,
         })
+    }
+
+    /// The key to send for `c`.
+    pub fn giving(c: char) -> KeyCode {
+        KeyCode::from_char(c).unwrap_or(KeyCode::Char(c))
+    }
+
+    /// The character that a key is named after. Which key gives it is up to the keyboard
+    /// layout, see `Platform::key_tap_with_mods`.
+    pub fn character(self) -> Option<char> {
+        let is_it = |c: &char| Self::from_char(*c) == Some(self);
+        match self {
+            KeyCode::Char(c) => Some(c),
+            _ => (' '..='z').find(is_it).map(|c| c.to_ascii_lowercase()),
+        }
     }
 
     /// `1` → F1. Only F1–F12 exist as variants, so anything beyond is `None`
@@ -312,6 +332,23 @@ mod tests {
         assert_eq!(KeyCode::A, KeyCode::A);
         assert_ne!(KeyCode::A, KeyCode::B);
         assert_ne!(KeyCode::Unknown(1), KeyCode::Unknown(2));
+    }
+
+    #[test]
+    fn a_key_knows_the_character_it_is_named_after() {
+        for c in "abcxyz0189-=,./[]\\;'`+?é".chars() {
+            assert_eq!(KeyCode::giving(c).character(), Some(c));
+        }
+        assert_eq!(KeyCode::giving('a'), KeyCode::A);
+        for key in [
+            KeyCode::Space,
+            KeyCode::Enter,
+            KeyCode::LShift,
+            KeyCode::F1,
+            KeyCode::Unknown(97),
+        ] {
+            assert_eq!(key.character(), None, "{key:?}");
+        }
     }
 
     #[test]
