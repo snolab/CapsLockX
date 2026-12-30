@@ -6,7 +6,7 @@
 //!      discards uncommitted work; a conflicting pull is skipped, not forced).
 //!   2. Compare the live `git rev-parse HEAD` against the commit this binary was
 //!      built from (`CLX_GIT_HASH`, embedded by build.rs).
-//!   3. If they differ, rebuild `cargo build -p capslockx-windows --release`
+//!   3. If they differ, rebuild `cargo build -p capslockx-windows -p clx-ipc --release`
 //!      WITHOUT taking hotkeys offline: the running clx.exe is renamed aside
 //!      (allowed for a live image on Windows), the linker writes a fresh exe to
 //!      the now-free path, the new binary is installed to the repo-root path the
@@ -199,7 +199,8 @@ fn kill_tree(pid: u32) {
         .output();
 }
 
-/// Delete leftover `clx.exe.old-*` images from a previous self-update swap.
+/// Delete leftover `clx.exe.old-*` images from a previous self-update swap, and
+/// `clx-do.exe.old-*`, which an installer leaves while an agent listens with it.
 /// The old image is only deletable once its process has fully exited, so this
 /// runs each startup and silently ignores files still locked.
 pub fn cleanup_old_binaries() {
@@ -225,7 +226,8 @@ pub fn cleanup_old_binaries() {
         };
         for entry in rd.flatten() {
             let name = entry.file_name();
-            if name.to_string_lossy().starts_with("clx.exe.old-") {
+            let name = name.to_string_lossy();
+            if name.starts_with("clx.exe.old-") || name.starts_with("clx-do.exe.old-") {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -346,9 +348,7 @@ fn rebuild_and_swap(root: &Path) -> Result<(), String> {
     // here so `clx` stays launchable throughout the (minutes-long) build.
     let running_is_build_target = cur == release_exe;
     let build_aside = if running_is_build_target {
-        let aside = aside_path(&cur);
-        let _ = std::fs::remove_file(&aside);
-        std::fs::rename(&cur, &aside)
+        let aside = move_aside(&cur)
             .map_err(|e| format!("cannot free build path ({}): {e}", cur.display()))?;
         ulog(&format!(
             "freed build path, running from {}",
@@ -359,21 +359,28 @@ fn rebuild_and_swap(root: &Path) -> Result<(), String> {
         None
     };
 
+    // An agent can be listening with this one, from the same folder.
+    let release_do = release_exe.with_file_name("clx-do.exe");
+    let do_aside = move_aside(&release_do).ok();
+
     // Long build — hotkeys keep working because this is a separate process from
     // our still-live hook. Captured so failures land in the update log.
-    ulog("cargo build -p capslockx-windows --release … (hotkeys stay live)");
+    ulog("cargo build -p capslockx-windows -p clx-ipc --release … (hotkeys stay live)");
     let build = Command::new("cargo")
         .current_dir(&rs)
-        .args(["build", "-p", "capslockx-windows", "--release"])
+        .args(["build", "-p", "capslockx-windows", "-p", "clx-ipc"])
+        .arg("--release")
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     let ok = matches!(&build, Ok(o) if o.status.success()) && release_exe.exists();
     if !ok {
-        // Restore the previous binary so we remain launchable.
-        if let Some(aside) = &build_aside {
-            let _ = std::fs::remove_file(&cur);
-            let _ = std::fs::rename(aside, &cur);
+        // Restore the previous binaries so we remain launchable.
+        for (aside, exe) in [(&build_aside, &cur), (&do_aside, &release_do)] {
+            if let Some(aside) = aside {
+                let _ = std::fs::remove_file(exe);
+                let _ = std::fs::rename(aside, exe);
+            }
         }
         let detail = match build {
             Ok(o) if !o.status.success() => String::from_utf8_lossy(&o.stderr)
@@ -396,15 +403,16 @@ fn rebuild_and_swap(root: &Path) -> Result<(), String> {
     if release_exe != root_exe {
         if cur == root_exe {
             // We run from root_exe; free it (running image survives the rename).
-            let aside = aside_path(&root_exe);
-            let _ = std::fs::remove_file(&aside);
-            if let Err(e) = std::fs::rename(&root_exe, &aside) {
-                return Err(format!("cannot free repo-root exe: {e}"));
-            }
+            move_aside(&root_exe).map_err(|e| format!("cannot free repo-root exe: {e}"))?;
         }
         match std::fs::copy(&release_exe, &root_exe) {
             Ok(_) => ulog(&format!("installed → {}", root_exe.display())),
             Err(e) => ulog(&format!("warn: could not install to repo root: {e}")),
+        }
+        let root_do = root.join("clx-do.exe");
+        let _ = move_aside(&root_do);
+        if let Err(e) = std::fs::copy(&release_do, &root_do) {
+            ulog(&format!("warn: could not install clx-do: {e}"));
         }
     }
 
@@ -434,9 +442,12 @@ fn rebuild_and_swap(root: &Path) -> Result<(), String> {
     crate::hard_exit(0);
 }
 
-/// `<exe>.old-<pid>` sidecar path used to hold a running image out of the way.
-fn aside_path(exe: &Path) -> PathBuf {
-    exe.with_extension(format!("exe.old-{}", std::process::id()))
+/// Hold a running image out of the way, as `<exe>.old-<pid>`.
+fn move_aside(exe: &Path) -> std::io::Result<PathBuf> {
+    let aside = exe.with_extension(format!("exe.old-{}", std::process::id()));
+    let _ = std::fs::remove_file(&aside);
+    std::fs::rename(exe, &aside)?;
+    Ok(aside)
 }
 
 /// Spawn the replacement clx fully decoupled from our environment.

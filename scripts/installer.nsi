@@ -37,10 +37,11 @@ Section "Install"
 
   ; Copy files
   File "clx.exe"
-  ; One that runs a script cannot be replaced, but it can be renamed.
-  Delete "$INSTDIR\clx-do.old"
-  Rename "$INSTDIR\clx-do.exe" "$INSTDIR\clx-do.old"
-  Delete "$INSTDIR\clx-do.old"
+  ; One that runs cannot be replaced, but it can be renamed: a script, or an agent that
+  ; listens for CLX+M. The next start of clx deletes it.
+  System::Call 'kernel32::GetTickCount() i .r0'
+  Rename "$INSTDIR\clx-do.exe" "$INSTDIR\clx-do.exe.old-$0"
+  Delete "$INSTDIR\clx-do.exe.old-$0"
   ClearErrors
   File "clx-do.exe"
   ; The Slint prefs/prompt windows are linked into clx.exe (97e5f914).
@@ -82,13 +83,20 @@ SectionEnd
 
 ; ── Uninstall ─────────────────────────────────────────────────────────────────
 Section "Uninstall"
-  ; Kill running instance
+  ; Kill running instance, and the agents that listen for CLX+M
   nsExec::ExecToLog 'taskkill /IM clx.exe /F'
+  nsExec::ExecToLog 'taskkill /IM clx-do.exe /F'
+  ; Windows can hold the files for a moment after the program ended.
+  Sleep 1000
 
   ; Remove files
   Delete "$INSTDIR\clx.exe"
   Delete "$INSTDIR\clx-do.exe"
+  Delete "$INSTDIR\clx-do.exe.old-*"
   Delete "$INSTDIR\clx-do.old"
+  ; what clx writes
+  Delete "$LOCALAPPDATA\${PRODUCT_NAME}\clx-ipc"
+  Delete "$LOCALAPPDATA\${PRODUCT_NAME}\crash.log"
   ; shipped by installers that predate the single-executable build
   Delete "$INSTDIR\clx-screen-reader.exe"
   Delete "$INSTDIR\clx-prefs-slint.exe"
@@ -98,6 +106,7 @@ Section "Uninstall"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  RMDir "$LOCALAPPDATA\${PRODUCT_NAME}"
 
   ; Remove Start Menu
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
