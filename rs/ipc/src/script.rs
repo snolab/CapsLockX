@@ -66,9 +66,10 @@ pub enum What {
         into: String,
         patience: Duration,
     },
-    /// `k` with a text that clx does not know how to read.
     /// `k` or `retype`, with a text that is put together first.
     Keys(&'static str, Text),
+    /// A picture into a file.
+    Capture(Sight, Text),
     /// `mode=human kbd=laptop`, for this script only.
     Mode(String),
 }
@@ -111,6 +112,17 @@ impl Text {
 fn value_of(name: &str, known: &Variables) -> Result<String, String> {
     let value = known.get(name).cloned();
     value.ok_or(format!("${name} has no value yet"))
+}
+
+/// What a picture shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sight {
+    /// The front window.
+    Window,
+    Element(Target),
+    /// x, y, width, height
+    Part([i32; 4]),
+    Screen,
 }
 
 /// Which of several matches `click` takes.
@@ -447,10 +459,19 @@ impl Words {
 
     /// `"found " $n`
     fn text(&mut self, after: &str) -> Result<Text, String> {
+        self.text_as(after, unescape)
+    }
+
+    /// The name of a file. `\` is only itself there: `"C:\temp\new.png"` has no tab in it.
+    fn file(&mut self, after: &str) -> Result<Text, String> {
+        self.text_as(after, |text| text.replace("\\\"", "\"").replace("\\'", "'"))
+    }
+
+    fn text_as(&mut self, after: &str, read: fn(&str) -> String) -> Result<Text, String> {
         let mut pieces = Vec::new();
         loop {
             if let Some(text) = self.quoted() {
-                pieces.push(Piece::Plain(unescape(&text)));
+                pieces.push(Piece::Plain(read(&text)));
             } else if let Some(name) = self.variable() {
                 pieces.push(Piece::Variable(name));
             } else if pieces.is_empty() {
@@ -827,6 +848,7 @@ fn instead(word: &str) -> Option<&'static str> {
         "rightclick" => "`click button \"Name\" r`",
         "tree" | "snapshot" | "list" | "elements" => "`find`",
         "ocr" => "`? ocr`",
+        "screenshot" | "screencapture" | "picture" | "snap" => "`capture to \"name.png\"`",
         "echo" | "say" | "log" => "`print \"text\"`",
         "expect" | "check" => "`assert button \"Name\"`",
         "set" | "var" => "`let $name = \"text\"`",
@@ -882,7 +904,7 @@ fn read(line: &str) -> Result<Option<Line>, String> {
     let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let known = [
         "find", "click", "wait", "waitfor", "assert", "if", "else", "end", "repeat", "print",
-        "fail", "type", "fill", "let", "read",
+        "fail", "type", "fill", "let", "read", "capture",
     ];
     if let Some(settings) = settings(line) {
         return Ok(Some(Line::Step(What::Mode(settings?))));
@@ -954,6 +976,35 @@ fn read(line: &str) -> Result<Option<Line>, String> {
                 into: into.ok_or("write `read inputbox \"Name\" into $name`")?,
                 patience: words.read(duration).unwrap_or_default(),
             })
+        }
+        "capture" => {
+            let sight = match words.0.peek() {
+                Some(Token::Word(word)) if word == "to" => Sight::Window,
+                Some(Token::Word(word)) if word == "screen" => {
+                    words.0.next();
+                    Sight::Screen
+                }
+                Some(Token::Word(word)) if word.parse::<i32>().is_ok() => {
+                    let mut numbers = [0; 4];
+                    for number in &mut numbers {
+                        *number = words.read(|w| w.parse().ok()).ok_or(PART)?;
+                    }
+                    match numbers {
+                        [_, _, w, h] if w > 0 && h > 0 => Sight::Part(numbers),
+                        _ => return Err(PART.into()),
+                    }
+                }
+                Some(_) => Sight::Element(words.target()?),
+                None => return Err(PICTURE.into()),
+            };
+            if !words.word("to") {
+                return Err(PICTURE.into());
+            }
+            let file = words.file("to")?;
+            if matches!(file.0.last(), Some(Piece::Plain(end)) if !is_picture(end)) {
+                return Err(NO_PICTURE.into());
+            }
+            Line::Step(What::Capture(sight, file))
         }
         "type" | "fill" => {
             let append = verb == "type" && words.comes_first("into", "with");
@@ -1029,6 +1080,18 @@ fn read(line: &str) -> Result<Option<Line>, String> {
     };
     words.end()?;
     Ok(Some(line))
+}
+
+const PICTURE: &str =
+    "write `capture to \"name.png\"`, or `capture button \"Save\" to \"name.png\"`";
+const PART: &str = "a part is x y width height: `capture 100 200 400 300 to \"name.png\"`";
+pub const NO_PICTURE: &str = "a picture is a PNG, so its name has to end in .png";
+
+pub const ODD_NAME: &str = "there is a tab or a new line in the name of the file. In `let`, \
+                            write `\\\\` for a backslash";
+
+pub fn is_picture(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".png")
 }
 
 pub const NO_TABS: &str = "a tab would leave the field, so it is not typed; use `k tab`";

@@ -76,18 +76,36 @@ function Check-Lines([string]$what, [string]$lines) {
 }
 
 # As the user does it in the preferences. Everything else in the file stays.
-function Set-Switches([bool]$act, [bool]$read) {
+function Set-Switches([bool]$act, [bool]$read, [bool]$capture, [bool]$outside) {
     $now = if (Test-Path $settings) { [IO.File]::ReadAllText($settings) | ConvertFrom-Json }
     if (-not $now) { $now = New-Object PSObject }
     $now | Add-Member -Force clx_do_act $act
     $now | Add-Member -Force clx_do_read $read
+    $now | Add-Member -Force clx_do_capture $capture
+    $now | Add-Member -Force clx_do_whole_screen $outside
     New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
     [IO.File]::WriteAllText($settings, ($now | ConvertTo-Json -Depth 20))
+}
+
+# The colour at a point of the screen, as a picture has it that begins at (x, y).
+function Get-Colour([string]$picture, [int]$x, [int]$y, $point) {
+    $image = [Drawing.Bitmap]::FromFile($picture)
+    try {
+        $colour = $image.GetPixel($point[0] - $x, $point[1] - $y)
+        "$($colour.R) $($colour.G) $($colour.B)"
+    } finally { $image.Dispose() }
 }
 
 $source = @'
 param([string]$Saved)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$api = Add-Type -PassThru -Name Api -Namespace ClxTest -MemberDefinition @"
+[DllImport("user32.dll")]
+public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")]
+public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint how);
+"@
+[void]$api::SetProcessDPIAware()
 $form = New-Object Windows.Forms.Form
 $form.Text = 'clx-do test'
 $form.StartPosition = 'Manual'
@@ -124,10 +142,37 @@ $save.Add_Click({
 $menu = New-Object Windows.Forms.ContextMenuStrip
 $menu.Items.Add('Details').Add_Click({ $status.Text = 'Details' })
 $more.Add_Click({ $menu.Show($more, 0, $more.Height) })
-$form.Add_Shown({ $form.Activate() })
+# Something that lies on it and does not belong to it. The window comes to the top with every
+# click, so this has to come back.
+$patch = New-Object Windows.Forms.Form
+$patch.FormBorderStyle = 'None'
+$patch.ShowInTaskbar = $false
+$patch.StartPosition = 'Manual'
+$patch.BackColor = [Drawing.Color]::Red
+$patch.TopMost = $true
+$form.Add_Shown({
+    $at = $form.PointToScreen((New-Object Drawing.Point 200, 318))
+    $patch.Location = $at
+    $patch.Show()
+    $patch.Size = New-Object Drawing.Size 40, 16
+    $form.Activate()
+    # Neither its place nor its size, and not the focus.
+    $again = { [void]$api::SetWindowPos($patch.Handle, [IntPtr]::Zero, 0, 0, 0, 0, 0x13) }
+    $timer.Add_Tick($again)
+    $timer.Start()
+})
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 100
 [Windows.Forms.Application]::Run($form)
 '@
 
+Add-Type -AssemblyName System.Drawing
+# Else this counts in other pixels than clx if the display is scaled.
+$dpi = Add-Type -PassThru -Name Dpi -Namespace ClxTest -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern bool SetProcessDPIAware();
+'@
+[void]$dpi::SetProcessDPIAware()
 $window = $null
 $clx = $null
 $stream = $null
@@ -217,6 +262,59 @@ assert inputbox "Name" value "by hand"
         Check 'reads a picture of the window' ($words -match 'Remember me') 'True'
     }
 
+    # -- Pictures
+    $picture = Join-Path $work 'a.png'
+    $take = "capture to `"$picture`""
+    Check 'no pictures yet' (Get-End (Invoke-Lines $take)) 'not_allowed'
+    Check 'nor a file' (Test-Path $picture) 'False'
+    Set-Switches $false $true $true $false
+    $answer = Invoke-Lines $take
+    Check 'a picture of the window' "$(Get-End $answer) $($answer.why) $($answer.window)" 'ok  clx-do test'
+    if ($answer.ok) {
+        $red = '255 0 0'
+        $x, $y, $w, $h = $answer.frame
+        $image = [Drawing.Bitmap]::FromFile($picture)
+        Check 'as large as it is' "$($image.Width) $($image.Height)" "$w $h"
+        $image.Dispose()
+        # A picture of the screen by somebody else, for as long as the sign is there.
+        $screen = New-Object Drawing.Bitmap 700, 600
+        [Drawing.Graphics]::FromImage($screen).CopyFromScreen(0, 0, 0, 0, $screen.Size)
+        $edge = $screen.GetPixel($x + 1, $y + [int]($h / 2))
+        Check 'the user sees it' "$($edge.R) $($edge.G) $($edge.B)" '255 149 0'
+        $patch = foreach ($row in $y..($y + $h - 1)) {
+            foreach ($column in ($x + 150)..($x + 260)) {
+                $at = $screen.GetPixel($column, $row)
+                if ("$($at.R) $($at.G) $($at.B)" -eq $red) { , ($column, $row); break }
+            }
+        }
+        $patch = @($patch)[4]
+        Write-Host "     frame $x $y $w $h, something red lies on it at $patch"
+        if (-not $patch) { throw 'the test cannot see its own red window' }
+        Check 'without what lies on it' ((Get-Colour $picture $x $y $patch) -ne $red) 'True'
+        $colours = @()
+        foreach ($at in ($x + 12), ($x + 30), ($x + $w - 12)) {
+            $colours += Get-Colour $picture $x $y ($at, ($y + $h - 8))
+        }
+        Check 'and with what is in it' ($colours -join ', ') '240 240 240, 240 240 240, 240 240 240'
+        $part = Invoke-Lines "capture $x $y 60 40 to `"$picture`""
+        Check 'a part of it' "$(Get-End $part) $($part.frame)" "ok $x $y 60 40"
+        $button = Invoke-Lines "capture button `"Save`" to `"$picture`""
+        Check 'one element' "$(Get-End $button) $($button.frame[3])" 'ok 28'
+        $wide = "capture $($x - 9) $y 60 40 to `"$picture`""
+        foreach ($line in $wide, "capture screen to `"$picture`"", "? ocr $($x - 9) $y 60 40", '? ocr screen') {
+            Check "not beyond it: $($line -replace ' to .*')" (Get-End (Invoke-Lines $line)) 'not_allowed'
+        }
+        Set-Switches $false $true $true $true
+        # The first one leaves its sign, which must not be in the second.
+        $answers = Invoke-Lines "$take`ncapture screen to `"$picture`""
+        Check 'the whole screen' (Get-End $answers) 'ok'
+        $x, $y, $null = @($answers)[-1].frame
+        Check 'with what lies there' (Get-Colour $picture $x $y $patch) $red
+        $edge = ($answer.frame[0] + 1), ($answer.frame[1] + [int]($h / 2))
+        Check 'but not the sign' ((Get-Colour $picture $x $y $edge) -ne '255 149 0') 'True'
+    }
+    Set-Switches $true $true
+
     # -- Line by line, and turned off meanwhile
     $stream = Start-Quietly (Join-Path $folder 'clx-do.exe') '--json -' $true
     function Ask([string]$line) {
@@ -242,7 +340,8 @@ assert inputbox "Name" value "by hand"
         Start-Sleep 4
         $caps = (Invoke-Lines '? caps').data
         Write-Host "     $($caps | ConvertTo-Json -Compress)"
-        foreach ($line in 'k a', 'm 10 10', 'find', '? ocr') {
+        Set-Switches $true $true $true $true
+        foreach ($line in 'k a', 'm 10 10', 'find', '? ocr', '? capture', '? capture screen') {
             Check "not while the screen is locked: $line" (Get-End (Invoke-Lines $line)) 'locked'
         }
     }

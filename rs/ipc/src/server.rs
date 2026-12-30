@@ -1,6 +1,6 @@
 //! The daemon's side: accept, read lines, answer each one.
 
-use crate::transport::{Listener, Stream};
+use crate::transport::Listener;
 use crate::{Code, Conn, Endpoint, Peer};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -44,7 +44,10 @@ where
                     let _ = thread::Builder::new()
                         .name("clx-ipc-conn".into())
                         .spawn(move || {
-                            let _ = greet(&stream, token.is_some())
+                            // Who must say something first gets a moment, not a thread for ever.
+                            let limit = token.is_some().then_some(Duration::from_secs(2));
+                            let _ = stream
+                                .set_patience(limit)
                                 .and_then(|()| session(stream, token.as_deref(), handler));
                         });
                 }
@@ -55,15 +58,10 @@ where
     Ok(endpoint.path.clone())
 }
 
-/// A peer that must authenticate gets a moment to do it, not a thread forever.
-fn greet(stream: &Stream, must_auth: bool) -> io::Result<()> {
-    stream.set_read_timeout(must_auth.then_some(Duration::from_secs(2)))
-}
-
 /// Serve one connection until the client stops writing or goes away.
 pub(crate) fn session<S, H>(stream: S, token: Option<&str>, mut handler: H) -> io::Result<()>
 where
-    S: Conn + Timeout,
+    S: Conn,
     H: FnMut(&str) -> Result<Option<String>, String>,
 {
     let mut out = stream.duplicate()?;
@@ -75,7 +73,7 @@ where
         if line.strip_prefix(b"auth ") != Some(token.as_bytes()) {
             return out.write_all(b"err no_permission: not authorised, the token is wrong\n");
         }
-        input.get_ref().no_timeout()?;
+        input.get_ref().set_patience(None)?;
     }
 
     while read_line(&mut input, &mut line)? {
@@ -93,21 +91,6 @@ where
         out.write_all(render(answer).as_bytes())?;
     }
     Ok(())
-}
-
-pub(crate) trait Timeout {
-    fn no_timeout(&self) -> io::Result<()>;
-}
-#[cfg(unix)]
-impl Timeout for std::os::unix::net::UnixStream {
-    fn no_timeout(&self) -> io::Result<()> {
-        self.set_read_timeout(None)
-    }
-}
-impl Timeout for std::net::TcpStream {
-    fn no_timeout(&self) -> io::Result<()> {
-        self.set_read_timeout(None)
-    }
 }
 
 /// Read one line without its ending. `false` at end of input.

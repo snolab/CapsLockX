@@ -1,20 +1,25 @@
 //! Performs steps on a connection to clx.
 
+use crate::base64;
 use crate::clock::{sleep, Instant};
 use crate::code::Code;
 use crate::json::{list, Json, Object};
+use crate::place::clicked_part;
 use crate::script::{
-    can_be_typed, is_input, quoted, quoted_whole, Condition, Fact, Pattern, State, Step, Target,
-    Variables, What, Which, INPUTBOX, NO_TABS,
+    can_be_typed, is_input, is_picture, quoted, quoted_whole, Condition, Fact, Pattern, Sight,
+    State, Step, Target, Text, Variables, What, Which, INPUTBOX, NO_PICTURE, NO_TABS, ODD_NAME,
 };
 use crate::Conn;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::path::Path;
 use std::time::Duration;
 
 /// Between two looks of a `wait`, and a quarter of the time that the last one took,
 /// so that waiting does not keep the other app busy.
 const PAUSE: Duration = Duration::from_millis(50);
+/// No question takes clx so long. Who asks must not wait for ever.
+const ANSWER: Duration = Duration::from_secs(40);
 /// Something seen longer ago than this may have moved.
 const STALE: Duration = Duration::from_millis(300);
 /// Until the window has come to rest after a click of `click all`.
@@ -85,6 +90,9 @@ pub struct Link<S: Conn> {
     to: S,
     from: BufReader<S>,
     pub answered: usize,
+    /// For the answer to a question. Anything else can take long: it may have to wait for its
+    /// turn, or type slowly.
+    pub patience: Option<Duration>,
 }
 
 impl<S: Conn> Link<S> {
@@ -93,16 +101,25 @@ impl<S: Conn> Link<S> {
             to: stream.duplicate()?,
             from: BufReader::new(stream),
             answered: 0,
+            patience: Some(ANSWER),
         })
     }
 
-    fn ask(&mut self, line: &[u8]) -> io::Result<Result<Option<String>, Refusal>> {
+    pub fn ask(&mut self, line: &[u8]) -> io::Result<Result<Option<String>, Refusal>> {
+        let limit = self.patience.filter(|_| line.starts_with(b"?"));
+        self.from.get_ref().set_patience(limit)?;
         // In one piece: the server would otherwise wait for the rest.
         self.to.write_all(&[line, b"\n"].concat())?;
         let mut answer = Vec::new();
-        self.from.read_until(b'\n', &mut answer)?;
+        let read = self.from.read_until(b'\n', &mut answer);
+        read.map_err(|e| match (limit, e.kind()) {
+            (Some(limit), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                io::Error::new(ErrorKind::TimedOut, format!("no answer within {limit:?}"))
+            }
+            _ => e,
+        })?;
         if answer.pop() != Some(b'\n') {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+            return Err(ErrorKind::UnexpectedEof.into());
         }
         self.answered += 1;
         let answer = String::from_utf8_lossy(&answer);
@@ -133,6 +150,8 @@ pub struct Answer {
     elements: Option<Vec<Element>>,
     /// The app and the window, where nothing was named.
     place: Option<(String, String)>,
+    /// Where a picture is now, and x, y, width and height of what it shows.
+    picture: Option<(String, [i64; 4])>,
     /// Not the whole window was read.
     partial: bool,
     value: Option<String>,
@@ -184,6 +203,9 @@ impl Answer {
         if let Some((app, window)) = &self.place {
             json = json.text("app", app).text("window", window);
         }
+        if let Some((file, frame)) = &self.picture {
+            json = json.text("file", file).raw("frame", four(frame));
+        }
         if let Some(elements) = &self.elements {
             json = json.raw("elements", list(elements.iter().map(Element::json)));
         }
@@ -230,8 +252,13 @@ pub struct Run<'a, S: Conn> {
 /// What is done to an element.
 enum Act<'a> {
     Click(&'a str),
-    Type { text: &'a str, append: bool },
+    Type {
+        text: &'a str,
+        append: bool,
+    },
     Read,
+    /// Take a picture of it.
+    Show,
 }
 
 /// Selects everything in a field. The second way is for a field that does not know the
@@ -410,6 +437,7 @@ impl<'a, S: Conn> Run<'a, S> {
                 let text = self.fill_in(step, |known| text.with(known))?;
                 self.say(&text)?;
             }
+            What::Capture(sight, file) => return self.capture(step, sight, file),
             What::Fail(text) => {
                 let text = self.fill_in(step, |known| text.with(known))?;
                 return self.fail(step, Refusal::new(Code::Failed, text));
@@ -810,9 +838,68 @@ impl<'a, S: Conn> Run<'a, S> {
         match act {
             Act::Click(how) => self.click(step, target, how, element)?,
             Act::Type { text, append } => self.type_into(step, target, text, *append, element)?,
-            Act::Read => {}
+            Act::Read | Act::Show => {}
         }
         self.did(step, element);
+        Ok(())
+    }
+
+    /// A picture, into `file`.
+    fn capture(&mut self, step: &Step, sight: &Sight, file: &Text) -> Result<(), Stop> {
+        let name = self.fill_in(step, |known| file.with(known))?;
+        if !is_picture(&name) {
+            return self.fail(step, Refusal::new(Code::BadLine, NO_PICTURE));
+        }
+        if name.contains(char::is_control) {
+            return self.fail(step, Refusal::new(Code::BadLine, ODD_NAME));
+        }
+        let part = |frame: &[i64; 4]| frame.map(|n| format!(" {n}")).concat();
+        let what = match sight {
+            Sight::Window => String::new(),
+            Sight::Screen => " screen".into(),
+            Sight::Part(frame) => part(&frame.map(i64::from)),
+            Sight::Element(target) => {
+                let target = self.fill_in(step, |known| target.with(known))?;
+                let now = Duration::ZERO;
+                let found = self.find_for(step, Which::Uniq, &target, &Act::Show, now, false)?;
+                let element = &found.expect("or an error")[0];
+                self.did(step, element);
+                format!(" window{}", part(&element.frame))
+            }
+        };
+        let answer = match self.link.ask(format!("? capture{what}").as_bytes())? {
+            Ok(answer) => answer.unwrap_or_default(),
+            // An older clx knows only other questions.
+            Err(Refusal {
+                code: Code::BadLine | Code::Failed,
+                why,
+            }) if why.contains("`? tree`") => {
+                let why = "the clx that runs takes no pictures; update CapsLockX";
+                return self.fail(step, Refusal::new(Code::NotSupported, why));
+            }
+            Err(refusal) => return self.fail(step, refusal),
+        };
+        let Some(picture) = Picture::read(&answer) else {
+            return self.fail(
+                step,
+                Refusal::new(Code::Failed, "clx answered something odd"),
+            );
+        };
+        if let Err(e) = keep(Path::new(&name), &picture.png) {
+            let why = format!("cannot write {name}: {e}");
+            return self.fail(step, Refusal::new(Code::Failed, why));
+        }
+        let [x, y, w, h] = picture.frame;
+        match self.whole_answer(step) {
+            Some(answer) => {
+                // The program that reads this can be somewhere else.
+                let whole = std::path::absolute(&name).unwrap_or_else(|_| name.into());
+                let whole = whole.to_string_lossy().into_owned();
+                answer.picture = Some((whole, picture.frame));
+                answer.place = picture.place;
+            }
+            None => self.say(&format!("{name}  {w} x {h} at {x} {y}"))?,
+        }
         Ok(())
     }
 
@@ -824,8 +911,10 @@ impl<'a, S: Conn> Run<'a, S> {
         element: &Element,
     ) -> Result<(), Stop> {
         let seen = Instant::now();
-        let (x, y) = element.centre();
-        self.send(step, &format!("m {x} {y}"))?;
+        let (x, y) = element.point();
+        // `m -5 -5` is a distance.
+        let to = if x < 0 || y < 0 { "to " } else { "" };
+        self.send(step, &format!("m {to}{x} {y}"))?;
         // A hand needs its time. The target must still be there then.
         if seen.elapsed() > STALE {
             let still = match self.look()? {
@@ -999,6 +1088,60 @@ impl<'a, S: Conn> Run<'a, S> {
     }
 }
 
+/// What `? capture` answers.
+struct Picture {
+    /// The app and the window, if it shows only that.
+    place: Option<(String, String)>,
+    frame: [i64; 4],
+    png: Vec<u8>,
+}
+
+impl Picture {
+    fn read(answer: &str) -> Option<Self> {
+        let answer = Json::parse(answer)?;
+        let text = |key| answer.get(key).and_then(Json::text);
+        let Json::List(frame) = answer.get("frame")? else {
+            return None;
+        };
+        let frame: Vec<i64> = frame
+            .iter()
+            .flat_map(Json::number)
+            .map(|n| n as i64)
+            .collect();
+        let png = base64::decode(text("png")?)?;
+        Some(Self {
+            place: text("app")
+                .zip(text("window"))
+                .map(|(a, w)| (a.into(), w.into())),
+            frame: frame.try_into().ok()?,
+            png: Some(png).filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))?,
+        })
+    }
+}
+
+/// Writes all of it or nothing, for nobody else to read: it can show anything.
+fn keep(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}", std::process::id()));
+    let part = file.with_file_name(name);
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    let mut to = how.open(&part)?;
+    let written = to.write_all(bytes);
+    drop(to);
+    let written = written.and_then(|()| std::fs::rename(&part, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+fn four(frame: &[i64; 4]) -> String {
+    list(frame.map(|n| n.to_string()))
+}
+
 fn too_old() -> Refusal {
     Refusal::new(Code::NotSupported, OLD)
 }
@@ -1048,15 +1191,15 @@ impl std::fmt::Display for Element {
 }
 
 impl Element {
-    /// `x` and `y` are its middle, as `m` and `find` have it.
+    /// `x` and `y` are where a click on it goes, as `m` and `find` have it.
     fn json(&self) -> String {
-        let (x, y) = self.centre();
+        let (x, y) = self.point();
         let mut json = Object::new()
             .text("role", &self.role)
             .text("name", &self.name)
             .raw("x", x)
             .raw("y", y)
-            .raw("frame", list(self.frame.map(|n| n.to_string())));
+            .raw("frame", four(&self.frame));
         if self.nth > 0 {
             json = json.raw("nth", self.nth);
         }
@@ -1139,6 +1282,12 @@ impl Element {
 
     fn centre(&self) -> (i64, i64) {
         let [x, y, w, h] = self.frame;
+        (x + w / 2, y + h / 2)
+    }
+
+    /// Where a click on it goes.
+    fn point(&self) -> (i64, i64) {
+        let [x, y, w, h] = clicked_part(&self.role, self.frame);
         (x + w / 2, y + h / 2)
     }
 
@@ -1404,7 +1553,7 @@ impl View {
             let _ = writeln!(out, "window {}", quoted(&self.window));
         }
         for element in found {
-            let (x, y) = element.centre();
+            let (x, y) = element.point();
             let _ = writeln!(out, "{element}  at {x} {y}");
         }
         if self.truncated {

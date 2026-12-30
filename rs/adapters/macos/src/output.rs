@@ -12,7 +12,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
 use capslockx_core::access::Access;
-use capslockx_core::platform::{ArrangeMode, MouseButton};
+use capslockx_core::platform::{Area, ArrangeMode, Front, MouseButton, Scene};
 use capslockx_core::{KeyCode, Platform};
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -1917,8 +1917,24 @@ impl Platform for MacPlatform {
         Some((loc.x.floor() as i32, loc.y.floor() as i32))
     }
 
-    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-        crate::screen_read::ocr(region)
+    fn front(&self) -> Result<Front, String> {
+        crate::screen_read::front()
+    }
+
+    fn screen(&self) -> Result<Area, String> {
+        Ok(crate::screen_read::screen())
+    }
+
+    fn read_ocr(&self, of: Scene, area: Area) -> Result<serde_json::Value, String> {
+        crate::screen_read::texts(of, area)
+    }
+
+    fn picture(&self, of: Scene, area: Area) -> Result<String, String> {
+        crate::screen_read::picture(of, area)
+    }
+
+    fn show_taken(&self, area: Area) {
+        crate::taken_sign::show(area);
     }
 
     fn read_tree(&self) -> Result<String, String> {

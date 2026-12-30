@@ -1,5 +1,5 @@
 /// Persistent configuration – reads/writes ~/.config/CapsLockX/config.json.
-use capslockx_core::access::{self, Allowed, TurnedOff};
+use capslockx_core::access::{Allowed, TurnedOff};
 use capslockx_core::{ClxConfig, SpeedConfig};
 use serde::{Deserialize, Serialize};
 
@@ -138,14 +138,8 @@ pub struct FullConfig {
     #[serde(default)]
     pub note_translate_target: String,
 
-    /// What programs may do through `clx-do`, see `capslockx_core::access`.
-    #[serde(default)]
-    pub clx_do_act: bool,
-    #[serde(default)]
-    pub clx_do_read: bool,
-
     /// Settings this build doesn't know. Kept so saving preferences here
-    /// doesn't destroy them.
+    /// doesn't destroy them. Also what programs may do through `clx-do`, see [`clx_do`].
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -289,8 +283,6 @@ impl Default for FullConfig {
             wake_word_hold_ms: default_wake_word_hold_ms(),
             note_translate_enabled: false,
             note_translate_target: String::new(),
-            clx_do_act: false,
-            clx_do_read: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -354,8 +346,6 @@ impl FullConfig {
             wake_word_hold_ms: cfg.wake_word_hold_ms,
             note_translate_enabled: cfg.note_translate_enabled,
             note_translate_target: cfg.note_translate_target.clone(),
-            clx_do_act: false, // not in ClxConfig, and neither is the next
-            clx_do_read: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -572,16 +562,17 @@ mod save_changes_tests {
         let both = Allowed {
             act: true,
             read: true,
+            ..Allowed::NOTHING
         };
         let on = r#""clx_do_act": true, "clx_do_read": true"#;
-        assert_eq!(allowed_by(&format!("{{{on}}}")), both);
+        assert_eq!(allowed_by(&format!("{{{on}}}")), Some(both));
         for bad in [
             "",
             "{",
             &format!("{{{on}"),
             &format!("{{{on}, \"cursor_speed\": \"fast\"}}"),
         ] {
-            assert_eq!(allowed_by(bad), Allowed::default(), "{bad}");
+            assert_eq!(allowed_by(bad), None, "{bad}");
         }
     }
 
@@ -592,14 +583,17 @@ mod save_changes_tests {
         let stored = r#"{"clx_do_act": true, "clx_do_read": true}"#;
         let save = |change, now| {
             let full = lay_over(Some(stored), &with_switches(&changes(change), now)).unwrap();
-            (full.clx_do_act, full.clx_do_read)
+            let allowed = Allowed::of(&full.extra.into());
+            assert!(!allowed.capture && !allowed.outside);
+            (allowed.act, allowed.read)
         };
-        let off = Allowed::default();
+        let off = Allowed::NOTHING;
         assert_eq!(save(json!({"use_insert": true}), off), (false, false));
         assert_eq!(save(json!({"clx_do_act": true}), off), (true, false));
         let now = Allowed {
             act: true,
             read: true,
+            ..off
         };
         assert_eq!(save(json!({"use_insert": true}), now), (true, true));
         assert_eq!(save(json!({"clx_do_read": false}), now), (true, false));
@@ -716,7 +710,7 @@ pub fn load() -> FullConfig {
 /// `changes`, and what programs may do `now`, where they say nothing about it.
 fn with_switches(changes: &Settings, now: Allowed) -> Settings {
     let mut changes = changes.clone();
-    for (key, on) in [(access::ACT, now.act), (access::READ, now.read)] {
+    for (key, on) in now.switches() {
         changes.entry(key).or_insert(on.into());
     }
     changes
@@ -729,28 +723,42 @@ pub fn clx_do() -> Allowed {
     TURNED_OFF.over(clx_do_in_file())
 }
 
-fn clx_do_in_file() -> Allowed {
-    allowed_by(&std::fs::read_to_string(config_path()).unwrap_or_default())
+/// `None` if it cannot be read, and then nothing is allowed.
+fn clx_do_in_file() -> Option<Allowed> {
+    match std::fs::read_to_string(config_path()) {
+        Ok(text) => allowed_by(&text),
+        // There is none yet.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Allowed::NOTHING),
+        Err(_) => None,
+    }
 }
 
 /// What the text of the settings file allows. With a mistake in it all settings are the
-/// defaults, as in [`load`], and so nothing is allowed.
-fn allowed_by(text: &str) -> Allowed {
-    parse(text).map_or(Allowed::default(), |full| Allowed {
-        act: full.clx_do_act,
-        read: full.clx_do_read,
-    })
+/// defaults, as in [`load`], and nothing is allowed.
+fn allowed_by(text: &str) -> Option<Allowed> {
+    let full = parse(text).ok()?;
+    Some(Allowed::of(&full.extra.into()))
 }
 
 /// Do not let programs do anything any more. If the file cannot be changed, this counts
 /// until clx ends.
-pub fn turn_off_clx_do() -> Result<FullConfig, &'static str> {
-    let off = [access::ACT, access::READ].map(|key| (key.to_owned(), false.into()));
-    let saved = save_changes(&off.into_iter().collect());
+/// `shown` is what the menu said until now.
+pub fn turn_off_clx_do(shown: Allowed) -> Result<FullConfig, &'static str> {
+    let saved = save_changes(&with_switches(&Settings::new(), Allowed::NOTHING));
     if saved.is_err() {
-        TURNED_OFF.although(clx_do_in_file());
+        TURNED_OFF.although(clx_do_in_file().unwrap_or(shown));
     }
     saved
+}
+
+/// All settings for a page that shows them, with what programs may do now. The file can say
+/// something else, see [`turn_off_clx_do`].
+pub fn load_to_show() -> FullConfig {
+    let mut full = load();
+    for (key, on) in clx_do().switches() {
+        full.extra.insert(key.into(), on.into());
+    }
+    full
 }
 
 fn save(cfg: &FullConfig) -> std::io::Result<()> {

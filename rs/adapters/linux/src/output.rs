@@ -29,7 +29,7 @@ pub const NAME: &str = "CapsLockX";
 /// The last key before the buttons of mice and game pads.
 const KEY_MICMUTE: u16 = 248;
 
-/// After each character of a text. What a program has not read is kept for it, but only
+/// After each key of a longer row. What a program has not read is kept for it, but only
 /// about a hundred events, and then all of them are lost.
 const PACE: Duration = Duration::from_millis(2);
 
@@ -151,11 +151,13 @@ impl Platform for LinuxPlatform {
         match what {
             Access::Keys | Access::Pointer => {
                 let file = settings();
-                Allowed::from_settings(&file).check(what, Some(&file))
+                let allowed = Allowed::from_settings(&file).unwrap_or(Allowed::NOTHING);
+                allowed.check(what, Some(&file))
             }
-            Access::Read | Access::Ocr => {
-                Err("not_supported: reading the screen is not available on Linux yet".into())
-            }
+            Access::Read | Access::Ocr | Access::Capture | Access::Outside => Err(
+                "not_supported: reading the screen and pictures are not available on Linux yet"
+                    .into(),
+            ),
         }
     }
 
@@ -170,6 +172,17 @@ impl Platform for LinuxPlatform {
     fn key_up(&self, key: KeyCode) {
         if let Some(k) = keycode_to_evdev_key(key) {
             emit_key(k, false);
+        }
+    }
+
+    fn key_tap_n(&self, key: KeyCode, n: i32) {
+        // The cursor goes a few keys at a time, and has no time to wait for.
+        let many = n > 8;
+        for _ in 0..n.clamp(0, 128) {
+            self.key_tap(key);
+            if many {
+                std::thread::sleep(PACE);
+            }
         }
     }
 

@@ -1001,6 +1001,7 @@ dependencies = [
  "clx-prompt-slint",
  "dirs 5.0.1",
  "once_cell",
+ "png 0.17.16",
  "serde",
  "serde_json",
  "tauri",

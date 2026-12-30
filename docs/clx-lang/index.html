@@ -46,7 +46,7 @@ print "ok"</pre>
 <p>On your own computer you need three things:</p>
 <ol>
   <li>CapsLockX is running, on macOS or Windows.</li>
-  <li>In its preferences, under <b>Agents and scripts</b>, both boxes are ticked: <b>Let clx-do type and click</b>, and <b>Let clx-do read the screen</b>. They are off until you do that. While one is on, the icon of CapsLockX has an orange dot, and its menu can turn them off.</li>
+  <li>In its preferences, under <b>Agents and scripts</b>, the first two boxes are ticked: <b>Let clx-do type and click</b>, and <b>Let clx-do read the screen</b>. They are off until you do that. While one is on, the icon of CapsLockX has an orange dot, and its menu can turn them off.</li>
   <li>A version that is new enough: 2.2.0-beta.8 or later. That one has only the second box, and lets every program type and click.</li>
 </ol>
 <p>Then bring some app to the front and see what it has:</p>
@@ -197,14 +197,15 @@ w 200ms</pre>
 <table>
 <tr><td><code>k enter</code> <code>k c-s-t</code></td><td>A key or a combo: <code>c</code> Ctrl, <code>s</code> Shift, <code>a</code> Alt, <code>w</code> Cmd or Win.</td></tr>
 <tr><td><code>k "text"</code></td><td>Type where the focus is.</td></tr>
-<tr><td><code>m 400 300</code> <code>m +10 -5</code></td><td>Move the pointer, to a point or by a distance.</td></tr>
+<tr><td><code>m 400 300</code> <code>m +10 -5</code></td><td>Move the pointer, to a point or by a distance. For a display to the left of the main one, or above it: <code>m to -400 300</code>.</td></tr>
 <tr><td><code>click</code> <code>click r x2</code></td><td>Click where the pointer is.</td></tr>
 <tr><td><code>scroll down 3</code></td><td>Also <code>up</code>, <code>left</code>, <code>right</code>.</td></tr>
 <tr><td><code>drag 10 20 -&gt; 300 20</code></td><td>Press, move, release.</td></tr>
 <tr><td><code>md</code> <code>mu</code></td><td>Button down and up, with some <code>m</code> in between.</td></tr>
 <tr><td><code>? pos</code> <code>? ping</code></td><td>Where the pointer is, and which clx runs.</td></tr>
 <tr><td><code>? caps</code></td><td>What works on this system, and what you have allowed.</td></tr>
-<tr><td><code>? tree</code> <code>? ocr</code></td><td>What <code>find</code> reads, and the texts seen on the screen, as JSON for other programs.</td></tr>
+<tr><td><code>? tree</code> <code>? ocr</code></td><td>What <code>find</code> reads, and the texts that can be seen in the window, as JSON for other programs.</td></tr>
+<tr><td><code>capture to "a.png"</code></td><td>A picture of the window, for what has no name. <code>capture button "Save" to "a.png"</code> shows only that button.</td></tr>
 </table>
 
 <h2 id="human">Like a hand</h2>
@@ -307,6 +308,7 @@ click [uniq|first|last|all] ELEMENT [r] [x2] [5s] [if exists]
 fill [which] inputbox "label" with "text" [5s] [if exists]
 type "text" into [which] inputbox "label" [5s] [if exists]
 read ELEMENT into $name [5s]
+capture [ELEMENT|X Y WIDTH HEIGHT|screen] to "name.png"
 wait [not] CONDITION [10s]
 assert [not] CONDITION
 if [not] CONDITION … else … end

@@ -28,6 +28,47 @@ pub enum ArrangeMode {
     SideBySide,
 }
 
+/// x, y, width, height, in the points that [`Platform::mouse_move_to`] takes.
+pub type Area = (i32, i32, i32, i32);
+
+/// What is in both.
+pub fn common(a: Area, b: Area) -> Option<Area> {
+    let end = |at: i32, size: i32| at.saturating_add(size);
+    let (x, y) = (a.0.max(b.0), a.1.max(b.1));
+    let right = end(a.0, a.2).min(end(b.0, b.2));
+    let bottom = end(a.1, a.3).min(end(b.1, b.3));
+    (right > x && bottom > y).then(|| (x, y, right - x, bottom - y))
+}
+
+/// The smallest area with both in it.
+pub fn around(a: Area, b: Area) -> Area {
+    let end = |at: i32, size: i32| at.saturating_add(size);
+    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+    let right = end(a.0, a.2).max(end(b.0, b.2));
+    let bottom = end(a.1, a.3).max(end(b.1, b.3));
+    (x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+}
+
+/// The window in front, for a picture of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Front {
+    /// What the system calls it by.
+    pub id: u64,
+    pub app: String,
+    pub title: String,
+    /// With the menus and lists that are open on it.
+    pub area: Area,
+}
+
+/// What a picture is taken of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scene<'a> {
+    /// Only this window, whatever else lies on it.
+    Window(&'a Front),
+    /// Everything that is on the screen.
+    Screen,
+}
+
 /// System audio capture stream (returned by Platform::start_system_audio).
 pub trait SystemAudioStream: Send {
     fn take_samples(&self) -> Vec<f32>;
@@ -43,6 +84,8 @@ pub enum PttTrayState {
     Processing,
     NoteMode,
 }
+
+const NO_SIGHT: &str = "not_supported: reading the screen is not available on this platform";
 
 /// The key for a character on a US keyboard, and whether it needs Shift.
 pub fn typed_key(ch: char) -> Option<(KeyCode, bool)> {
@@ -162,15 +205,28 @@ pub trait Platform: Send + Sync + 'static {
     fn cursor_pos(&self) -> Option<(i32, i32)> {
         None
     }
-    /// Texts in the front window, or in a region (x, y, width, height), as
-    /// one JSON object.
-    fn read_ocr(&self, _region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-        Err("not_supported: reading the screen is not available on this platform".into())
+    /// The window that [`Platform::read_tree`] reads.
+    fn front(&self) -> Result<Front, String> {
+        Err(NO_SIGHT.into())
     }
+    /// The screen with the front window on it, or else the main one.
+    fn screen(&self) -> Result<Area, String> {
+        Err(NO_SIGHT.into())
+    }
+    /// Texts that can be seen in `area`, as a list in JSON.
+    fn read_ocr(&self, _of: Scene, _area: Area) -> Result<serde_json::Value, String> {
+        Err(NO_SIGHT.into())
+    }
+    /// `area` as a PNG in base64, with one pixel for each point.
+    fn picture(&self, _of: Scene, _area: Area) -> Result<String, String> {
+        Err(NO_SIGHT.into())
+    }
+    /// Tell the user that a program has taken a picture of `area`, without being in the next.
+    fn show_taken(&self, _area: Area) {}
     /// Controls and texts of the front window, from accessibility, as one JSON
     /// object.
     fn read_tree(&self) -> Result<String, String> {
-        Err("not_supported: reading the screen is not available on this platform".into())
+        Err(NO_SIGHT.into())
     }
     /// Whether the user lets programs do `what` through `clx-do`. Asked for every line, so
     /// that a change counts at once.

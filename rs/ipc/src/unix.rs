@@ -6,6 +6,7 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Duration;
 
 pub(crate) type Stream = UnixStream;
 
@@ -20,6 +21,9 @@ impl Conn for UnixStream {
         // macOS forgets the peer's address when the peer closes, and not when
         // it only shuts down its write half. Linux never forgets it.
         self.peer_addr().is_err()
+    }
+    fn set_patience(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(limit)
     }
 }
 

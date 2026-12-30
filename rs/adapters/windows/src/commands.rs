@@ -10,7 +10,8 @@ pub fn get_config(engine: State<'_, Arc<ClxEngine>>) -> FullConfig {
 }
 
 #[tauri::command]
-pub fn set_config(cfg: FullConfig, engine: State<'_, Arc<ClxEngine>>) {
-    config_store::save(&cfg);
+pub fn set_config(cfg: FullConfig, engine: State<'_, Arc<ClxEngine>>) -> Result<(), String> {
+    config_store::save(&cfg)?;
     engine.update_config(cfg.into_clx_config());
+    Ok(())
 }

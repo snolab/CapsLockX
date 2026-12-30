@@ -20,6 +20,7 @@
 //! | Windows | TCP on 127.0.0.1 | whoever can read the token in the endpoint file: the user, or only administrators when clx is elevated |
 
 mod answers;
+pub mod base64;
 mod client;
 mod clock;
 mod code;
@@ -30,6 +31,7 @@ mod hud;
 #[path = "hud_windows.rs"]
 mod hud;
 mod json;
+mod place;
 mod repl;
 mod run;
 mod script;
@@ -46,6 +48,7 @@ mod windows;
 pub use client::{cli, cli_run, ABOUT};
 pub use code::Code;
 pub use endpoint::Endpoint;
+pub use place::clicked_part;
 pub use server::{serve, serve_at};
 
 #[cfg(not(unix))]
@@ -58,6 +61,7 @@ use unix as transport;
 pub const LANGUAGE: &str = "draft";
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 /// What the protocol needs from a connected stream.
 pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
@@ -67,6 +71,8 @@ pub(crate) trait Conn: Read + Write + Send + Sized + 'static {
     /// The peer closed the connection, which is more than having finished
     /// writing. `false` where the two look the same.
     fn peer_gone(&self) -> bool;
+    /// How long a read may take before it is an error. `None`: for ever.
+    fn set_patience(&self, limit: Option<Duration>) -> io::Result<()>;
 }
 
 /// The other end of a connection, for a handler that works for a long time.

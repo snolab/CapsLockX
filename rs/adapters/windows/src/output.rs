@@ -5,6 +5,8 @@
 /// Window management: Win32 window enumeration + manipulation APIs.
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, WPARAM,
 };
@@ -43,7 +45,7 @@ use windows::core::{w, PCWSTR};
 use crate::vd_api;
 use crate::vk::keycode_to_vk;
 use capslockx_core::access::Access;
-use capslockx_core::platform::{ArrangeMode, MouseButton};
+use capslockx_core::platform::{Area, ArrangeMode, Front, MouseButton, Scene};
 use capslockx_core::{KeyCode, Platform};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -416,7 +418,8 @@ impl Platform for WinPlatform {
             cfg.window_arrange_side_by_side = crate::hook::engine()
                 .get_config()
                 .window_arrange_side_by_side;
-            crate::config_store::save(&cfg);
+            // It says itself what went wrong.
+            let _ = crate::config_store::save(&cfg);
         });
     }
 
@@ -656,12 +659,34 @@ impl Platform for WinPlatform {
         send(&inputs);
     }
 
-    fn read_ocr(&self, region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
-        crate::screen_read::ocr(region)
+    fn front(&self) -> Result<Front, String> {
+        crate::screen_read::front()
+    }
+
+    fn screen(&self) -> Result<Area, String> {
+        crate::screen_read::screen()
+    }
+
+    fn read_ocr(&self, of: Scene, area: Area) -> Result<serde_json::Value, String> {
+        let window = number_of(of);
+        in_time(move || crate::screen_read::texts(&crate::picture::take(window, area)?, area))
+    }
+
+    fn picture(&self, of: Scene, area: Area) -> Result<String, String> {
+        let window = number_of(of);
+        in_time(move || {
+            let png = crate::picture::take(window, area)?.png();
+            let png = png.map_err(|e| format!("cannot write the picture: {e}"))?;
+            Ok(clx_ipc::base64::encode(&png))
+        })
+    }
+
+    fn show_taken(&self, area: Area) {
+        crate::taken_sign::show(area);
     }
 
     fn read_tree(&self) -> Result<String, String> {
-        crate::screen_read::tree()
+        in_time(crate::screen_read::tree)
     }
 
     fn allows(&self, what: Access) -> Result<(), String> {
@@ -1388,6 +1413,32 @@ pub(crate) fn able(what: Access) -> Result<(), String> {
     match what {
         Access::Keys if front_is_out_of_reach() => Err(crate::screen_read::OUT_OF_REACH.into()),
         _ => Ok(()),
+    }
+}
+
+/// `None` for all of the screen.
+fn number_of(scene: Scene) -> Option<u64> {
+    match scene {
+        Scene::Window(front) => Some(front.id),
+        Scene::Screen => None,
+    }
+}
+
+/// For what other programs have a part in. One of them can keep it for ever, in spite of the
+/// limits that Windows has for that, and then only the thread is lost.
+fn in_time<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (done, result) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("clx-look".into())
+        .spawn(move || done.send(work()));
+    started.map_err(|e| format!("cannot start to look: {e}"))?;
+    // More than a slow program needs that answers at all.
+    match result.recv_timeout(Duration::from_secs(15)) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(crate::screen_read::BUSY.into()),
+        Err(RecvTimeoutError::Disconnected) => Err("clx made a mistake there".into()),
     }
 }
 

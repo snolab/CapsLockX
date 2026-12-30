@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::config_store;
 use crate::hook::ENGINE;
-use capslockx_core::access::{self, Allowed};
+use capslockx_core::access::Allowed;
 
 // ── Embedded HTML ────────────────────────────────────────────────────────────
 
@@ -40,7 +40,12 @@ pub fn report_screen_recording(ask: bool) {
 /// Tell the page, if it is there, what programs may do now. Main thread.
 pub fn show_clx_do(allowed: Allowed) {
     if !WEBVIEW_REF.load(Ordering::Acquire).is_null() {
-        let state = serde_json::json!({ access::ACT: allowed.act, access::READ: allowed.read });
+        let state: serde_json::Map<_, _> = allowed
+            .switches()
+            .map(|(key, on)| (key.to_owned(), on.into()))
+            .into_iter()
+            .collect();
+        let state = serde_json::Value::from(state);
         unsafe {
             eval_js(&format!(
                 "window.handleClxDo && window.handleClxDo({state})"
@@ -250,7 +255,7 @@ unsafe extern "C" fn handle_script_message(
             eprintln!("[CLX] prefs: get_config called");
             // Load from disk so all fields (including ones not in ClxConfig
             // such as translate_*) survive the round-trip.
-            let full = config_store::load();
+            let full = config_store::load_to_show();
             let json = serde_json::to_string(&full).unwrap_or_default();
 
             // Escape single quotes and backslashes for JS string literal
@@ -263,10 +268,12 @@ unsafe extern "C" fn handle_script_message(
             eprintln!("[CLX] prefs: set_config called");
             // The page sends only the settings it shows.
             if let Some(changes) = parsed.get("cfg").and_then(|v| v.as_object()) {
-                let was_reading = config_store::clx_do().read;
+                let sees = |allowed: Allowed| (allowed.read, allowed.capture);
+                let before = sees(config_store::clx_do());
                 match config_store::save_changes(changes) {
                     Ok(mut full) => {
-                        if full.clx_do_read && !was_reading {
+                        let now = sees(config_store::clx_do());
+                        if (now.0 && !before.0) || (now.1 && !before.1) {
                             report_screen_recording(true);
                         }
                         // otoji owns the voice settings, here as at the start.
@@ -452,7 +459,7 @@ unsafe extern "C" fn action_turn_off_clx_do(
     _cmd: *mut c_void,
     _sender: *mut c_void,
 ) {
-    let saved = config_store::turn_off_clx_do();
+    let saved = config_store::turn_off_clx_do(crate::tray::clx_do());
     crate::tray::show_clx_do(config_store::clx_do());
     if let Err(e) = saved {
         eprintln!("[CLX] clx-do is off, but that was not saved: {e}");
@@ -685,7 +692,7 @@ pub fn open_preferences() {
             f(nsapp, sel(b"activateIgnoringOtherApps:\0"), 1);
 
             // Reload config into the webview
-            let full = config_store::load();
+            let full = config_store::load_to_show();
             let json = serde_json::to_string(&full).unwrap_or_default();
             let escaped = json.replace('\\', "\\\\").replace('\'', "\\'");
             let js = format!("window.handleGetConfig('{}')", escaped);

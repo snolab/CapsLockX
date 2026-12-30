@@ -183,7 +183,17 @@
       <input type="checkbox" class="clx-do" id="clx_do_read">
       <label for="clx_do_read">Let clx-do read the screen</label>
     </div>
-    <p class="bs-muted">The names and texts in the front window, as in clx-do "find button", and with "? ocr" every text that can be seen on the screen.</p>
+    <p class="bs-muted about">The names and texts in the front window, as in clx-do "find button".</p>
+    <div class="cb-row">
+      <input type="checkbox" class="clx-do" id="clx_do_capture">
+      <label for="clx_do_capture">Let clx-do take pictures of the front window</label>
+    </div>
+    <p class="bs-muted about">As in clx-do "capture to 'a.png'". An orange frame shows each time what was taken.</p>
+    <div class="cb-row">
+      <input type="checkbox" class="clx-do" id="clx_do_whole_screen">
+      <label for="clx_do_whole_screen">Let clx-do see the whole screen</label>
+    </div>
+    <p class="bs-muted about">Pictures, and texts in them, also beyond the front window. By itself this allows nothing.</p>
   </section>
 
   <section id="bs-section">
@@ -213,6 +223,7 @@
 
   <style>
     .bs-muted { font-size: 12px; color: var(--subtext0); }
+    .about { margin: 0 0 8px 24px; }
     #bs-section.highlight { outline: 2px solid var(--blue); }
     #bs-detect.ok { color: var(--green); }
   </style>

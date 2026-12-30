@@ -1,10 +1,10 @@
 //! `--json`: what a program gets.
 
 use super::scratch;
-use super::scripts::{close_buttons, form, item, table, Window};
+use super::scripts::{close_buttons, form, item, table, Window, PICTURE};
 use crate::client::{answer, as_utf8, Source, Start};
 use crate::json::Json;
-use crate::script::{Variables, FOR_CLX};
+use crate::script::{Parser, Variables, What, FOR_CLX};
 use crate::{serve_at, transport::connect, Code, Endpoint};
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -145,6 +145,95 @@ fn everything_that_gives_something_has_its_field() {
     assert_eq!(text(tree.get("data").unwrap(), "app").unwrap(), "Demo");
     // The window here does not know it, and says so by saying nothing.
     assert_eq!(cfg.get("data"), None);
+}
+
+#[test]
+fn a_picture_goes_into_a_file() {
+    let file = scratch("a.png");
+    let name = file.to_str().unwrap();
+    std::fs::write(&file, "an older one").unwrap();
+    for (what, asks) in [
+        ("", "? capture"),
+        ("screen", "? capture screen"),
+        ("1 -2 3 4", "? capture 1 -2 3 4"),
+        ("button \"% CPU\"", "? capture window 40 0 20 10"),
+    ] {
+        let o = run(table(), &format!("capture {what} to \"{name}\""));
+        assert_eq!((o.status, &o.done[..]), (0, &[asks.to_owned()][..]));
+        let text = |key| o.objects[0].get(key).and_then(Json::text);
+        assert_eq!((text("app"), text("window")), (Some("Demo"), Some("One")));
+        assert_eq!(text("file"), file.to_str());
+        let frame = [5.0, -7.0, 3.0, 2.0].map(Json::Number).to_vec();
+        assert_eq!(o.objects[0].get("frame"), Some(&Json::List(frame)));
+        assert_eq!(o.objects[0].get("elements").is_some(), what.contains("CPU"));
+        assert_eq!(std::fs::read(&file).unwrap(), PICTURE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only for the user");
+        }
+    }
+    // The parts of a name, and nothing left behind.
+    let folder = file.parent().unwrap().display();
+    let script = format!("let $n = \"2\"\ncapture to \"{folder}/b\" $n \".png\"");
+    assert_eq!(run(table(), &script).status, 0);
+    let mut there: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    there.sort();
+    assert_eq!(there, ["a.png", "b2.png"]);
+}
+
+#[test]
+fn no_picture_and_why() {
+    let file = scratch("a.png");
+    let old = || Window {
+        old: true,
+        ..table()
+    };
+    let name = file.to_str().unwrap();
+    let o = run(old(), &format!("capture to \"{name}\""));
+    assert_eq!((o.code(), o.status), ("not_supported", 1));
+    let o = run(table(), &format!("capture to \"{name}/no/a.png\""));
+    assert_eq!((o.code(), o.status), ("failed", 1));
+    for wrong in ["a.jpg", r"C:\temp\a.png"] {
+        let o = run(table(), &format!("let $a = \"{wrong}\"\ncapture to $a"));
+        assert_eq!((o.code(), o.done.len()), ("bad_line", 0), "{wrong}");
+    }
+    let o = run(table(), "capture \"Nowhere\" to \"a.png\"");
+    assert_eq!((o.code(), o.done.len()), ("not_found", 0));
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+        0
+    );
+}
+
+/// As people write them on Windows.
+#[test]
+fn a_backslash_in_the_name_of_a_file_is_only_itself() {
+    let known = Variables::default();
+    let of = |line: &str| {
+        let step = Parser::knowing(&known).feed(line.as_bytes()).ok().flatten();
+        match step.expect(line).what {
+            What::Capture(_, file) => file.with(&known).unwrap(),
+            _ => panic!("{line}"),
+        }
+    };
+    for name in [
+        r"C:\temp\new.png",
+        r"\\server\notes\a.png",
+        r"C:\\temp\\a.png",
+        "it's.png",
+    ] {
+        assert_eq!(of(&format!("capture to \"{name}\"")), name);
+    }
+    assert_eq!(
+        of(r#"capture to 'C:\temp\a "b".png'"#),
+        r#"C:\temp\a "b".png"#
+    );
+    assert_eq!(of(r#"capture to 'it\'s.png'"#), "it's.png");
 }
 
 #[test]

@@ -110,6 +110,35 @@ fn tcp_without_the_token_performs_nothing() {
     });
 }
 
+#[test]
+fn a_question_does_not_wait_for_ever() {
+    use crate::run::Link;
+    use std::time::Duration;
+
+    let endpoint = Endpoint::at(scratch("p"));
+    let slow = |_| {
+        |line: &str| {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(Some(line.to_owned()))
+        }
+    };
+    crate::serve_at(&endpoint, slow).unwrap();
+    let link = || {
+        let mut link = Link::new(crate::transport::connect(&endpoint).unwrap()).unwrap();
+        link.patience = Some(Duration::from_millis(100));
+        link
+    };
+    let error = link().ask(b"? tree").expect_err("no answer yet");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), "no answer within 100ms");
+    // What is done can take its time.
+    let mut acting = link();
+    assert_eq!(acting.ask(b"k a").unwrap().ok(), Some(Some("k a".into())));
+    acting.patience = None;
+    let answer = acting.ask(b"? tree").unwrap().ok();
+    assert_eq!(answer, Some(Some("? tree".into())));
+}
+
 mod prompt {
     use super::*;
     use crate::repl::{Heard, Repl};
@@ -325,6 +354,9 @@ mod scripts {
         (role, name.into(), x, y, "")
     }
 
+    /// It begins as one, and that is all that `capture` looks at.
+    pub const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nand so on";
+
     #[derive(Default)]
     pub struct Window {
         pub items: Vec<Item>,
@@ -412,6 +444,16 @@ mod scripts {
             }
             if line == "? mode" && !self.old {
                 return Ok(Some(self.mode.clone()));
+            }
+            if line.starts_with("? capture") {
+                if self.old {
+                    return Err("unknown query; try `? ping`, `? pos`, `? tree` or `? ocr`".into());
+                }
+                self.done.push(line.into());
+                let png = crate::base64::encode(PICTURE);
+                return Ok(Some(format!(
+                    r#"{{"app":"Demo","window":"One","frame":[5,-7,3,2],"png":"{png}"}}"#
+                )));
             }
             if let Some(mode) = line.strip_prefix("mode=").filter(|_| !self.old) {
                 self.mode = mode.into();
@@ -900,13 +942,15 @@ mod scripts {
             items.push(("CheckBox", "Wrap".into(), 0, 80, r#","value":"1""#));
             Window::of(items)
         };
-        for (line, out) in [
-            ("find btn \"btn\"", "Button \"btn\"  at 10 5\n"),
-            ("find TXT \"txt\"", "Text \"txt\"  at 10 45\n"),
-            ("find chkbox", "CheckBox \"Wrap\" on  at 10 85\n"),
+        for (line, found) in [
+            ("find btn \"btn\"", "Button \"btn\""),
+            ("find TXT \"txt\"", "Text \"txt\""),
+            ("find chkbox", "CheckBox \"Wrap\" on"),
         ] {
             let o = run(window(), line);
-            assert_eq!((o.status, o.out.as_str()), (0, out), "{line}: {}", o.err);
+            // Where, is another matter: a checkbox has its place elsewhere on macOS.
+            let out = o.out.split("  at ").next();
+            assert_eq!((o.status, out), (0, Some(found)), "{line}: {}", o.err);
         }
         let o = run(window(), "click btn \"button\"");
         assert!(o.err.contains("no button \"button\""), "{}", o.err);
@@ -1349,6 +1393,14 @@ mod scripts {
             ("fill \"A\" with \"a\\tb\"", "1: a tab would leave"),
             ("wait \"A\" 5", "1: `5` is not understood"),
             ("fail", "1: `fail` needs a text"),
+            ("capture", "1: write `capture to"),
+            ("capture \"A\"", "1: write `capture to"),
+            ("capture screen", "1: write `capture to"),
+            ("capture to", "1: `to` needs a text"),
+            ("capture to \"a.jpg\"", "1: a picture is a PNG"),
+            ("capture 1 2 3 to \"a.png\"", "1: a part is x y"),
+            ("capture 1 2 0 4 to \"a.png\"", "1: a part is x y"),
+            ("capture to \"a.png\" 5s", "1: `5s` is not understood"),
         ] {
             assert!(
                 mistake(script).starts_with(why),

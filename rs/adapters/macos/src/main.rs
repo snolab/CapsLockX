@@ -33,6 +33,8 @@ mod launch_at_login;
 #[cfg(target_os = "macos")]
 mod marked_icon;
 #[cfg(target_os = "macos")]
+mod taken_sign;
+#[cfg(target_os = "macos")]
 mod mic_mode;
 #[cfg(target_os = "macos")]
 mod observe_cmd;

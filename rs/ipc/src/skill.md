@@ -67,11 +67,25 @@ repeat 5 until button "Name" ascending
   click button "Name"
   w 300ms
 end
-# Texts that `find` does not see, such as those in a picture
+# If `find` does not tell enough: the texts that can be seen, or a picture, which you read then
 ? ocr
+capture to "window.png"
+capture button "Save" to "part.png"
 ```
 
 Roles are as `find` prints them. The rest is in `clx-do --help`.
+
+A picture is for what has no name, such as a drawing. It shows the window in front and nothing
+else. `capture` answers with the `frame` that it shows, x, y, width and height, and one pixel is
+one point: what is at 30 40 in the picture is at x + 30, y + 40 for `m`. If one of them is below 0,
+because a display is to the left of the main one, write `m to -870 240`.
+
+- Prefer names wherever there are some. They stay right when the window moves, and clx looks
+  whether something lies on it. A point from a picture is clicked as it is, also if a window of
+  another program lies there, which the picture does not show.
+- Many models see a large picture smaller than it is, and count in the smaller one. So take a
+  point only from a small picture, at most 1000 x 700: `capture 400 300 800 600 to "part.png"`.
+- A picture can show anything. Write it to a temporary folder, and delete it when you have read it.
 
 ## Results for programs
 
