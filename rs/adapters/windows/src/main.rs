@@ -26,20 +26,25 @@ mod vk;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use capslockx_core::access::Allowed;
 use tauri::image::Image;
+use tauri::menu::MenuItem;
 use tauri::tray::TrayIconId;
-use tauri::AppHandle;
+use tauri::{AppHandle, Wry};
 
 // ── Embedded tray icons ─────────────────────────────────────────────────────
 
 static ICON_OFF: &[u8] = include_bytes!("../../../../Data/XIconWhite.ico");
 static ICON_ON: &[u8] = include_bytes!("../../../../Data/XIconBlue.ico");
+/// With a dot, while programs may do something through `clx-do`.
+static ICON_OFF_MARKED: &[u8] = include_bytes!("../../../../Data/XIconWhiteMarked.png");
+static ICON_ON_MARKED: &[u8] = include_bytes!("../../../../Data/XIconBlueMarked.png");
 
 // ── Global AppHandle so hook.rs can update the tray icon ────────────────────
 
@@ -51,6 +56,15 @@ static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "main";
+
+/// CapsLockX mode is on.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// What programs may do through `clx-do`, as the tray shows it.
+static CLX_DO: Mutex<Allowed> = Mutex::new(Allowed {
+    act: false,
+    read: false,
+});
+static CLX_DO_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
 
 /// Switch tray icon between on (blue) and off (white).
 ///
@@ -65,18 +79,69 @@ const TRAY_ID: &str = "main";
 /// the worker never blocks on the UI thread, and `set_icon` runs on the thread
 /// that owns the icon, which is what the crate expects anyway.
 pub fn update_tray_icon(active: bool) {
+    ACTIVE.store(active, Ordering::Relaxed);
     let Some(app) = APP_HANDLE.get() else { return };
-    let _ = app.run_on_main_thread(move || update_tray_icon_on_ui_thread(active));
+    let _ = app.run_on_main_thread(show_icon);
+}
+
+fn clx_do() -> Allowed {
+    *CLX_DO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Show what programs may do: with a dot on the icon, and with words in the menu. From any
+/// thread, and cheap while it stays the same.
+pub fn show_clx_do(allowed: Allowed) {
+    let mut kept = CLX_DO.lock().unwrap_or_else(|e| e.into_inner());
+    if std::mem::replace(&mut *kept, allowed) == allowed {
+        return;
+    }
+    drop(kept);
+    let Some(app) = APP_HANDLE.get() else { return };
+    let _ = app.run_on_main_thread(|| {
+        show_icon();
+        if let Some(item) = CLX_DO_ITEM.get() {
+            let (title, works) = about_clx_do(clx_do());
+            let _ = item.set_text(title);
+            let _ = item.set_enabled(works);
+        }
+    });
+}
+
+/// The words for it in the menu, and whether one can choose them.
+fn about_clx_do(allowed: Allowed) -> (String, bool) {
+    match allowed.any() {
+        true => (format!("Turn off clx-do ({})", allowed.in_words()), true),
+        false => ("clx-do is off".into(), false),
+    }
+}
+
+/// Tell the user something that must not be missed, without waiting for an answer.
+fn tell(what: String) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+    hook::crash_log_sync(&format!("[tray] {what}"));
+    // Not on the thread of the icon, which must go on.
+    std::thread::spawn(move || unsafe {
+        let how = MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST;
+        MessageBoxW(None, &HSTRING::from(what), w!("CapsLockX"), how);
+    });
 }
 
 /// The actual icon swap. Must run on the event-loop thread -- see above.
-fn update_tray_icon_on_ui_thread(active: bool) {
+fn show_icon() {
     let Some(app) = APP_HANDLE.get() else { return };
     let id = TrayIconId::new(TRAY_ID);
     let Some(tray) = app.tray_by_id(&id) else {
         return;
     };
-    let bytes = if active { ICON_ON } else { ICON_OFF };
+    let bytes = match (ACTIVE.load(Ordering::Relaxed), clx_do().any()) {
+        (false, false) => ICON_OFF,
+        (true, false) => ICON_ON,
+        (false, true) => ICON_OFF_MARKED,
+        (true, true) => ICON_ON_MARKED,
+    };
     if let Ok(icon) = Image::from_bytes(bytes) {
         let _ = tray.set_icon(Some(icon));
     }
@@ -209,6 +274,61 @@ fn focus_prefs_window() {
     }
 }
 
+fn print_help() {
+    write_to_console();
+    println!(
+        "\
+CapsLockX \u{2014} keyboard productivity tool
+
+USAGE:
+  clx                         start CapsLockX
+  clx quit                    let the running one end, and give the keyboard back
+  clx unstick                 free the keyboard from one that was killed
+  clx bindings                your own key bindings, and what is wrong with them
+  clx plugin <cmd> [args]     run a plugin, and do what it prints
+  clx --version
+
+{}
+",
+        clx_ipc::ABOUT
+    );
+}
+
+/// This is no console program, so Windows gives it no output when a shell starts it
+/// directly. Use the console of that shell, unless the output goes somewhere already.
+fn write_to_console() {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|out| !out.is_invalid()) {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
+            return;
+        }
+        let access = (GENERIC_READ | GENERIC_WRITE).0;
+        let nothing = FILE_FLAGS_AND_ATTRIBUTES(0);
+        if let Ok(out) = CreateFileW(
+            w!("CONOUT$"),
+            access,
+            FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            nothing,
+            None,
+        ) {
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
+        }
+        println!();
+    }
+}
+
 /// Footer text shown in the native prefs window: "CapsLockX v<ver> · built <ts>".
 fn prefs_version_line() -> String {
     let ver = env!("CARGO_PKG_VERSION");
@@ -260,10 +380,13 @@ fn main() {
     // ── CLI subcommands (delegate to external tools, no GUI) ───────────
     if let Some(cmd) = std::env::args().nth(1) {
         match cmd.as_str() {
-            // Print version + build commit and exit. stdout is inherited from
-            // the npm launcher (node) / parent shell, so this reaches the
-            // terminal when run as `clx --version`.
+            "--help" | "-h" | "help" => {
+                print_help();
+                return;
+            }
+            // Print version + build commit and exit.
             "--version" | "-V" | "version" => {
+                write_to_console();
                 self_update::print_version();
                 return;
             }
@@ -318,6 +441,7 @@ fn main() {
             // than taskkill — see `SharedState::request_quit` for what killing it
             // from outside costs.
             "quit" => {
+                write_to_console();
                 if shm::SharedState::request_quit() {
                     println!("clx: asked the running instance to quit");
                 } else {
@@ -329,6 +453,7 @@ fn main() {
             // a clx that was killed from outside and will not finish dying. See
             // `SharedState::unstick_others`. No reboot required.
             "unstick" => {
+                write_to_console();
                 let (suspended, unreachable) = shm::SharedState::unstick_others();
                 if suspended == 0 && unreachable == 0 {
                     println!("clx unstick: nothing stuck");
@@ -346,6 +471,7 @@ fn main() {
             // and getting no signal at all: a mistyped line simply never fires,
             // which is indistinguishable from the feature being broken.
             "bindings" => {
+                write_to_console();
                 let path = config_store::bindings_path();
                 println!("bindings file: {}", path.display());
                 if !path.exists() {
@@ -431,6 +557,13 @@ fn main() {
                     std::process::exit(1);
                 });
                 std::process::exit(status.code().unwrap_or(1));
+            }
+            // Starting would end the clx that runs, which nobody means who asks for
+            // something that does not exist.
+            word if !word.starts_with('-') => {
+                write_to_console();
+                println!("clx: there is no `{word}`. `clx --help` lists what there is");
+                std::process::exit(64);
             }
             _ => {}
         }
@@ -634,6 +767,7 @@ fn main() {
                                 if r == WAIT_OBJECT_0 {
                                     let cfg = config_store::load();
                                     hook::engine().update_config(cfg.into_clx_config());
+                                    show_clx_do(config_store::clx_do());
                                     hook::debug_log("[main] config reloaded from prefs subprocess");
                                 }
                                 if SHUTDOWN.load(Ordering::Relaxed) {
@@ -652,9 +786,20 @@ fn main() {
             let restart_item =
                 MenuItemBuilder::with_id("restart", "Restart CapsLockX").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+            let (title, works) = about_clx_do(clx_do());
+            let clx_do_item = MenuItemBuilder::with_id("clx_do_off", title)
+                .enabled(works)
+                .build(app)?;
             let menu = MenuBuilder::new(app)
-                .items(&[&prefs_item, &config_item, &restart_item, &quit_item])
+                .items(&[
+                    &prefs_item,
+                    &clx_do_item,
+                    &config_item,
+                    &restart_item,
+                    &quit_item,
+                ])
                 .build()?;
+            let _ = CLX_DO_ITEM.set(clx_do_item);
 
             let icon = Image::from_bytes(ICON_OFF).expect("embedded ICO must be valid");
             TrayIconBuilder::with_id(TRAY_ID)
@@ -670,6 +815,16 @@ fn main() {
                             // Single code path: builds (with hide-on-close
                             // handler) or re-shows the prefs window.
                             "prefs" => open_prefs_window(),
+                            "clx_do_off" => {
+                                let saved = config_store::turn_off_clx_do();
+                                show_clx_do(config_store::clx_do());
+                                if let Err(e) = saved {
+                                    tell(format!(
+                                        "clx-do is off only until CapsLockX restarts, because \
+                                         the settings could not be saved: {e}"
+                                    ));
+                                }
+                            }
                             "config_dir" => {
                                 if let Some(dir) = config_store::config_path().parent() {
                                     let _ = std::fs::create_dir_all(dir);
@@ -708,6 +863,9 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            show_clx_do(config_store::clx_do());
+            // A program can have asked before there was an icon, and then that is nothing new.
+            show_icon();
             // Tao registers keyboard raw input during runtime creation. Our
             // independent release receiver takes ownership only after that;
             // mouse registration and ordinary window messages stay with Tao.

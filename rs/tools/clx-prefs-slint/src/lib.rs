@@ -48,10 +48,21 @@ fn save_config(cfg: &Value) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(s) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(&path, s);
+        // Beside it and then into its place, as the running CLX does it: that one can read
+        // the file at any moment, and in half a file nothing is allowed.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let new = path.with_extension(format!("json.{}", std::process::id()));
+        let moved = std::fs::write(&new, s).and_then(|()| std::fs::rename(&new, path));
+        if let Err(e) = moved {
+            eprintln!("clx-prefs: not saved: {e}");
+            let _ = std::fs::remove_file(new);
+        }
     }
     signal_config_changed();
 }
+
+/// What programs may do through clx-do.
+const CLX_DO: [&str; 2] = ["clx_do_act", "clx_do_read"];
 
 /// Poke the running CLX to reload config.json live (matches
 /// `SharedState::signal_config_changed` in the Windows adapter).
@@ -121,6 +132,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         win.set_mouse_speed(cfg_f32(&c, "mouse_speed", 5900.0));
         win.set_scroll_speed(cfg_f32(&c, "scroll_speed", 1500.0));
         win.set_window_arrange_side_by_side(cfg_bool(&c, "window_arrange_side_by_side", false));
+        win.set_clx_do_act(cfg_bool(&c, "clx_do_act", false));
         win.set_clx_do_read(cfg_bool(&c, "clx_do_read", false));
     }
 
@@ -176,8 +188,22 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             c["mouse_speed"] = json!(w.get_mouse_speed() as f64);
             c["scroll_speed"] = json!(w.get_scroll_speed() as f64);
             c["window_arrange_side_by_side"] = json!(w.get_window_arrange_side_by_side());
-            c["clx_do_read"] = json!(w.get_clx_do_read());
+            // These are saved below, each by itself. What the file says now stays, or this
+            // would bring back what was turned off in the tray a moment ago.
+            let latest = load_config();
+            for key in CLX_DO {
+                c[key] = json!(cfg_bool(&latest, key, false));
+            }
             save_config(&c);
+        });
+    }
+    {
+        let cfg = cfg.clone();
+        win.on_clx_do_toggled(move |key, on| {
+            let mut latest = load_config();
+            latest[key.as_str()] = json!(on);
+            save_config(&latest);
+            *cfg.borrow_mut() = latest;
         });
     }
 
@@ -195,8 +221,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     // Reflect CLX+Alt+C from the hook process while this window is open: that
     // gesture swaps the arrange mode and saves it, so a checkbox showing the old
-    // value would be quietly lying. Polled rather than pushed because the writer
-    // is a different process and config.json is the channel between them.
+    // value would be quietly lying. The same goes for what the tray menu turns off.
+    // Polled rather than pushed because the writer is a different process and
+    // config.json is the channel between them.
     //
     // Held in a binding that lives until `run` returns — a dropped `Timer` stops.
     let arrange_timer = slint::Timer::default();
@@ -211,9 +238,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     let latest = load_config();
                     let side_by_side = cfg_bool(&latest, "window_arrange_side_by_side", false);
                     w.set_window_arrange_side_by_side(side_by_side);
+                    let act = cfg_bool(&latest, "clx_do_act", false);
+                    let read = cfg_bool(&latest, "clx_do_read", false);
+                    w.set_clx_do_act(act);
+                    w.set_clx_do_read(read);
                     // Keep the in-memory copy in step, or the next save would write
                     // back the stale value and undo the gesture.
-                    cfg.borrow_mut()["window_arrange_side_by_side"] = json!(side_by_side);
+                    let mut cfg = cfg.borrow_mut();
+                    cfg["window_arrange_side_by_side"] = json!(side_by_side);
+                    cfg["clx_do_act"] = json!(act);
+                    cfg["clx_do_read"] = json!(read);
                 }
             },
         );

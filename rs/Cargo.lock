@@ -969,6 +969,7 @@ dependencies = [
 name = "capslockx-macos"
 version = "2.1.2"
 dependencies = [
+ "block2 0.6.2",
  "capslockx-core",
  "cc",
  "clx-ipc",
@@ -980,6 +981,7 @@ dependencies = [
  "macos-permission-guide",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "once_cell",
  "serde",

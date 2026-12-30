@@ -9,6 +9,11 @@
 //! launched it. Started from a terminal or a process manager, clx would ask in
 //! that program's name. It leaves that program's entries alone.
 
+use capslockx_core::access::Access;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::CFString;
 use macos_permission_guide::macos::{os_version, probe, settings, trust};
 use macos_permission_guide::{
     Grant, GuideEvents, GuideSpec, GuideStrings, Pane, PermissionGuide, Step,
@@ -107,6 +112,48 @@ pub fn is_own_app() -> bool {
 
 pub fn may_control() -> bool {
     trust::is_trusted(false, Some(trust::ALL_APPLICATIONS))
+}
+
+/// Whether macOS lets clx do `what` now, to be asked before it tries: without the
+/// permission macOS drops the keys and says nothing, and reading can hang.
+pub fn able(what: Access) -> Result<(), String> {
+    unlocked()?;
+    if what == Access::Ocr {
+        crate::screen_read::has_ocr()?;
+    }
+    let (missing, where_) = match what {
+        Access::Keys | Access::Pointer | Access::Read if !may_control() => (
+            "Accessibility",
+            "with \"Troubleshooting…\" in the menu of CapsLockX",
+        ),
+        Access::Ocr if !crate::screen_read::may_capture() => {
+            ("Screen Recording", "in the CapsLockX preferences")
+        }
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "no_permission: clx has no {missing} permission. The user can allow it {where_}"
+    ))
+}
+
+/// The keys of a program would go into the password field of the lock screen.
+pub fn unlocked() -> Result<(), String> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return Ok(());
+    }
+    let session: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(session) };
+    let locked = session.find(CFString::from_static_string("CGSSessionScreenIsLocked"));
+    let locked = locked.and_then(|locked| locked.downcast::<CFBoolean>());
+    match locked.is_some_and(bool::from) {
+        true => Err("locked: the screen is locked".into()),
+        false => Ok(()),
+    }
 }
 
 /// Whether clx itself may record the screen, as of when it started.
@@ -347,6 +394,13 @@ mod tests {
     fn names_a_process() {
         assert!(!name_of(std::process::id() as i32).is_empty());
         assert_eq!(name_of(-1), "process -1");
+    }
+
+    #[test]
+    fn the_lock_can_be_asked_about() {
+        // A machine that runs tests may have no session at all; then nothing is locked.
+        let locked = Err("locked: the screen is locked".to_owned());
+        assert!([Ok(()), locked].contains(&unlocked()));
     }
 
     #[test]

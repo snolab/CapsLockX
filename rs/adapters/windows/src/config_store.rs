@@ -1,4 +1,5 @@
 /// Persistent configuration – reads/writes %APPDATA%\CapsLockX\config.json.
+use capslockx_core::access::{self, Allowed, TurnedOff};
 use capslockx_core::{ClxConfig, SpeedConfig};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +23,10 @@ pub struct FullConfig {
     pub scroll_speed: f64,
     #[serde(default)]
     pub request_admin: bool,
-    /// Whoever can reach the control socket may read the front window.
+    /// What programs may do through `clx-do`, see `capslockx_core::access`. `save` leaves
+    /// them as they are in the file.
+    #[serde(default)]
+    pub clx_do_act: bool,
     #[serde(default)]
     pub clx_do_read: bool,
     /// Auto-upgrade (git pull --ff-only) + rebuild on startup when running from
@@ -96,6 +100,7 @@ impl Default for FullConfig {
             mouse_speed: 5900.0,
             scroll_speed: 1600.0,
             request_admin: false,
+            clx_do_act: false,
             clx_do_read: false,
             auto_rebuild: true,
             stt_engine: "sherpa".to_string(),
@@ -130,7 +135,8 @@ impl FullConfig {
             mouse_speed: cfg.speed.mouse_speed,
             scroll_speed: cfg.speed.scroll_speed,
             request_admin: false,
-            clx_do_read: clx_do_read(), // not in ClxConfig
+            clx_do_act: false, // not in ClxConfig, and neither is the next
+            clx_do_read: false,
             auto_rebuild: true,
             stt_engine: cfg.stt_engine.clone(),
             gemini_api_key: cfg.gemini_api_key.clone(),
@@ -208,13 +214,54 @@ pub fn config_path() -> std::path::PathBuf {
         .join("config.json")
 }
 
-/// Read each time, so that switching it off counts at once.
-pub fn clx_do_read() -> bool {
-    std::fs::read(config_path())
-        .ok()
-        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        .and_then(|cfg| cfg.get("clx_do_read")?.as_bool())
-        .unwrap_or(false)
+static TURNED_OFF: TurnedOff = TurnedOff::new();
+
+/// What programs may do through `clx-do` now.
+pub fn clx_do() -> Allowed {
+    TURNED_OFF.over(Allowed::from_settings(&config_path()))
+}
+
+/// Do not let programs do anything any more. If the file cannot be changed, this counts
+/// until clx ends.
+pub fn turn_off_clx_do() -> std::io::Result<()> {
+    let saved = change_clx_do(&[(access::ACT, false), (access::READ, false)]);
+    if saved.is_err() {
+        TURNED_OFF.although(Allowed::from_settings(&config_path()));
+    }
+    saved
+}
+
+/// Change what programs may do. The rest of the file stays as it is.
+pub fn change_clx_do(switches: &[(&str, bool)]) -> std::io::Result<()> {
+    let path = config_path();
+    let mut settings = match std::fs::read(&path) {
+        Ok(text) => serde_json::from_slice::<serde_json::Map<_, _>>(&text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e),
+    };
+    for (key, on) in switches {
+        settings.insert((*key).into(), (*on).into());
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    replace_file(&path, &serde_json::to_string_pretty(&settings)?)
+}
+
+/// Write a new file beside the old one and move it into place. Others read this file at any
+/// moment, and half of it would say that programs may do nothing.
+fn replace_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // If it is a link, the link stays.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // The preferences window is another process, and can save in the same moment.
+    let new = path.with_extension(format!("json.{}", std::process::id()));
+    let moved = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, path));
+    if moved.is_err() {
+        let _ = std::fs::remove_file(new);
+    }
+    moved
 }
 
 pub fn load() -> FullConfig {
@@ -245,12 +292,19 @@ pub fn load() -> FullConfig {
 }
 
 pub fn save(cfg: &FullConfig) {
+    let mut cfg = cfg.clone();
+    // Whoever calls this does not show these two, and may have loaded them long ago.
+    // Meanwhile the user can have turned them off in the menu.
+    let now = clx_do();
+    (cfg.clx_do_act, cfg.clx_do_read) = (now.act, now.read);
     let path = config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(path, json);
+    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+        if let Err(e) = replace_file(&path, &json) {
+            eprintln!("[CLX] config not saved: {e}");
+        }
     }
 }
 

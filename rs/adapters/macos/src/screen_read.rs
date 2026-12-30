@@ -1,11 +1,11 @@
 //! Reading the front window for the control socket: `? tree` and `? ocr`.
 //!
 //! Both answer one line of JSON whose `items` carry `text`, a frame and its
-//! centre `cx`, `cy` in the points `m x y` takes. Off unless the user turned it
-//! on: whoever can reach the socket could otherwise read the screen with
-//! permissions granted to clx.
+//! centre `cx`, `cy` in the points `m x y` takes. Whether the user allows it is checked
+//! before, in `capslockx_core::control`.
 
 use crate::ax::{attribute, front_app, hurry, point_of, raw, size_of, text_of};
+use capslockx_core::access::Access;
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -21,14 +21,16 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const OCR_BUDGET: Duration = Duration::from_secs(15);
-/// How `clx-ocr` exits when it may not capture.
+const NO_HELPER: &str = "not_supported: this package of CapsLockX has no text recognition: the \
+                         clx-ocr helper is not beside clx";
+/// How `clx-ocr` exits when there is no window, and when it may not capture.
+const NO_WINDOW: i32 = 2;
 const NO_PERMISSION: i32 = 6;
 const TREE_BUDGET: Duration = Duration::from_secs(2);
 const MAX_ELEMENTS: usize = 5000;
 const MAX_DEPTH: usize = 60;
 
 extern "C" {
-    fn AXIsProcessTrusted() -> bool;
     fn CFHash(of: CFTypeRef) -> usize;
     fn AXUIElementCopyMultipleAttributeValues(
         element: *mut c_void,
@@ -38,13 +40,6 @@ extern "C" {
     ) -> i32;
 }
 
-fn allowed() -> Result<(), String> {
-    if crate::config_store::clx_do_read() {
-        return Ok(());
-    }
-    Err("reading the screen is off; turn on \"Let clx-do read the screen\" in CapsLockX preferences".into())
-}
-
 // ── ? ocr ────────────────────────────────────────────────────────────────────
 
 /// Text in the front window, or in `region` (x, y, width, height), found by the
@@ -52,21 +47,23 @@ fn allowed() -> Result<(), String> {
 pub fn ocr(region: Option<(i32, i32, i32, i32)>) -> Result<String, String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     static PROMPTED: AtomicBool = AtomicBool::new(false);
-    allowed()?;
-    let mut command =
-        helper().ok_or("the clx-ocr helper is missing from the folder clx runs from")?;
+    let mut command = helper().ok_or(NO_HELPER)?;
     command.arg("--json");
     if let Some((x, y, w, h)) = region {
         command.args([x, y, w, h].map(|n| n.to_string()));
     }
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let answer = run(command, OCR_BUDGET).map_err(|failure| {
+    // Not before the turn came, because that can take long.
+    crate::permission::unlocked()?;
+    let answer = run(command, OCR_BUDGET).map_err(|failure| match failure.code {
         // A script in a loop must not keep reopening the prompt.
-        if failure.code == Some(NO_PERMISSION) && !PROMPTED.swap(true, Ordering::SeqCst) {
+        Some(NO_PERMISSION) if !PROMPTED.swap(true, Ordering::SeqCst) => {
             let next = crate::permission::request_screen_recording();
-            return format!("no Screen Recording permission: {next}");
+            format!("no_permission: clx has no Screen Recording permission: {next}")
         }
-        failure.why
+        Some(NO_PERMISSION) => format!("no_permission: {}", failure.why),
+        Some(NO_WINDOW) => "no_window: no window is in front".into(),
+        _ => failure.why,
     })?;
     serde_json::from_str::<Value>(&answer)
         .map(|json| json.to_string())
@@ -83,6 +80,11 @@ pub fn may_capture() -> bool {
         }
         None => crate::permission::may_capture_since_start(),
     }
+}
+
+/// Whether `? ocr` can work here at all.
+pub fn has_ocr() -> Result<(), String> {
+    helper().map(drop).ok_or(NO_HELPER.into())
 }
 
 fn helper() -> Option<Command> {
@@ -151,16 +153,13 @@ fn run(mut command: Command, budget: Duration) -> Result<String, Failure> {
 
 /// Controls and texts of the front window, as accessibility reports them.
 pub fn tree() -> Result<String, String> {
-    allowed()?;
     // Without the grant these calls can hang in the kernel, beyond any kill.
-    if !unsafe { AXIsProcessTrusted() } {
-        return Err("clx has no Accessibility permission".into());
-    }
-    let app = front_app().ok_or("no application is in front")?;
+    crate::permission::able(Access::Read)?;
+    let app = front_app().ok_or("no_window: no application is in front")?;
     let window = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
         .find_map(|name| attribute(&app, name))
-        .ok_or("the front application has no window accessibility can see")?;
+        .ok_or("no_window: the front application has no window accessibility can see")?;
 
     let mut walk = Walk {
         items: Vec::new(),
@@ -511,12 +510,12 @@ mod tests {
     }
 
     /// For trying `clx-do` by hand against this code while another clx runs:
-    /// `CLX_IPC=/tmp/x/s cargo test … serve_for_a_while -- --ignored`
+    /// `CLX_DO_READ_IN_TEST=1 CLX_IPC=/tmp/x/s cargo test … serve_for_a_while -- --ignored`
     #[test]
     #[ignore = "opens a control socket that clicks and types"]
     fn serve_for_a_while() {
         assert!(std::env::var_os("CLX_IPC").is_some(), "set CLX_IPC");
-        assert!(unsafe { AXIsProcessTrusted() }, "no Accessibility");
+        assert!(crate::permission::may_control(), "no Accessibility");
         capslockx_core::control::start(std::sync::Arc::new(crate::output::MacPlatform));
         std::thread::sleep(Duration::from_secs(600));
     }

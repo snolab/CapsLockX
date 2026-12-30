@@ -18,7 +18,8 @@
   button { font: inherit; border: 0; border-radius: 7px; padding: 6px 14px; margin-top: 10px; background: var(--blue); color: var(--on); }
   button.quiet { background: none; color: var(--dim); }
   label { display: block; margin-top: 12px; }
-  footer { text-align: right; margin-top: 12px; }
+  /* Also on a small screen, where the rest has to be scrolled. */
+  footer { position: sticky; bottom: 0; background: var(--base); padding: 12px 0; text-align: right; }
   [hidden] { display: none; }
 </style>
 </head>
@@ -36,15 +37,20 @@
   <section>
     <span class="state" id="screen_ok" hidden>✓ Allowed</span>
     <h2>2. Screen Recording <span style="font-weight:400">(optional)</span></h2>
-    <p>Only for features that look at the screen: the AI agent, and reading text for scripts.</p>
+    <p>Only for finding text in the picture of a window, for the AI agent and for scripts.</p>
     <button id="screen">Allow Screen Recording…</button>
+  </section>
+
+  <section>
+    <h2>3. AI agents and scripts <span style="font-weight:400">(optional)</span></h2>
+    <p>With clx-do they can use this Mac as you do. What you turn on is for every program that runs as you. Leave it off if you use neither.</p>
+    <label><input type="checkbox" id="acting"> Let clx-do type and click</label>
     <label><input type="checkbox" id="reading"> Let clx-do read the screen</label>
-    <p>Any program running as you can then read the front window through CapsLockX. Leave it off if you do not write scripts.</p>
   </section>
 
   <section id="voice" hidden>
     <span class="state" id="voice_ok" hidden>✓ Installed</span>
-    <h2>3. Voice input <span style="font-weight:400">(optional)</span></h2>
+    <h2>4. Voice input <span style="font-weight:400">(optional)</span></h2>
     <p>Hold Space+V and speak instead of typing. otoji, a free program of its own, recognizes the speech on this Mac. macOS asks for the microphone when you speak for the first time.</p>
     <button id="otoji">Install otoji</button>
   </section>
@@ -57,7 +63,7 @@
 <script>
   const $ = id => document.getElementById(id);
   const send = message => webkit.messageHandlers.clx.postMessage(JSON.stringify(message));
-  // Called from Rust with {control, screen, reading} whenever one changes.
+  // Called from Rust with {control, screen, acting, reading} whenever one changes.
   window.setupState = state => {
     $('control_ok').hidden = !state.control;
     $('control').hidden = state.control;
@@ -65,6 +71,7 @@
     $('screen').hidden = state.screen;
     $('screen').disabled = !state.control;
     $('screen').style.opacity = state.control ? 1 : 0.4;
+    $('acting').checked = state.acting;
     $('reading').checked = state.reading;
     $('done').textContent = state.control ? 'Done' : 'Not now';
     $('done').className = state.control ? '' : 'quiet';
@@ -87,6 +94,7 @@
   $('otoji').onclick = () => send({ cmd: 'setup_otoji' });
   $('control').onclick = () => send({ cmd: 'setup_control' });
   $('screen').onclick = () => send({ cmd: 'setup_screen' });
+  $('acting').onchange = event => send({ cmd: 'setup_acting', on: event.target.checked });
   $('reading').onchange = event => send({ cmd: 'setup_reading', on: event.target.checked });
   $('done').onclick = () => send({ cmd: 'setup_done' });
   send({ cmd: 'setup_ready' });

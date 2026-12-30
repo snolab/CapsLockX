@@ -116,6 +116,7 @@ export component PrefsWindow inherits Window {
     in-out property <bool> use-insert;
     in-out property <bool> use-scroll-lock;
     in-out property <bool> use-ralt;
+    in-out property <bool> clx-do-act;
     in-out property <bool> clx-do-read;
     in-out property <bool> window-arrange-side-by-side;
     // Speeds
@@ -136,6 +137,8 @@ export component PrefsWindow inherits Window {
     in property <string> releases-url;
 
     callback changed();
+    // The key in config.json, and whether it is on now.
+    callback clx-do-toggled(string, bool);
     callback autostart-toggled(bool);
     callback open-url(string);
     callback open-config-folder();
@@ -234,15 +237,25 @@ export component PrefsWindow inherits Window {
             }
 
             GroupBox {
-                title: "Scripting";
+                title: "Agents and scripts";
                 VerticalBox {
+                    Text {
+                        text: "With clx-do, an AI agent or a script can use this computer as you do. What you turn on here is for every program that runs as you. While something is on, the tray icon has a dot, and its menu can turn all of it off.";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "Let clx-do type and click";
+                        checked <=> root.clx-do-act;
+                        toggled => { root.clx-do-toggled("clx_do_act", self.checked); }
+                    }
                     CheckBox {
                         text: "Let clx-do read the screen";
                         checked <=> root.clx-do-read;
-                        toggled => { root.changed(); }
+                        toggled => { root.clx-do-toggled("clx_do_read", self.checked); }
                     }
                     Text {
-                        text: "For scripts that find, click and type by name (clx-do --help).\nAny program running as you can then read the front window through CapsLockX.";
+                        text: "The names and texts in the front window, as in clx-do \"find button\", and with \"? ocr\" every text that can be seen on the screen.";
                         font-size: 11px;
                         wrap: word-wrap;
                     }

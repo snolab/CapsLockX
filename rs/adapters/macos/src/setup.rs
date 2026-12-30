@@ -5,6 +5,7 @@
 //! shows how far the user has come.
 
 use crate::{config_store, permission, prefs, screen_read};
+use capslockx_core::access::{self, Allowed};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -20,7 +21,7 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 struct State {
     control: bool,
     screen: bool,
-    reading: bool,
+    allowed: Allowed,
 }
 
 /// Exists once the user has finished with the window. Not a setting: it
@@ -73,7 +74,7 @@ pub fn open() -> bool {
         // The menu bar, the title and the Dock need about 130 points. If the page does not fit
         // into what is left, it scrolls. Its button is at the end.
         let screen = core_graphics::display::CGDisplay::main().bounds().size;
-        let height = 690.0_f64.min(screen.height - 130.0);
+        let height = 800.0_f64.min(screen.height - 130.0);
         let Some((window, webview)) =
             (unsafe { prefs::web_window(HTML, "Set up CapsLockX", 480.0, height, false) })
         else {
@@ -103,7 +104,7 @@ fn watch() {
             control: permission::may_control(),
             // Starts a process each time, so stop once the answer is yes.
             screen: shown.is_some_and(|s: State| s.screen) || screen_read::may_capture(),
-            reading: config_store::clx_do_read(),
+            allowed: config_store::clx_do(),
         };
         if shown != Some(state) {
             // System Settings covers the window; come back when a step is done.
@@ -124,7 +125,8 @@ fn watch() {
 
 fn push(state: State) {
     let state = serde_json::json!({
-        "control": state.control, "screen": state.screen, "reading": state.reading,
+        "control": state.control, "screen": state.screen,
+        "acting": state.allowed.act, "reading": state.allowed.read,
     });
     unsafe {
         prefs::eval_js_in(
@@ -132,6 +134,18 @@ fn push(state: State) {
             &format!("window.setupState && window.setupState({state})"),
         );
     }
+}
+
+/// Tell the page what is allowed now.
+fn report_state() {
+    std::thread::spawn(|| {
+        let state = State {
+            control: permission::may_control(),
+            screen: screen_read::may_capture(),
+            allowed: config_store::clx_do(),
+        };
+        permission::on_main(move |_| push(state));
+    });
 }
 
 /// Tell the page whether voice input can work, and install otoji first if the user has asked
@@ -154,14 +168,7 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
     match cmd {
         // The page has loaded, perhaps after the first state was sent.
         "setup_ready" => {
-            std::thread::spawn(|| {
-                let state = State {
-                    control: permission::may_control(),
-                    screen: screen_read::may_capture(),
-                    reading: config_store::clx_do_read(),
-                };
-                permission::on_main(move |_| push(state));
-            });
+            report_state();
             report_voice(false);
         }
         // It asks every second until voice is ready. Space+V can install otoji too.
@@ -174,13 +181,19 @@ pub fn handle(cmd: &str, message: &serde_json::Value) -> bool {
                 eprintln!("[CLX] setup: {}", permission::request_screen_recording());
             });
         }
-        "setup_reading" => {
+        "setup_acting" | "setup_reading" => {
+            let key = match cmd {
+                "setup_acting" => access::ACT,
+                _ => access::READ,
+            };
             let mut change = serde_json::Map::new();
             let on = message["on"].as_bool().unwrap_or(false);
-            change.insert("clx_do_read".into(), on.into());
+            change.insert(key.into(), on.into());
             if let Err(e) = config_store::save_changes(&change) {
-                eprintln!("[CLX] setup: screen reading not saved: {e}");
+                eprintln!("[CLX] setup: {key} not saved: {e}");
+                report_state(); // the box goes back to what counts
             }
+            crate::tray::show_clx_do(config_store::clx_do());
         }
         "setup_done" => {
             OPEN.store(false, Ordering::SeqCst);

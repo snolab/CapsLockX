@@ -128,7 +128,7 @@ impl Hold {
             undisturbed(platform, at)?;
         }
         if self.seen_down && platform.mouse_button_is_down(self.button) == Some(false) {
-            return Err("somebody else let the button go".into());
+            return Err("interrupted: somebody else let the button go".into());
         }
         Ok(())
     }
@@ -204,6 +204,9 @@ pub enum Failed {
     Halfway(String),
 }
 
+pub const NO_POINTS: &str =
+    "not_supported: points on the screen are not available on this platform; `m +10 -5` is";
+
 /// Press at `from`, move to `to` at `pace`, release. `go_on` is asked at every
 /// step whether anybody still wants this.
 pub fn drag(
@@ -215,9 +218,7 @@ pub fn drag(
     go_on: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), Failed> {
     let before = |why: &str| Failed::BeforePress(why.into());
-    let here = platform
-        .cursor_pos()
-        .ok_or_else(|| before("`drag` needs the pointer position, which this platform lacks"))?;
+    let here = platform.cursor_pos().ok_or_else(|| before(NO_POINTS))?;
     go_on().map_err(Failed::BeforePress)?;
     let start = from.resolve(here);
     let start = platform.clamp_to_screens(start.0, start.1);
@@ -424,12 +425,12 @@ fn walk(
 fn jump(platform: &dyn Platform, to: (i32, i32), seen: bool) -> Result<(i32, i32), String> {
     let to = platform.clamp_to_screens(to.0, to.1);
     if !platform.mouse_move_to(to.0, to.1) {
-        return Err("absolute pointer movement is not available on this platform".into());
+        return Err(NO_POINTS.into());
     }
     if seen && !wait_until(|| near(platform.cursor_pos(), to)) {
-        return Err(
-            "the pointer did not arrive: somebody else moved it, or there is no screen".into(),
-        );
+        let why = "no_effect: the pointer did not arrive: somebody else moved it, or there is no \
+                   screen";
+        return Err(why.into());
     }
     Ok(to)
 }
@@ -442,7 +443,7 @@ fn undisturbed(platform: &dyn Platform, at: (i32, i32)) -> Result<(), String> {
     }
     let now = now.map_or("nowhere".into(), |(x, y)| format!("{x} {y}"));
     Err(format!(
-        "somebody else moved the pointer, from {} {} to {now}",
+        "interrupted: somebody else moved the pointer, from {} {} to {now}",
         at.0, at.1
     ))
 }

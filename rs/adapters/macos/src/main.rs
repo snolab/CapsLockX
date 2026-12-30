@@ -31,6 +31,8 @@ mod keyboard_layout_overlay;
 #[cfg(target_os = "macos")]
 mod launch_at_login;
 #[cfg(target_os = "macos")]
+mod marked_icon;
+#[cfg(target_os = "macos")]
 mod mic_mode;
 #[cfg(target_os = "macos")]
 mod observe_cmd;
@@ -109,39 +111,42 @@ fn main() {
             println!("{}", spaces::describe());
             return;
         }
-        Some("--help") | Some("-h") | Some("help") => {
-            println!("CapsLockX — keyboard productivity tool + LLM agent");
-            println!();
-            println!("USAGE:");
-            println!("  clx                         Start CapsLockX (forks to background)");
-            println!("  clx -f                      Start in foreground (blocks shell)");
-            println!("  clx plugin <cmd> [args]     Run a plugin; perform the effects it prints");
-            println!("  clx do 'k c-c' 'w 100ms'    Perform effects in the running clx (see: clx-do)");
-            println!("  clx run <file>              Perform a file of effects in the running clx");
-            println!("  clx agent --tree            Dump accessibility tree of frontmost app");
-            println!("  clx agent --exec            Execute CLX commands from stdin");
-            println!("  clx agent --prompt \"task\"    Run LLM agent to perform a task");
-            println!("  clx agent \"task\"             Shorthand for --prompt");
-            println!("  clx observe                  Capture screen + Gemini vision description");
-            println!(
-                "  clx observe --help           Show observe options
-  clx ocr                      OCR full screen (Apple Vision, JSON output)
-  clx ocr --region x,y,w,h    OCR a screen region
-  clx ocr --text               Plain text output"
+        Some("--help" | "-h" | "help") => {
+            print!(
+                "\
+CapsLockX — keyboard productivity tool
+
+USAGE:
+  clx                         start CapsLockX in the background
+  clx -f                      start it in this terminal
+  clx plugin <cmd> [args]     run a plugin, and do what it prints
+  clx ocr [--text]            the texts on the screen, as JSON or as plain text
+  clx ocr --region x,y,w,h    the same for a part of the screen
+  clx spaces                  the desktops as CapsLockX sees them
+  clx agent \"task\"            let a cloud AI do a task; needs a Gemini key
+  clx observe                 let a cloud AI describe the screen; needs a Gemini key
+  clx --version
+
+{}
+
+KEYS, while you hold CapsLock or Space:
+  H J K L      cursor             W A S D     mouse
+  V            voice input        1-9, 0      virtual desktops
+  B            ask an AI          /           all keys
+",
+                clx_ipc::ABOUT
             );
-            println!("  clx spaces                  Show the desktops as CapsLockX sees them");
-            println!("  clx --help                  Show this help");
-            println!();
-            println!("CLX AGENT COMMANDS:");
-            println!("  k a          tap key 'a'       m 400 300    move mouse");
-            println!("  k c-c        Ctrl+C            m 400 300 c  move + click");
-            println!("  k \"text\"     type string       w 200ms      wait 200ms");
-            println!();
-            println!("HOTKEYS (while CapsLock or Space held):");
-            println!("  HJKL         cursor movement    WASD        mouse movement");
-            println!("  B            brainstorm (AI)    M           agent (AI control)");
-            println!("  V            voice input        1-9, 0      virtual desktops");
             return;
+        }
+        Some("--version" | "-V") => {
+            println!("CapsLockX {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        // Starting would end the clx that runs, which nobody means who asks for something
+        // that does not exist.
+        Some(word) if !word.starts_with('-') => {
+            eprintln!("clx: there is no `{word}`. `clx --help` lists what there is");
+            std::process::exit(64);
         }
         _ => {}
     }

@@ -172,6 +172,20 @@
     <p class="bs-muted">CLX+Shift+C uses the opposite mode. CLX+Alt+C swaps and saves the modes, then arranges once using the new default.</p>
   </section>
 
+  <section>
+    <h2>Agents and scripts</h2>
+    <p class="bs-muted">With clx-do, an AI agent or a script can use this computer as you do. What you turn on here is for every program that runs as you. While something is on, the tray icon has a dot, and its menu can turn all of it off.</p>
+    <div class="cb-row">
+      <input type="checkbox" class="clx-do" id="clx_do_act">
+      <label for="clx_do_act">Let clx-do type and click</label>
+    </div>
+    <div class="cb-row">
+      <input type="checkbox" class="clx-do" id="clx_do_read">
+      <label for="clx_do_read">Let clx-do read the screen</label>
+    </div>
+    <p class="bs-muted">The names and texts in the front window, as in clx-do "find button", and with "? ocr" every text that can be seen on the screen.</p>
+  </section>
+
   <section id="bs-section">
     <h2>Local AI · Brainstorm (Space+B)</h2>
     <div id="bs-detect" class="bs-muted">Detecting…</div>
@@ -268,10 +282,21 @@
 
     // #autostart is excluded: it is NOT part of config.json (the scheduled task
     // is the source of truth), so it must not be swept into set_config.
-    document.querySelectorAll('input:not(#autostart), select').forEach(el => {
+    // What programs may do is saved by itself, or an older page would bring back what was
+    // turned off in the tray.
+    document.querySelectorAll('input:not(#autostart):not(.clx-do), select').forEach(el => {
       el.addEventListener('change', schedulesSave);
       el.addEventListener('input',  schedulesSave);
     });
+
+    const clxDo = Array.from(document.querySelectorAll('.clx-do'));
+    function showClxDo(cfg) { clxDo.forEach(box => { box.checked = cfg[box.id] === true; }); }
+    clxDo.forEach(box => box.addEventListener('change', () => {
+      invoke('set_clx_do', { key: box.id, on: box.checked }).catch(err => {
+        status.textContent = 'Not saved: ' + err;
+        status.className = 'error';
+      });
+    }));
 
     // Initial load
     // The hotkey runs in the parent process; refresh only this preference so
@@ -280,13 +305,14 @@
       if (debounce !== null) return;
       invoke('get_config').then(cfg => {
         if (debounce !== null) return;
+        showClxDo(cfg);
         currentCfg.window_arrange_side_by_side = !!cfg.window_arrange_side_by_side;
         document.getElementById('window_arrange_side_by_side').value = String(!!cfg.window_arrange_side_by_side);
       }).catch(() => {});
     }, 1000);
 
     invoke('get_config')
-      .then(cfg => { populateForm(cfg); status.textContent = ''; })
+      .then(cfg => { populateForm(cfg); showClxDo(cfg); status.textContent = ''; })
       .catch(err => { status.textContent = 'Failed to load: ' + err; status.className = 'error'; });
 
     // ── Launch at login ───────────────────────────────────────────────────

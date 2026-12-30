@@ -372,11 +372,17 @@
   </section>
 
   <section>
-    <h2>Scripting</h2>
-    <label><input type="checkbox" id="clx_do_read"> Let clx-do read the screen</label>
+    <h2>Agents and scripts</h2>
+    <div style="color:var(--overlay1);font-size:12px;padding:0 0 8px;">
+      With <code>clx-do</code>, an AI agent or a script can use this Mac as you do. What you turn
+      on here is for every program that runs as you. While something is on, the icon in the menu
+      bar has a dot, and its menu can turn all of it off.
+    </div>
+    <div><label><input type="checkbox" id="clx_do_act"> Let clx-do type and click</label></div>
+    <div><label><input type="checkbox" id="clx_do_read"> Let clx-do read the screen</label></div>
     <div style="color:var(--overlay1);font-size:11px;padding:6px 0 0;">
-      Allows <code>clx-do '? tree'</code> and <code>clx-do '? ocr'</code>.
-      Any program running as you can then read the front window through CapsLockX.
+      The names and texts in the front window, as in <code>clx-do 'find button'</code>, and with
+      <code>? ocr</code> every text that can be seen on the screen.
     </div>
     <div id="screen_recording" style="font-size:12px;padding:8px 0 0;display:none;">
       <span id="screen_recording_state"></span>
@@ -452,7 +458,6 @@
         window_cycle_order:  document.getElementById('window_cycle_order').value,
         window_arrange_order: document.getElementById('window_arrange_order').value,
         window_arrange_side_by_side: document.getElementById('window_arrange_side_by_side').value === 'true',
-        clx_do_read: document.getElementById('clx_do_read').checked,
         // Wake word
         wake_word_enabled:       document.getElementById('wake_word_enabled').checked,
         wake_word_model_dir:     document.getElementById('wake_word_model_dir').value,
@@ -481,6 +486,7 @@
       if (cfg.window_cycle_order) document.getElementById('window_cycle_order').value = cfg.window_cycle_order;
       if (cfg.window_arrange_order) document.getElementById('window_arrange_order').value = cfg.window_arrange_order;
       document.getElementById('window_arrange_side_by_side').value = String(!!cfg.window_arrange_side_by_side);
+      document.getElementById('clx_do_act').checked = cfg.clx_do_act || false;
       document.getElementById('clx_do_read').checked = cfg.clx_do_read || false;
       // Wake word
       document.getElementById('wake_word_enabled').checked = cfg.wake_word_enabled || false;
@@ -547,9 +553,20 @@
       }, 300);
     }
 
+    // What programs may do is saved by itself and at once, never with the rest: a late save
+    // would bring back what was turned off in the menu meanwhile.
+    var clxDo = ['clx_do_act', 'clx_do_read'];
     document.querySelectorAll('#content input, #content select').forEach(function(el) {
+      if (clxDo.includes(el.id)) return;
       el.addEventListener('change', scheduleSave);
       el.addEventListener('input',  scheduleSave);
+    });
+    clxDo.forEach(function(id) {
+      document.getElementById(id).addEventListener('change', function() {
+        var cfg = {};
+        cfg[id] = this.checked;
+        webkit.messageHandlers.clx.postMessage(JSON.stringify({cmd: 'set_config', cfg: cfg}));
+      });
     });
 
     // Voice Settings button → ask Rust to open otoji-tray settings window.
@@ -590,6 +607,11 @@
     function postCmd(cmd) {
       webkit.messageHandlers.clx.postMessage(JSON.stringify({cmd: cmd}));
     }
+    // The menu, or the setup window, has changed what programs may do.
+    window.handleClxDo = function(state) {
+      for (var key in state) document.getElementById(key).checked = state[key];
+      postCmd('screen_recording_status');
+    };
     // Screen Recording, which only `? ocr` needs.
     window.handleScreenRecording = function(state) {
       document.getElementById('screen_recording').style.display =

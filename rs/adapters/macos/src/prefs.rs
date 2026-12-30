@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::config_store;
 use crate::hook::ENGINE;
+use capslockx_core::access::{self, Allowed};
 
 // ── Embedded HTML ────────────────────────────────────────────────────────────
 
@@ -34,6 +35,18 @@ pub fn report_screen_recording(ask: bool) {
             }
         });
     });
+}
+
+/// Tell the page, if it is there, what programs may do now. Main thread.
+pub fn show_clx_do(allowed: Allowed) {
+    if !WEBVIEW_REF.load(Ordering::Acquire).is_null() {
+        let state = serde_json::json!({ access::ACT: allowed.act, access::READ: allowed.read });
+        unsafe {
+            eval_js(&format!(
+                "window.handleClxDo && window.handleClxDo({state})"
+            ))
+        };
+    }
 }
 
 /// Tell the page whether voice input can work, and install otoji first if the user has asked
@@ -250,7 +263,7 @@ unsafe extern "C" fn handle_script_message(
             eprintln!("[CLX] prefs: set_config called");
             // The page sends only the settings it shows.
             if let Some(changes) = parsed.get("cfg").and_then(|v| v.as_object()) {
-                let was_reading = config_store::clx_do_read();
+                let was_reading = config_store::clx_do().read;
                 match config_store::save_changes(changes) {
                     Ok(mut full) => {
                         if full.clx_do_read && !was_reading {
@@ -271,8 +284,11 @@ unsafe extern "C" fn handle_script_message(
                     Err(e) => {
                         eprintln!("[CLX] prefs: config not saved: {e}");
                         eval_js(&format!("window.handleSaveError('{e}')"));
+                        // A box that was clicked now has to show what counts.
+                        show_clx_do(config_store::clx_do());
                     }
                 }
+                crate::tray::show_clx_do(config_store::clx_do());
             }
         }
         "screen_recording_status" => report_screen_recording(false),
@@ -430,6 +446,23 @@ unsafe extern "C" fn action_troubleshoot(
     crate::tray::troubleshoot();
 }
 
+/// Action handler for the menu item that turns off everything programs may do.
+unsafe extern "C" fn action_turn_off_clx_do(
+    _this: *mut c_void,
+    _cmd: *mut c_void,
+    _sender: *mut c_void,
+) {
+    let saved = config_store::turn_off_clx_do();
+    crate::tray::show_clx_do(config_store::clx_do());
+    if let Err(e) = saved {
+        eprintln!("[CLX] clx-do is off, but that was not saved: {e}");
+        crate::tray::tell(
+            "clx-do is off only until CapsLockX restarts",
+            &format!("The settings could not be saved: {e}"),
+        );
+    }
+}
+
 /// Action handler for "Launch at Login" checkbox menu item — toggles the
 /// LaunchAgent and refreshes the checkmark.
 unsafe extern "C" fn action_toggle_launch_at_login(
@@ -550,6 +583,16 @@ unsafe fn ensure_action_class() {
         );
         if !added {
             eprintln!("[CLX] prefs: failed to add showMicPicker: method");
+        }
+
+        let added = class_addMethod(
+            new_cls,
+            sel(b"turnOffClxDo:\0"),
+            action_turn_off_clx_do as *const c_void,
+            b"v@:@\0".as_ptr() as *const _,
+        );
+        if !added {
+            eprintln!("[CLX] prefs: failed to add turnOffClxDo: method");
         }
 
         let sel_help = sel(b"troubleshoot:\0");

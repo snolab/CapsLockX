@@ -103,6 +103,49 @@ unsafe fn input_desktop_available(ours: &[u16]) -> bool {
     name.as_deref() == Some(ours)
 }
 
+/// Whether the user locked this session. The picture with the clock can still be on the
+/// desktop where the user works, so its name does not tell.
+fn is_locked() -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    };
+    let (mut info, mut size) = (windows::core::PWSTR::null(), 0);
+    unsafe {
+        let asked = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut size,
+        );
+        if asked.is_err() || info.is_null() {
+            return false;
+        }
+        let whole = size as usize >= size_of::<WTSINFOEXW>();
+        let session = info.0.cast::<WTSINFOEXW>();
+        let locked = whole
+            && (*session).Level == 1
+            && (*session).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
+        WTSFreeMemory(info.0.cast());
+        locked
+    }
+}
+
+/// Whether keys go to where the user works: not while the screen is locked, or while Windows
+/// asks for administrator rights. If that cannot be told, yes.
+pub fn reaches_the_user() -> bool {
+    if is_locked() {
+        return false;
+    }
+    unsafe {
+        let ours = GetThreadDesktop(GetCurrentThreadId())
+            .ok()
+            .and_then(|desktop| desktop_name(HANDLE(desktop.0)));
+        ours.is_none_or(|ours| input_desktop_available(&ours))
+    }
+}
+
 unsafe fn run() -> Result<()> {
     let instance = GetModuleHandleW(None)?;
     let class = w!("CapsLockX.RawRelease");

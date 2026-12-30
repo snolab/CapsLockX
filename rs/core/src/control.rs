@@ -6,6 +6,7 @@
 //! | Query | Answer |
 //! |---|---|
 //! | `? ping` | `capslockx <version>` |
+//! | `? caps` | JSON: what works here and what the user allows now |
 //! | `? pos` | `x y` |
 //! | `? mode` | the mode that counts for this connection |
 //! | `? tree` | JSON: controls and texts of the front window |
@@ -22,16 +23,18 @@
 //! script: the lines after it were written for a pointer that is somewhere else
 //! now, so they are refused for the rest of the connection.
 //!
-//! Anything that can connect can type and click as the user, with whatever
-//! permissions clx was granted. Who can connect is `clx_ipc`'s job.
+//! Anything that can connect could type, click and read as the user, with whatever
+//! permissions clx was granted. Who can connect is `clx_ipc`'s job. What they may do then
+//! is up to the user, see [`crate::access`]: all of that is checked here, for every line.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use clx_ipc::Peer;
+use clx_ipc::{Code, Peer};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::access::Access;
 use crate::effects::{self, Effect, Point, Runner};
 use crate::hold::{self, Hold, Keyboard, Pace, Pointer};
 use crate::human::Dice;
@@ -43,6 +46,13 @@ const IDLE_LEASE: Duration = Duration::from_millis(500);
 
 /// How often a held button is looked after.
 const WATCH: Duration = Duration::from_millis(10);
+
+/// How often a line that takes a while, or a held button, asks whether it still may. That
+/// takes a part of a millisecond.
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// So many characters are typed before that question.
+const AT_ONCE: usize = 50;
 
 /// Start listening in the background. Failure is logged, never fatal: a clx
 /// without its control socket is still a working clx.
@@ -174,6 +184,7 @@ struct Shared {
     turn: Arc<Turn>,
     peer: Peer,
     grip: Mutex<Grip>,
+    asked: Mutex<Instant>,
 }
 
 #[derive(Default)]
@@ -185,14 +196,22 @@ struct Grip {
     busy: bool,
     /// Why a drag ended early. Nothing is performed after that.
     stopped: Option<String>,
+    /// The client knows it: it was the answer to one of its lines.
+    told: bool,
 }
 
 impl Grip {
-    fn may_go_on(&self) -> Result<(), String> {
-        match &self.stopped {
-            Some(why) => Err(format!("not performed, stopped before this: {why}")),
-            None => Ok(()),
-        }
+    fn may_go_on(&mut self) -> Result<(), String> {
+        let Some(why) = &self.stopped else {
+            return Ok(());
+        };
+        let (code, why) = Code::split(why);
+        // What happened between two lines is news for the second.
+        let code = match std::mem::replace(&mut self.told, true) {
+            true => Code::Skipped,
+            false => code,
+        };
+        Err(code.because(format!("not performed, stopped before this: {why}")))
     }
 }
 
@@ -205,21 +224,43 @@ impl Shared {
         self.platform.as_ref()
     }
 
-    /// Let go, and refuse the rest of the script.
+    /// Let go, and refuse the rest of the script. Returns what to answer.
     fn stop(&self, grip: &mut Grip, why: String) -> String {
         if let Some(hold) = grip.hold.take() {
             hold.release(self.platform());
         }
         let answer = format!("{why}; stopped here, the rest is not performed");
         grip.stopped.get_or_insert(why);
+        grip.told = true;
         answer
     }
 
-    fn wanted(&self) -> Result<(), String> {
-        match self.peer.is_gone() {
-            true => Err("the client is gone".into()),
-            false => Ok(()),
+    /// A script that cannot see, or may not go on, must not go on dragging.
+    fn refuse(&self, grip: &mut Grip, why: String) -> String {
+        match grip.hold {
+            Some(_) => self.stop(grip, why),
+            None => why,
         }
+    }
+
+    /// The user allows it, and the system does.
+    fn may(&self, what: Access) -> Result<(), String> {
+        self.platform.allows(what)?;
+        self.platform.able(what)
+    }
+
+    /// Whether to go on with something that takes a while.
+    fn wanted(&self, what: Access) -> Result<(), String> {
+        if self.peer.is_gone() {
+            return Err("lost: the client is gone".into());
+        }
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.elapsed() < ASK_AGAIN {
+            return Ok(());
+        }
+        *asked = Instant::now();
+        drop(asked);
+        self.may(what)
     }
 
     /// `md`
@@ -229,7 +270,7 @@ impl Shared {
         let nth = grip.nth;
         // It may have left while this waited for its turn.
         let pressed = self
-            .wanted()
+            .wanted(Access::Pointer)
             .and_then(|()| Hold::press(self.platform(), button));
         match pressed {
             Ok(hold) => grip.hold = Some(hold),
@@ -259,11 +300,13 @@ impl Shared {
         let Some(hold) = grip.hold.as_ref().filter(|_| grip.nth == nth) else {
             return false;
         };
-        let Err(why) = self.wanted().and_then(|()| hold.check(self.platform())) else {
+        let fine = self.wanted(Access::Pointer);
+        let Err(why) = fine.and_then(|()| hold.check(self.platform())) else {
             return true;
         };
         // Let go first: writing the log can block.
         self.stop(&mut grip, why.clone());
+        grip.told = false;
         // The client may be silent, and then nobody else would say so.
         if !grip.busy {
             self.turn.rest(self.id);
@@ -280,14 +323,15 @@ impl Shared {
             // step makes the same checks.
             Effect::MouseTo { x, y } => self.moving(|hold, p| match pace {
                 Pace::Normal | Pace::God => hold.move_to(p, *x, *y),
-                Pace::Human => hold.stroll_to(p, *x, *y, &|| self.wanted()),
+                Pace::Human => hold.stroll_to(p, *x, *y, &|| self.wanted(Access::Pointer)),
             }),
             Effect::MouseMove { dx, dy } => self.moving(|hold, p| match pace {
                 Pace::Normal | Pace::God => hold.move_by(p, *dx, *dy),
-                Pace::Human => hold.stroll_by(p, *dx, *dy, &|| self.wanted()),
+                Pace::Human => hold.stroll_by(p, *dx, *dy, &|| self.wanted(Access::Pointer)),
             }),
             Effect::Scroll { dx, dy } if pace == Pace::Human => self.moving(|hold, p| {
-                hold::swipe(p, *dx, *dy, &|| self.wanted().and_then(|()| hold.check(p)))
+                let fine = || self.wanted(Access::Pointer).and_then(|()| hold.check(p));
+                hold::swipe(p, *dx, *dy, &fine)
             }),
             Effect::Wait(time) => {
                 let start = Instant::now();
@@ -331,12 +375,12 @@ impl Shared {
 
     /// Everything that is not the mouse.
     fn keys(&self, effect: &Effect, pace: Pace, runner: &mut Runner) -> Result<(), String> {
-        if pace != Pace::Human {
-            return runner.perform(effect, self.platform());
-        }
-        let go_on = || self.wanted().and_then(|()| self.grip().may_go_on());
+        let go_on = || {
+            self.wanted(Access::Keys)
+                .and_then(|()| self.grip().may_go_on())
+        };
         match effect {
-            Effect::Type(text) => {
+            Effect::Type(text) if pace == Pace::Human => {
                 let ones: Vec<&str> = text.graphemes(true).collect();
                 let presses: Vec<Press> = ones.iter().map(|one| Press::Text(one)).collect();
                 match self.press_keys(&presses, &go_on) {
@@ -348,9 +392,28 @@ impl Shared {
                 }
                 Ok(())
             }
-            Effect::Key { key, mods } => self
+            Effect::Key { key, mods } if pace == Pace::Human => self
                 .press_keys(&[Press::Combo(*key, mods)], &go_on)
                 .map_err(|(why, _)| self.stop(&mut self.grip(), why)),
+            // Without a pause, but a very long one still takes a while.
+            Effect::Type(text) | Effect::Retype(text) => {
+                let mut done = match effect {
+                    Effect::Retype(_) => runner.back_to(text, self.platform()),
+                    _ => 0,
+                };
+                let ones: Vec<&str> = text[done..].graphemes(true).collect();
+                for (nth, piece) in ones.chunks(AT_ONCE).enumerate() {
+                    if let Err(why) = if nth > 0 { go_on() } else { Ok(()) } {
+                        runner.was_typed(&text[..done]);
+                        return Err(self.stop(&mut self.grip(), why));
+                    }
+                    let piece = piece.concat();
+                    self.platform().type_text(&piece);
+                    done += piece.len();
+                }
+                runner.was_typed(text);
+                Ok(())
+            }
             other => runner.perform(other, self.platform()),
         }
     }
@@ -393,11 +456,20 @@ impl Session {
                 turn,
                 peer,
                 grip: Mutex::default(),
+                asked: Mutex::new(Instant::now()),
             }),
         }
     }
 
+    /// The answer to a line. A reason always has a code.
     fn handle(&mut self, line: &str) -> Result<Option<String>, String> {
+        self.answer(line).map_err(|why| {
+            let (code, text) = Code::split(&why);
+            code.because(text)
+        })
+    }
+
+    fn answer(&mut self, line: &str) -> Result<Option<String>, String> {
         // Queries inject nothing, so they never wait for a turn.
         let words: Vec<&str> = line.split_whitespace().collect();
         let answer = match (line.trim().strip_prefix('?'), &words[..]) {
@@ -414,28 +486,32 @@ impl Session {
             }
             _ => None,
         };
+        let shared = self.shared.clone();
         if let Some(answer) = answer {
             return answer.map_err(|why| {
-                let mut grip = self.shared.grip();
-                match grip.hold {
-                    // A script that cannot see must not go on dragging.
-                    Some(_) => self.shared.stop(&mut grip, why),
-                    None => why,
+                let mut grip = shared.grip();
+                let held = grip.hold.is_some();
+                let why = shared.refuse(&mut grip, why);
+                if held {
+                    shared.turn.rest(shared.id);
                 }
+                why
             });
         }
         let effect = effects::parse(line);
         if effect == Effect::Comment {
             return Ok(None);
         }
-        let shared = self.shared.clone();
         shared.grip().may_go_on()?;
         if !shared.turn.take(shared.id) {
             // Somebody else may have typed since, so `retype` must not
             // backspace over what is now their text.
             self.runner = Runner::new();
         }
-        let result = self.perform(&effect);
+        let result = self.perform(&effect).map_err(|why| match effect {
+            Effect::Unknown(_) | Effect::Unsupported { .. } => Code::BadLine.because(why),
+            _ => why,
+        });
         // A button that is down keeps the turn: nobody else may click now. The
         // watcher ends that if this client does not.
         let mut grip = shared.grip();
@@ -450,18 +526,31 @@ impl Session {
     fn perform(&mut self, effect: &Effect) -> Result<(), String> {
         let shared = &self.shared;
         let pace = self.pace();
+        // Not before the turn was taken, because that can take long.
+        let may = needs(effect).map_or(Ok(()), |what| shared.may(what));
+        let may = may.and_then(|()| match effect {
+            Effect::Type(text) | Effect::Retype(text) => shared.platform.can_type(text),
+            _ => Ok(()),
+        });
         // Both under one lock, or a drag that is stopped in between would let
         // this line through.
         let held = {
             let mut grip = shared.grip();
             grip.may_go_on()?;
+            if let Err(why) = may {
+                return Err(match effect {
+                    // What follows was written for a drag.
+                    Effect::ButtonDown(_) => shared.stop(&mut grip, why),
+                    _ => shared.refuse(&mut grip, why),
+                });
+            }
             grip.busy = true;
             grip.hold.is_some()
         };
         if held {
             return shared.perform_held(effect, pace, &mut self.runner);
         }
-        let wanted = || shared.wanted();
+        let wanted = || shared.wanted(Access::Pointer);
         // What follows a movement that was cut short was written for its end.
         let stroll = |to| {
             hold::stroll(shared.platform(), to, &wanted)
@@ -477,6 +566,14 @@ impl Session {
             Effect::Click { button, times } if pace == Pace::Human => {
                 hold::tap(shared.platform(), *button, *times, &wanted)
             }
+            Effect::Click { button, times } => (0..*times).try_for_each(|nth| {
+                if nth > 0 {
+                    wanted()?;
+                }
+                shared.platform().mouse_button(*button, true);
+                shared.platform().mouse_button(*button, false);
+                Ok(())
+            }),
             Effect::ButtonDown(button) => shared.press(*button),
             Effect::ButtonUp(_) => Err("no mouse button is down".into()),
             Effect::Drag { from, to, button } => {
@@ -491,6 +588,28 @@ impl Session {
         }
     }
 
+    /// `ok`, or why not, for each kind of line.
+    fn caps(&self) -> String {
+        let state = |may: Result<(), String>| may.map_or_else(|why| why, |()| "ok".into());
+        let act = self.shared.may(Access::Pointer);
+        let points = act
+            .clone()
+            .and_then(|()| match self.shared.platform.cursor_pos() {
+                Some(_) => Ok(()),
+                None => Err(hold::NO_POINTS.into()),
+            });
+        serde_json::json!({
+            "clx": env!("CARGO_PKG_VERSION"),
+            "system": std::env::consts::OS,
+            "language": clx_ipc::LANGUAGE,
+            "act": state(act),
+            "points": state(points),
+            "read": state(self.shared.may(Access::Read)),
+            "ocr": state(self.shared.may(Access::Ocr)),
+        })
+        .to_string()
+    }
+
     fn pace(&self) -> Pace {
         self.own
             .pace
@@ -502,14 +621,16 @@ impl Session {
         let mut pace = self.pace.lock().unwrap_or_else(|e| e.into_inner());
         match settings {
             [] => Ok(Some(format!("mode={}", pace.name()))),
+            // It is about every script, so it is something done.
             [setting] => {
+                self.shared.may(Access::Pointer)?;
                 let own = Manner::default().with(&[setting]);
-                *pace = own
-                    .and_then(|own| own.pace)
-                    .ok_or("settings are `cfg mode=normal`, `cfg mode=human` and `cfg mode=god`")?;
+                *pace = own.and_then(|own| own.pace).ok_or(
+                    "bad_line: settings are `cfg mode=normal`, `cfg mode=human` and `cfg mode=god`",
+                )?;
                 Ok(None)
             }
-            _ => Err("one setting at a time, as in `cfg mode=human`".into()),
+            _ => Err("bad_line: one setting at a time, as in `cfg mode=human`".into()),
         }
     }
 
@@ -526,24 +647,62 @@ impl Session {
                 pace => pace.name().into(),
             }),
             ["ping"] => Ok(format!("capslockx {}", env!("CARGO_PKG_VERSION"))),
+            ["caps"] => Ok(self.caps()),
             ["pos"] => match self.shared.platform.cursor_pos() {
                 Some((x, y)) => Ok(format!("{x} {y}")),
-                None => Err("pointer position is not available on this platform".into()),
+                None => Err(hold::NO_POINTS.into()),
             },
-            ["tree"] => self.shared.platform.read_tree(),
-            ["ocr"] => self.shared.platform.read_ocr(None),
-            ["ocr", x, y, w, h] => match [x, y, w, h].map(str::parse::<i32>) {
-                [Ok(x), Ok(y), Ok(w), Ok(h)] if w > 0 && h > 0 => {
-                    self.shared.platform.read_ocr(Some((x, y, w, h)))
-                }
-                _ => Err("a region is `? ocr x y width height`, in whole points".into()),
-            },
-            _ => Err("unknown query; try `? ping`, `? pos`, `? tree` or `? ocr`".into()),
+            ["tree"] => {
+                self.shared.platform.allows(Access::Read)?;
+                self.shared.platform.read_tree()
+            }
+            ["ocr", ref region @ ..] => {
+                let region = match region {
+                    [] => None,
+                    region => Some(parse_region(region)?),
+                };
+                self.shared.platform.allows(Access::Ocr)?;
+                let texts = self.shared.platform.read_ocr(region)?;
+                // It can take many seconds.
+                self.shared.platform.allows(Access::Ocr)?;
+                Ok(texts)
+            }
+            _ => Err(
+                "bad_line: there are `? caps`, `? ping`, `? pos`, `? mode`, `? tree` and `? ocr`"
+                    .into(),
+            ),
         }
     }
 }
 
-const SETTINGS: &str = "settings are `mode=normal`, `mode=human` and `mode=god`, `kbd=laptop` and \
+/// What a line needs. A pause does nothing, and neither does what nobody understands.
+fn needs(effect: &Effect) -> Option<Access> {
+    match effect {
+        Effect::Wait(_) | Effect::Comment | Effect::Unknown(_) | Effect::Unsupported { .. } => None,
+        Effect::Key { .. } | Effect::Type(_) | Effect::Retype(_) | Effect::Commit => {
+            Some(Access::Keys)
+        }
+        Effect::MouseMove { .. }
+        | Effect::MouseTo { .. }
+        | Effect::Click { .. }
+        | Effect::Drag { .. }
+        | Effect::ButtonDown(_)
+        | Effect::ButtonUp(_)
+        | Effect::Scroll { .. } => Some(Access::Pointer),
+    }
+}
+
+/// x, y, width, height
+fn parse_region(words: &[&str]) -> Result<(i32, i32, i32, i32), String> {
+    let numbers: Vec<i32> = words.iter().flat_map(|word| word.parse()).collect();
+    match numbers[..] {
+        [x, y, w, h] if words.len() == 4 && w > 0 && h > 0 => Ok((x, y, w, h)),
+        _ => Err("bad_line: a region is `? ocr x y width height`, in whole points".into()),
+    }
+}
+
+const SETTINGS: &str =
+    "bad_line: settings are `mode=normal`, `mode=human` and `mode=god`, `kbd=laptop` and \
                         `mousemode=trackpad`";
 
 fn is_setting(word: &str) -> bool {
@@ -565,7 +724,9 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Allowed;
     use crate::test_platform::{Call, MockPlatform};
+    use crate::KeyCode;
     use std::sync::atomic::AtomicBool;
     use std::thread;
 
@@ -634,6 +795,291 @@ mod tests {
         for bad in ["? ocr 1 2 3", "? ocr 1 2 0 4", "? ocr a b c d", "? tree x"] {
             assert!(s.handle(bad).is_err(), "{bad}");
         }
+    }
+
+    /// One line of each kind that does something.
+    const ACTS: [&str; 14] = [
+        "k a",
+        "k c-c",
+        r#"k "text""#,
+        r#"retype "text""#,
+        "commit",
+        "m 5 5",
+        "m +5 -5",
+        "hover 5 5",
+        "click",
+        "dbl",
+        "scroll down 3",
+        "drag 5 5 -> 60 0",
+        "md",
+        "cfg mode=human",
+    ];
+
+    fn code(answer: Result<Option<String>, String>) -> Code {
+        Code::split(&answer.expect_err("a reason")).0
+    }
+
+    #[test]
+    fn nothing_is_done_or_read_unless_the_user_allows_it() {
+        for (act, read) in [(false, false), (true, false), (false, true), (true, true)] {
+            for line in ACTS {
+                let (p, mut s, _) = dragging();
+                *p.allowed.lock().unwrap() = Allowed { act, read };
+                match act {
+                    true => assert_eq!(s.handle(line), Ok(None), "{line}"),
+                    false => {
+                        assert_eq!(code(s.handle(line)), Code::NotAllowed, "{line}");
+                        assert_eq!(p.calls(), [], "{line}");
+                        assert_eq!(s.handle("cfg"), Ok(Some("mode=normal".into())));
+                    }
+                }
+            }
+            let (p, mut s, _) = dragging();
+            *p.allowed.lock().unwrap() = Allowed { act, read };
+            for line in ["? tree", "? ocr", "? ocr 0 0 9 9"] {
+                match read {
+                    true => assert!(s.handle(line).is_ok(), "{line}"),
+                    false => assert_eq!(code(s.handle(line)), Code::NotAllowed, "{line}"),
+                }
+            }
+            // These tell nothing about the user and change nothing.
+            for line in [
+                "? ping", "? pos", "? mode", "? caps", "w 1ms", "# note", "", "cfg",
+            ] {
+                assert!(s.handle(line).is_ok(), "{line}");
+            }
+            assert_eq!(s.handle("mode=human"), Ok(None));
+            assert_eq!(p.calls(), []);
+        }
+    }
+
+    #[test]
+    fn a_switch_counts_at_once() {
+        let (p, mut s, _) = dragging();
+        *p.allowed.lock().unwrap() = Allowed::default();
+        assert_eq!(code(s.handle("k a")), Code::NotAllowed);
+        p.allowed.lock().unwrap().act = true;
+        assert_eq!(s.handle("k a"), Ok(None));
+
+        // While the script says nothing, too.
+        assert_eq!(s.handle("md"), Ok(None));
+        assert_eq!(s.handle("m cur +20 0"), Ok(None));
+        *p.allowed.lock().unwrap() = Allowed::default();
+        assert!(soon(|| !button_is_down(&p)));
+        // The first line after it says why, and the others that they were not done:
+        // they were written for the drag.
+        p.allowed.lock().unwrap().act = true;
+        assert_eq!(code(s.handle("m cur +20 0")), Code::NotAllowed);
+        assert_eq!(code(s.handle("k a")), Code::Skipped);
+        assert_eq!(p.cursor_pos(), Some((120, 100)));
+    }
+
+    /// The rest of a long text would go into the password field of the lock screen.
+    #[test]
+    fn typing_stops_when_the_screen_is_locked() {
+        for (mode, line, times) in [
+            ("human", "k", 9),
+            ("normal", "k", 2000),
+            ("normal", "retype", 2000),
+        ] {
+            let (p, mut s, _) = dragging();
+            s.handle(&format!("mode={mode}")).unwrap();
+            // Fast ones still take some time each.
+            *p.slow.lock().unwrap() = Duration::from_millis(1);
+            let mock = p.clone();
+            let user = std::thread::spawn(move || {
+                assert!(soon(|| !mock.calls().is_empty()));
+                *mock.unable.lock().unwrap() = Some("locked: the screen is locked".into());
+                mock.calls().len()
+            });
+            let text = "a text that takes somebody a good while to type ".repeat(times);
+            let answer = s.handle(&format!("{line} \"{text}\""));
+            assert_eq!(code(answer), Code::Locked, "{mode} {line}");
+            let more = p.calls().len() - user.join().unwrap();
+            assert!(
+                more < 200,
+                "{more} more events after the lock, {mode} {line}"
+            );
+            *p.unable.lock().unwrap() = None;
+            assert_eq!(code(s.handle("k ret")), Code::Skipped);
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_typed_whole_and_can_be_changed() {
+        let (p, mut s, _) = pair();
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}";
+        let text = format!("0123456789\u{e9}{family}").repeat(20);
+        s.handle(&format!("k \"{text}\"")).unwrap();
+        assert_eq!(typed(&p).concat(), text);
+        assert!(typed(&p).iter().all(|piece| !piece.starts_with('\u{200d}')));
+        p.clear();
+        s.handle(&format!("retype \"{text}, and more\"")).unwrap();
+        assert_eq!(typed(&p), [", and more"]);
+        p.clear();
+        s.handle(&format!("retype \"{text}, and\"")).unwrap();
+        assert_eq!(
+            (typed(&p).len(), p.calls().len()),
+            (0, 10),
+            "5 times backspace"
+        );
+    }
+
+    #[test]
+    fn many_clicks_stop_when_the_user_says_so() {
+        let (p, mut s, _) = dragging();
+        *p.slow.lock().unwrap() = Duration::from_millis(1);
+        let mock = p.clone();
+        let user = std::thread::spawn(move || {
+            assert!(soon(|| !mock.calls().is_empty()));
+            *mock.allowed.lock().unwrap() = Allowed::default();
+        });
+        assert_eq!(code(s.handle("click x100000")), Code::NotAllowed);
+        user.join().unwrap();
+        assert!(p.calls().len() < 100_000);
+        assert!(!button_is_down(&p));
+    }
+
+    #[test]
+    fn nothing_goes_on_after_a_refused_drag() {
+        let (p, mut s, _) = dragging();
+        *p.unable.lock().unwrap() = Some("locked: the screen is locked".into());
+        assert_eq!(code(s.handle("md")), Code::Locked);
+        *p.unable.lock().unwrap() = None;
+        for line in ["m 600 300", "mu", "k enter"] {
+            assert_eq!(code(s.handle(line)), Code::Skipped, "{line}");
+        }
+        assert_eq!(p.calls(), []);
+    }
+
+    #[test]
+    fn a_failed_question_during_a_drag_ends_the_turn() {
+        let (p, mut a, mut b) = pair();
+        *p.cursor.lock().unwrap() = Some((100, 100));
+        a.handle("md").unwrap();
+        assert_eq!(code(a.handle("? ocr 1 2 3")), Code::BadLine);
+        assert!(!button_is_down(&p));
+        let start = Instant::now();
+        b.handle("k a").unwrap();
+        assert!(start.elapsed() < IDLE_LEASE * 3);
+    }
+
+    #[test]
+    fn what_has_no_key_is_not_typed_halfway() {
+        /// As on Linux: only keys, and no pointer that can be read.
+        struct KeysOnly(Mutex<Vec<KeyCode>>);
+        impl Platform for KeysOnly {
+            fn key_down(&self, key: KeyCode) {
+                self.0.lock().unwrap().push(key);
+            }
+            fn key_up(&self, _: KeyCode) {}
+            fn mouse_move(&self, _: i32, _: i32) {}
+            fn scroll_v(&self, _: i32) {}
+            fn scroll_h(&self, _: i32) {}
+            fn mouse_button(&self, _: MouseButton, _: bool) {}
+            fn cycle_windows(&self, _: i32) {}
+            fn arrange_windows(&self, _: crate::platform::ArrangeMode) {}
+            fn close_tab(&self) {}
+            fn close_window(&self) {}
+            fn kill_window(&self) {}
+            fn set_window_transparent(&self, _: u8) {}
+            fn restore_window(&self) {}
+            fn toggle_window_topmost(&self) {}
+            fn allows(&self, _: Access) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let p = Arc::new(KeysOnly(Mutex::default()));
+        let turn = Arc::new(Turn::default());
+        let mut s = Session::new(p.clone(), turn, Arc::default(), Peer::new(|| false));
+        let typed = || std::mem::take(&mut *p.0.lock().unwrap());
+        for line in ["k \"a\u{4e0b}b\"", "k \"it's\"", "retype \"\u{e9}\""] {
+            assert_eq!(code(s.handle(line)), Code::NotSupported, "{line}");
+            assert_eq!(typed(), [], "{line}");
+        }
+        let line = r#"k "Az 09,<./?-_=+[{]}\\|!@#$%^&*()""#;
+        assert_eq!(s.handle(line), Ok(None));
+        let shifts = typed().iter().filter(|k| **k == KeyCode::LShift).count();
+        assert_eq!(shifts, 18);
+        assert_eq!(code(s.handle("? tree")), Code::NotSupported);
+        assert_eq!(code(s.handle("m 5 5")), Code::NotSupported);
+    }
+
+    #[test]
+    fn what_the_system_does_not_let_clx_do_is_not_ok() {
+        let (p, mut s, _) = dragging();
+        *p.unable.lock().unwrap() = Some("locked: the screen is locked".into());
+        for line in ACTS {
+            assert_eq!(code(s.handle(line)), Code::Locked, "{line}");
+        }
+        assert_eq!(p.calls(), []);
+    }
+
+    #[test]
+    fn caps_tell_what_works_and_what_is_missing() {
+        let (p, mut s, _) = dragging();
+        let mut caps = || {
+            let text = s.handle("? caps").unwrap().unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            ["act", "points", "read", "ocr"].map(|key| {
+                let state = json[key].as_str().unwrap();
+                match state {
+                    "ok" => "ok",
+                    why => Code::split(why).0.word(),
+                }
+            })
+        };
+        assert_eq!(caps(), ["ok"; 4]);
+        p.allowed.lock().unwrap().act = false;
+        assert_eq!(caps(), ["not_allowed", "not_allowed", "ok", "ok"]);
+        *p.allowed.lock().unwrap() = Allowed {
+            act: true,
+            read: false,
+        };
+        *p.cursor.lock().unwrap() = None;
+        assert_eq!(
+            caps(),
+            ["ok", "not_supported", "not_allowed", "not_allowed"]
+        );
+        *p.unable.lock().unwrap() = Some("no_permission: no Accessibility".into());
+        assert_eq!(caps()[..2], ["no_permission"; 2]);
+        let text = s.handle("? caps").unwrap().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["clx"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(json["system"], std::env::consts::OS);
+    }
+
+    #[test]
+    fn every_reason_has_its_code() {
+        for (line, wanted) in [
+            ("frobnicate", Code::BadLine),
+            ("k entr", Code::BadLine),
+            ("w soon", Code::BadLine),
+            ("m 50% 50%", Code::BadLine),
+            ("wf \"Done\" 5s", Code::BadLine),
+            ("mode=quick", Code::BadLine),
+            ("cfg mode=quick", Code::BadLine),
+            ("cfg a b", Code::BadLine),
+            ("? poz", Code::BadLine),
+            ("? ocr 1 2 3", Code::BadLine),
+            ("? ocr 1 2 0 4", Code::BadLine),
+            ("mu", Code::Failed),
+        ] {
+            let (_, mut s, _) = dragging();
+            assert_eq!(code(s.handle(line)), wanted, "{line}");
+        }
+        // Without a pointer that can be read, as on Linux.
+        let (platform, mut s, _) = pair();
+        for line in ["? pos", "drag 1 1 -> 5 5"] {
+            assert_eq!(code(s.handle(line)), Code::NotSupported, "{line}");
+        }
+        assert_eq!(platform.calls(), []);
+        // Somebody takes the mouse.
+        let (p, mut s, _) = dragging();
+        s.handle("md").unwrap();
+        *p.cursor.lock().unwrap() = Some((400, 400));
+        assert_eq!(code(s.handle("m cur +5 0")), Code::Interrupted);
+        assert_eq!(code(s.handle("k a")), Code::Skipped);
     }
 
     #[test]
@@ -776,19 +1222,20 @@ mod tests {
     #[test]
     fn a_wait_is_as_long_as_it_says_in_every_mode() {
         let (_, mut s, _) = dragging();
-        s.handle("mode=human").unwrap();
-        // A busy computer makes every sleep longer, so compare with a plain one.
-        let shortest = |wait: &mut dyn FnMut()| {
-            let took = (0..5).map(|_| {
+        let mut times = |mode: &str| {
+            s.handle(mode).unwrap();
+            let once = |_| {
                 let start = Instant::now();
-                wait();
+                s.handle("w 50ms").unwrap();
                 start.elapsed().as_millis()
-            });
-            took.min().unwrap()
+            };
+            (0..5).map(once).collect::<Vec<_>>()
         };
-        let plain = shortest(&mut || thread::sleep(Duration::from_millis(50)));
-        let took = shortest(&mut || drop(s.handle("w 50ms").unwrap()));
-        assert!((50..plain * 2).contains(&took), "{took}, plain {plain}");
+        // A busy computer makes every wait longer, so compare them with each other.
+        let (normal, human) = (times("mode=normal"), times("mode=human"));
+        assert!(normal.iter().chain(&human).all(|took| *took >= 50));
+        let near = human.iter().min() <= normal.iter().max().map(|most| most * 2).as_ref();
+        assert!(near, "{human:?}, otherwise {normal:?}");
     }
 
     #[test]
