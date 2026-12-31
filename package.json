@@ -51,7 +51,6 @@
     "@types/node": "^20.17.10",
     "confbox": "^0.2.2",
     "dotenv": "^16.4.7",
-    "glob": "^10.4.5",
     "global-agent": "^3.0.0",
     "hot-memo": "^1.0.0",
     "husky": "^8.0.3",
